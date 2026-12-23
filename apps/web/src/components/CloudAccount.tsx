@@ -160,7 +160,11 @@ export function CloudAccount({
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        {email ? <UserRound size={16} /> : <CloudUpload size={16} />}
+        {email || purpose === "listings" ? (
+          <UserRound size={16} />
+        ) : (
+          <CloudUpload size={16} />
+        )}
         <span>{email ? copy.signedIn : "Sign in"}</span>
       </button>
       {open && (

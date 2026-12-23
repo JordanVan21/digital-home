@@ -107,6 +107,17 @@ describe("ListingsView", () => {
     expect(h.setDecision).toHaveBeenCalledWith("liked", "pass");
     expect(screen.getByText("Moved to Passed")).toBeTruthy();
   });
+  it("Review again lowers the liked count, saves, and puts it first in the deck", async () => {
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    fireEvent.click(screen.getByRole("tab", { name: /Shortlist/ }));
+    await screen.findByText("9 Oak St");
+    fireEvent.click(screen.getByRole("button", { name: "Review again" }));
+    await waitFor(() => expect(h.setDecision).toHaveBeenCalledWith("liked", null));
+    expect(screen.getByRole("tab", { name: /Shortlist/ }).textContent).toBe("Shortlist17");
+    fireEvent.click(screen.getByRole("tab", { name: /Review/ }));
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("9 Oak St");
+  });
   it("search editor validates and saves", async () => {
     h.saveSearch.mockResolvedValue("s1");
     render(<ListingsView />);

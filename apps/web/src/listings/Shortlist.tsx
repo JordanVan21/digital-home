@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Heart, ImageOff, X } from "lucide-react";
-import { listUnits, setDecision, type Cursor, type UnitCard } from "./data";
+import { listUnits, type Cursor, type UnitCard } from "./data";
+import { saveDecision } from "./saveQueue";
 import { ANY_CITY, FIRST_CITY, OTHER_CITIES } from "./cities";
 import {
   centerName,
@@ -105,14 +106,19 @@ function Card({
   card,
   centerLabel,
   onChange,
+  onRevert,
   onReviewAgain,
 }: {
   card: UnitCard;
   centerLabel: string;
-  onChange: (card: UnitCard, next: "like" | "pass") => Promise<boolean>;
+  onChange: (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => Promise<boolean>;
+  onRevert: (card: UnitCard, from: "like" | "pass", to: "like" | "pass") => void;
   onReviewAgain: (card: UnitCard) => void;
 }) {
   const [decision, setLocal] = useState(card.decision ?? "like");
+  // The last decision the server confirmed, and the latest flip (only it may roll back).
+  const confirmed = useRef(decision);
+  const flips = useRef(0);
   const [note, setNote] = useState<string | null>(null);
   const [photo, setPhoto] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -124,11 +130,15 @@ function Card({
   }, [note]);
   const choose = async (next: "like" | "pass") => {
     if (next === decision) return;
-    const prev = decision;
+    const mine = ++flips.current;
     setLocal(next);
     setNote(next === "like" ? "Moved to Liked" : "Moved to Passed");
-    if (!(await onChange(card, next))) {
-      setLocal(prev);
+    const ok = await onChange(card, next, decision);
+    if (mine !== flips.current) return;
+    if (ok) confirmed.current = next;
+    else {
+      onRevert(card, next, confirmed.current);
+      setLocal(confirmed.current);
       setNote(null);
     }
   };
@@ -145,7 +155,7 @@ function Card({
     .join(" · ");
   return (
     <article
-      className={`short-card glass${card.decision === "pass" ? " passed" : ""}${fading ? " fading" : ""}`}
+      className={`short-card glass${decision === "pass" ? " passed" : ""}${fading ? " fading" : ""}`}
       aria-label={heading(card)}
     >
       <div className="short-photo">
@@ -218,7 +228,8 @@ function Card({
             className="text-button"
             onClick={() => {
               setFading(true);
-              setTimeout(() => onReviewAgain(card), 180);
+              // Pass along the decision it has now (it may have been flipped here).
+              setTimeout(() => onReviewAgain({ ...card, decision }), 180);
             }}
           >
             Review again
@@ -247,12 +258,14 @@ function Grid({
   section,
   centerLabel,
   onChange,
+  onRevert,
   onReviewAgain,
   endText,
 }: {
   section: ReturnType<typeof useSection>;
   centerLabel: string;
-  onChange: (card: UnitCard, next: "like" | "pass") => Promise<boolean>;
+  onChange: (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => Promise<boolean>;
+  onRevert: (card: UnitCard, from: "like" | "pass", to: "like" | "pass") => void;
   onReviewAgain: (card: UnitCard) => void;
   endText: string;
 }) {
@@ -288,6 +301,7 @@ function Grid({
             card={u}
             centerLabel={centerLabel}
             onChange={onChange}
+            onRevert={onRevert}
             onReviewAgain={(c) => {
               section.remove(c.id);
               onReviewAgain(c);
@@ -317,6 +331,7 @@ export function Shortlist({
   centerLabel,
   likedTotal,
   onToast,
+  onLikedDelta,
   onReviewAgain,
   onStartReviewing,
 }: {
@@ -324,6 +339,7 @@ export function Shortlist({
   centerLabel: string;
   likedTotal: number | null;
   onToast: (msg: string) => void;
+  onLikedDelta: (d: number) => void;
   onReviewAgain: (card: UnitCard) => void;
   onStartReviewing: () => void;
 }) {
@@ -333,23 +349,24 @@ export function Shortlist({
   const passed = useSection(searchId, "pass", filters, showPassed);
   const filtered = Boolean(filters.city || filters.maxPriceCents || filters.maxMiles);
   const change = useCallback(
-    async (card: UnitCard, next: "like" | "pass") => {
+    async (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => {
+      // The header's liked count follows the flip; the sections update on reload.
+      if (prev !== next) onLikedDelta(next === "like" ? 1 : -1);
       try {
-        await setDecision(card.id, next);
+        await saveDecision(card.id, next);
         return true;
       } catch {
         onToast("Couldn't change that. Try again.");
         return false;
       }
     },
-    [onToast],
+    [onToast, onLikedDelta],
   );
-  const reviewAgain = useCallback(
-    (card: UnitCard) => {
-      setDecision(card.id, null).catch(() => onToast("Couldn't change that. Try again."));
-      onReviewAgain(card);
+  const revert = useCallback(
+    (_card: UnitCard, from: "like" | "pass", to: "like" | "pass") => {
+      if (from !== to) onLikedDelta(to === "like" ? 1 : -1);
     },
-    [onReviewAgain, onToast],
+    [onLikedDelta],
   );
   const all = likedTotal ?? liked.total;
   const countText =
@@ -453,7 +470,8 @@ export function Shortlist({
           section={liked}
           centerLabel={centerLabel}
           onChange={change}
-          onReviewAgain={reviewAgain}
+          onRevert={revert}
+          onReviewAgain={onReviewAgain}
           endText={
             filtered
               ? `That's all ${liked.total.toLocaleString("en-US")} that match.`
@@ -477,7 +495,8 @@ export function Shortlist({
               section={passed}
               centerLabel={centerLabel}
               onChange={change}
-              onReviewAgain={reviewAgain}
+              onRevert={revert}
+              onReviewAgain={onReviewAgain}
               endText={
                 filtered
                   ? `That's all ${passed.total.toLocaleString("en-US")} that match.`

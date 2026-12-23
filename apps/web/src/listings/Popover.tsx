@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
 
 type TriggerProps = {
   ref: React.RefObject<HTMLButtonElement | null>;
@@ -76,6 +77,16 @@ export function Popover({
             role="dialog"
             aria-label={label}
           >
+            {/* Shown on phones, where the popover is a bottom sheet. */}
+            <button
+              type="button"
+              className="sheet-close"
+              aria-label="Close"
+              title="Close (Esc)"
+              onClick={() => close()}
+            >
+              <X size={18} />
+            </button>
             {typeof children === "function"
               ? children(() => close())
               : children}

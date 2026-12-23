@@ -16,9 +16,9 @@ import {
   Undo2,
   X,
 } from "lucide-react";
+import { saveDecision } from "./saveQueue";
 import {
   listUnits,
-  setDecision,
   type Cursor,
   type RunSummary as Run,
   type UnitCard,
@@ -42,8 +42,30 @@ export const PAGE = 50;
 export const REFILL_AT = 10;
 
 type Decision = "like" | "pass";
-type UndoEntry = { card: UnitCard; decision: Decision };
-export type DeckHandle = { requeue: (card: UnitCard) => void };
+/** `token` is the action that made this decision (see `bump`). */
+type UndoEntry = { card: UnitCard; decision: Decision; token: number };
+export type DeckHandle = {
+  /** Puts an apartment back at the front (Shortlist "Review again"). */
+  requeue: (card: UnitCard) => void;
+  /** Takes it out again if that save failed; true if it was still waiting. */
+  unqueue: (id: string) => boolean;
+};
+
+const PHONE = "(max-width: 760px)";
+/** True at phone width (the decision bar's order changes there). */
+const phoneQuery = () =>
+  typeof window !== "undefined" && window.matchMedia ? window.matchMedia(PHONE) : null;
+function usePhone(): boolean {
+  const [phone, setPhone] = useState(() => phoneQuery()?.matches ?? false);
+  useEffect(() => {
+    const query = phoneQuery();
+    if (!query) return;
+    const update = () => setPhone(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return phone;
+}
 
 /** True when a key press belongs to a text field, so shortcuts must ignore it. */
 export function isTyping(target: EventTarget | null): boolean {
@@ -329,6 +351,21 @@ export function ReviewDeck({
   };
   const decided = useRef(new Set<string>());
   const fetching = useRef(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+  }, []);
+  // The latest action per apartment; a failed save only rolls back if it's still the latest.
+  const actions = useRef(new Map<string, number>());
+  const actionSeq = useRef(0);
+  const bump = (id: string) => {
+    const t = ++actionSeq.current;
+    actions.current.set(id, t);
+    return t;
+  };
+  const isLatest = (id: string, t: number) => actions.current.get(id) === t;
+  const phone = usePhone();
   const [moreFailed, setMoreFailed] = useState(false);
   const [probe, setProbe] = useState<"pending" | "none" | "some" | null>(null);
   const [photo, setPhoto] = useState(0);
@@ -360,6 +397,7 @@ export function ReviewDeck({
     async (retry: boolean) => {
       if (fetching.current || !cursor) return;
       fetching.current = true;
+      setLoadingMore(true);
       try {
         const page = await listUnits(
           searchId,
@@ -376,10 +414,19 @@ export function ReviewDeck({
         setDelta(0);
         setMoreFailed(false);
         fetching.current = false;
+        setLoadingMore(false);
       } catch {
         fetching.current = false;
-        if (retry) setTimeout(() => void more(false), 3000);
-        else setMoreFailed(true);
+        if (retry) {
+          // Retry once quietly before showing anything.
+          retryTimer.current = setTimeout(() => {
+            retryTimer.current = null;
+            void more(false);
+          }, 3000);
+        } else {
+          setLoadingMore(false);
+          setMoreFailed(true);
+        }
       }
     },
     [cursor, searchId],
@@ -425,7 +472,8 @@ export function ReviewDeck({
       if (!card) return;
       setQueue(rest);
       decided.current.add(card.id);
-      setUndo([...undoRef.current, { card, decision }]);
+      const token = bump(card.id);
+      setUndo([...undoRef.current, { card, decision, token }]);
       setDelta((d) => d + 1);
       if (decision === "like") onLikedDelta(1);
       setPhoto(0);
@@ -438,9 +486,11 @@ export function ReviewDeck({
           ? `${verb} ${heading(card)}. Next: ${heading(next)}, ${formatPrice(next).text}.`
           : `${verb} ${heading(card)}. You're all caught up.`,
       );
-      setDecision(card.id, decision).catch(() => {
+      saveDecision(card.id, decision).catch(() => {
+        // A newer action on this apartment (undo, another decision) supersedes this one.
+        if (!isLatest(card.id, token)) return;
         decided.current.delete(card.id);
-        setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
+        setUndo(undoRef.current.filter((u) => u.token !== token));
         if (!queueRef.current.some((c) => c.id === card.id))
           setQueue([card, ...queueRef.current]);
         setDelta((d) => d - 1);
@@ -456,6 +506,7 @@ export function ReviewDeck({
     const entry = undoRef.current.at(-1);
     if (!entry) return;
     const { card, decision } = entry;
+    const token = bump(card.id);
     setUndo(undoRef.current.slice(0, -1));
     decided.current.delete(card.id);
     setQueue([card, ...queueRef.current.filter((c) => c.id !== card.id)]);
@@ -464,7 +515,10 @@ export function ReviewDeck({
     setPhoto(0);
     setEnter(decision === "like" ? "from-right" : "from-left");
     announce(`Undid ${decision === "like" ? "Like" : "Pass"} on ${heading(card)}.`);
-    setDecision(card.id, null).catch(() => {
+    saveDecision(card.id, null).catch(() => {
+      if (!isLatest(card.id, token)) return;
+      // Back to the decision that was saved; the undo entry is kept.
+      actions.current.set(card.id, entry.token);
       decided.current.add(card.id);
       setQueue(queueRef.current.filter((c) => c.id !== card.id));
       setUndo([...undoRef.current, entry]);
@@ -478,11 +532,21 @@ export function ReviewDeck({
     ref,
     () => ({
       requeue: (card) => {
+        bump(card.id);
         decided.current.delete(card.id);
+        // A deck decision on it is no longer undoable here; undoing it would count it twice.
+        setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
         if (queueRef.current.some((c) => c.id === card.id)) return;
         setQueue([{ ...card, decision: null }, ...queueRef.current]);
         setDelta((d) => d - 1);
         setPhoto(0);
+      },
+      unqueue: (id) => {
+        if (!queueRef.current.some((c) => c.id === id)) return false;
+        decided.current.add(id);
+        setQueue(queueRef.current.filter((c) => c.id !== id));
+        setDelta((d) => d + 1);
+        return true;
       },
     }),
     [],
@@ -524,8 +588,6 @@ export function ReviewDeck({
   if (status === "error") return <ErrorPanel message={error} onRetry={() => void first()} />;
 
   if (!current) {
-    if (cursor || (!moreFailed && fetching.current))
-      return <DeckSkeleton />;
     if (moreFailed)
       return (
         <EmptyPanel title="Couldn't load more apartments.">
@@ -533,13 +595,14 @@ export function ReviewDeck({
             className="glass-button pill-button"
             onClick={() => {
               setMoreFailed(false);
-              void more(true);
+              void more(false);
             }}
           >
             Try again
           </button>
         </EmptyPanel>
       );
+    if (cursor || loadingMore) return <DeckSkeleton />;
     if (probe === null || probe === "pending") return <DeckSkeleton />;
     const now = new Date();
     if (probe === "none")
@@ -573,6 +636,19 @@ export function ReviewDeck({
     );
   }
 
+  // On phones Undo comes first in the sticky bar, so its DOM (focus) order matches.
+  const undoButton = (
+    <button
+      className="undo-button"
+      aria-label="Undo"
+      title="Undo last decision (U)"
+      disabled={undo.length === 0}
+      onClick={undoLast}
+    >
+      <Undo2 size={15} /> <span>Undo</span>
+      <kbd>U</kbd>
+    </button>
+  );
   return (
     <div className="deck">
       {/* Only the apartment's content re-mounts per card, so focused buttons keep focus. */}
@@ -591,6 +667,7 @@ export function ReviewDeck({
             <Facts card={current} centerLabel={centerLabel} />
           </div>
           <div className="deck-actions">
+            {phone && undoButton}
             <button
               className="glass-button pass-button"
               aria-label="Pass"
@@ -609,16 +686,7 @@ export function ReviewDeck({
               <Heart size={17} /> <span>Like</span>
               <kbd>L</kbd>
             </button>
-            <button
-              className="undo-button"
-              aria-label="Undo"
-              title="Undo last decision (U)"
-              disabled={undo.length === 0}
-              onClick={undoLast}
-            >
-              <Undo2 size={15} /> <span>Undo</span>
-              <kbd>U</kbd>
-            </button>
+            {!phone && undoButton}
             <p className="deck-left">
               {left === 1 ? "1 left to review" : `${(left ?? 0).toLocaleString("en-US")} left to review`}
             </p>

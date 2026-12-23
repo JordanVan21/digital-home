@@ -156,7 +156,8 @@
   font-size: 15px;
   margin-bottom: 4px;
 }
-.sheet-scrim {
+.sheet-scrim,
+.sheet-close {
   display: none;
 }
 /* A nested backdrop filter can't blur the page, and the header's filter would make it
@@ -1045,6 +1046,22 @@
     border-radius: 22px 22px 0 0;
     padding: 20px 20px calc(20px + env(safe-area-inset-bottom));
   }
+  .sheet-close {
+    display: flex;
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    align-items: center;
+    justify-content: center;
+    background: var(--glass-inset);
+    border: 1px solid var(--line);
+  }
+  .listings-popover h2 {
+    padding-right: 48px;
+  }
   .sheet-scrim {
     display: block;
     position: fixed;
@@ -1100,6 +1117,12 @@
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
   }
+  /* Pass and Undo share an inset fill and edge so they read as buttons on the bar. */
+  .deck-actions .undo-button,
+  .deck-actions .pass-button {
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  }
   .undo-button {
     grid-column: 1;
     grid-row: 1;
@@ -1108,8 +1131,6 @@
     padding: 0;
     justify-content: center;
     border-radius: 50%;
-    background: var(--glass-inset);
-    border: 1px solid var(--glass-edge);
   }
   .undo-button span {
     display: none;

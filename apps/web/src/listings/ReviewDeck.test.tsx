@@ -11,7 +11,19 @@ const data = vi.hoisted(() => ({
 }));
 vi.mock("./data", () => data);
 
-import { ReviewDeck } from "./ReviewDeck";
+import { createRef } from "react";
+import { ReviewDeck, type DeckHandle } from "./ReviewDeck";
+import { settled } from "./saveQueue";
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 const cards = (n: number, from = 1): UnitCard[] =>
   Array.from({ length: n }, (_, i) =>
@@ -34,13 +46,14 @@ function setup(over: Partial<Parameters<typeof ReviewDeck>[0]> = {}) {
     onSeeShortlist: vi.fn(),
     ...over,
   };
+  const ref = createRef<DeckHandle>();
   render(
     <div className="listings">
       <input aria-label="Somewhere to type" />
-      <ReviewDeck {...props} />
+      <ReviewDeck {...props} ref={ref} />
     </div>,
   );
-  return props;
+  return { ...props, ref };
 }
 const key = (k: string, init: KeyboardEventInit = {}) =>
   fireEvent.keyDown(window, { key: k, ...init });
@@ -97,9 +110,11 @@ describe("Like / Pass / Undo", () => {
     key("x");
     expect(showing()).toBe("3 Elm Ave");
     key("u");
+    await act(() => settled());
     expect(data.setDecision).toHaveBeenLastCalledWith("u2", null);
     expect(showing()).toBe("2 Elm Ave");
     key("u");
+    await act(() => settled());
     expect(data.setDecision).toHaveBeenLastCalledWith("u1", null);
     expect(showing()).toBe("1 Elm Ave");
     expect(p.onLikedDelta).toHaveBeenLastCalledWith(-1);
@@ -283,5 +298,139 @@ describe("empty states and apartment details", () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
     expect(await screen.findByText("1 Elm Ave")).toBeTruthy();
+  });
+});
+
+describe("ordered saves and late failures", () => {
+  it("L → U → X on one apartment writes like, then only pass, in order", async () => {
+    const like = deferred();
+    data.setDecision.mockImplementationOnce(() => like.promise);
+    setup();
+    await screen.findByText("1 Elm Ave");
+    key("l");
+    key("u");
+    expect(showing()).toBe("1 Elm Ave");
+    key("x");
+    expect(showing()).toBe("2 Elm Ave");
+    expect(data.setDecision.mock.calls).toEqual([["u1", "like"]]);
+    await act(async () => {
+      like.resolve();
+      await settled();
+    });
+    expect(data.setDecision.mock.calls).toEqual([
+      ["u1", "like"],
+      ["u1", "pass"],
+    ]);
+    expect(screen.getByText("2 left to review")).toBeTruthy();
+  });
+  it("a like that fails after it was undone doesn't bring anything back twice", async () => {
+    const like = deferred();
+    data.setDecision.mockImplementationOnce(() => like.promise);
+    const p = setup();
+    await screen.findByText("1 Elm Ave");
+    key("l");
+    key("u");
+    await act(async () => {
+      like.reject(new Error("offline"));
+      await settled();
+    });
+    expect(p.onToast).not.toHaveBeenCalled();
+    expect(showing()).toBe("1 Elm Ave");
+    expect(screen.getByText("3 left to review")).toBeTruthy();
+    // +1 for the like, −1 for the undo, nothing more.
+    expect(vi.mocked(p.onLikedDelta).mock.calls).toEqual([[1], [-1]]);
+    await act(() => settled());
+    expect(data.setDecision).toHaveBeenLastCalledWith("u1", null);
+    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+  it("a like that fails after U then X doesn't resurrect the passed apartment", async () => {
+    const like = deferred();
+    const pass = deferred();
+    data.setDecision
+      .mockImplementationOnce(() => like.promise)
+      .mockImplementationOnce(() => pass.promise);
+    const p = setup();
+    await screen.findByText("1 Elm Ave");
+    key("l");
+    key("u");
+    key("x");
+    await act(async () => {
+      like.reject(new Error("offline"));
+      await Promise.resolve();
+    });
+    expect(showing()).toBe("2 Elm Ave");
+    await act(async () => {
+      pass.resolve();
+      await settled();
+    });
+    expect(p.onToast).not.toHaveBeenCalled();
+    expect(showing()).toBe("2 Elm Ave");
+    expect(screen.getByText("2 left to review")).toBeTruthy();
+    // The pass is still undoable.
+    key("u");
+    expect(showing()).toBe("1 Elm Ave");
+  });
+  it("Review again puts the apartment first and drops its stale undo entry", async () => {
+    const p = setup();
+    await screen.findByText("1 Elm Ave");
+    key("l");
+    expect(showing()).toBe("2 Elm Ave");
+    act(() => p.ref.current!.requeue(makeCard({ id: "u1", street: "1 Elm Ave", decision: "like" })));
+    expect(showing()).toBe("1 Elm Ave");
+    expect(screen.getByText("3 left to review")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
+    let removed = false;
+    act(() => {
+      removed = p.ref.current!.unqueue("u1");
+    });
+    expect(removed).toBe(true);
+    expect(showing()).toBe("2 Elm Ave");
+  });
+});
+
+describe("load more failures", () => {
+  it("retries once after 3 s, then shows Couldn't load more with a working Try again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cursor = { sort: "k", id: "u2" };
+    data.listUnits
+      .mockResolvedValueOnce({ units: cards(2), total: 5, nextCursor: cursor })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ units: cards(3, 3), total: 3, nextCursor: null });
+    setup();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(showing()).toBe("1 Elm Ave");
+    expect(data.listUnits).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(data.listUnits).toHaveBeenCalledTimes(3);
+    // Nothing shows while there are still apartments to review.
+    expect(screen.queryByText("Couldn't load more apartments.")).toBeNull();
+    key("x");
+    key("x");
+    expect(screen.getByText("Couldn't load more apartments.")).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(data.listUnits).toHaveBeenCalledTimes(4);
+    expect(data.listUnits).toHaveBeenLastCalledWith("s1", { decision: "unreviewed" }, { limit: 50, cursor });
+    expect(showing()).toBe("3 Elm Ave");
+  });
+  it("clears the pending retry when it unmounts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    data.listUnits
+      .mockResolvedValueOnce({ units: cards(2), total: 5, nextCursor: { sort: "k", id: "u2" } })
+      .mockRejectedValueOnce(new Error("offline"));
+    setup();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    cleanup();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

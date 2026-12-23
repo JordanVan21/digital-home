@@ -5,6 +5,7 @@ import { usePanelTheme } from "../uiTheme";
 import { CloudAccount, CloudSignInForm } from "../components/CloudAccount";
 import { listMySearches, listUnits, type SavedSearch, type UnitCard } from "./data";
 import { ReviewDeck, type DeckHandle } from "./ReviewDeck";
+import { saveDecision } from "./saveQueue";
 import { Shortlist } from "./Shortlist";
 import { SearchEditor, SearchForm } from "./SearchEditor";
 import { RunStatus, useRuns } from "./RunSummary";
@@ -157,10 +158,16 @@ function Main({
   );
   const reviewAgain = useCallback(
     (card: UnitCard) => {
+      // `card.decision` is what the card showed when "Review again" was pressed.
+      const wasLiked = card.decision === "like";
       deck.current?.requeue(card);
-      likedDelta(card.decision === "like" ? -1 : 0);
+      if (wasLiked) likedDelta(-1);
+      saveDecision(card.id, null).catch(() => {
+        if (deck.current?.unqueue(card.id) && wasLiked) likedDelta(1);
+        setToast("Couldn't change that. Try again.");
+      });
     },
-    [likedDelta],
+    [likedDelta, setToast],
   );
 
   return (
@@ -223,6 +230,7 @@ function Main({
               centerLabel={search.center.label}
               likedTotal={liked}
               onToast={setToast}
+              onLikedDelta={likedDelta}
               onReviewAgain={reviewAgain}
               onStartReviewing={() => setTab("review")}
             />
