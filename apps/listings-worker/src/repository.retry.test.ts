@@ -2,8 +2,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 import { createSupabaseRepository, isTransient, withRetry } from "./repository";
 
-type Res = { data: unknown; error: { message: string; code?: string } | null; status?: number };
-const netErr: Res = { data: null, error: { message: "TypeError: fetch failed" } };
+type Res = {
+  data: unknown;
+  error: { message: string; code?: string } | null;
+  status?: number;
+};
+const netErr: Res = {
+  data: null,
+  error: { message: "TypeError: fetch failed" },
+};
 const good: Res = { data: { ok: 1 }, error: null, status: 200 };
 
 const opts = () => {
@@ -12,7 +19,10 @@ const opts = () => {
   return {
     sleeps,
     logs,
-    o: { sleep: async (ms: number) => void sleeps.push(ms), log: (l: string) => void logs.push(l) },
+    o: {
+      sleep: async (ms: number) => void sleeps.push(ms),
+      log: (l: string) => void logs.push(l),
+    },
   };
 };
 const seq = (...rs: Res[]) => {
@@ -49,10 +59,19 @@ describe("withRetry", () => {
   });
 
   it.each([
-    ["23505 unique violation", { data: null, error: { message: "dup", code: "23505" }, status: 409 }],
-    ["403 forbidden", { data: null, error: { message: "denied", code: "42501" }, status: 403 }],
+    [
+      "23505 unique violation",
+      { data: null, error: { message: "dup", code: "23505" }, status: 409 },
+    ],
+    [
+      "403 forbidden",
+      { data: null, error: { message: "denied", code: "42501" }, status: 403 },
+    ],
     ["400 bad request", { data: null, error: { message: "bad" }, status: 400 }],
-    ["PGRST116 no rows", { data: null, error: { message: "none", code: "PGRST116" }, status: 406 }],
+    [
+      "PGRST116 no rows",
+      { data: null, error: { message: "none", code: "PGRST116" }, status: 406 },
+    ],
   ] as [string, Res][])("does not retry %s", async (_n, res) => {
     const { sleeps, o } = opts();
     const op = vi.fn().mockResolvedValue(res);
@@ -125,7 +144,11 @@ describe("supabase repository retry", () => {
           seen.push("single");
           return Promise.resolve(
             seen.length === 1
-              ? { data: null, error: { message: "dup", code: "23505" }, status: 409 }
+              ? {
+                  data: null,
+                  error: { message: "dup", code: "23505" },
+                  status: 409,
+                }
               : { data: { id: "theirs" }, error: null },
           );
         };
@@ -134,8 +157,107 @@ describe("supabase repository retry", () => {
     } as unknown as SupabaseClient;
     const { sleeps, o } = opts();
     const repo = createSupabaseRepository(db, o);
-    const id = await repo.createUnit({ source: "craigslist", photos: [] } as never, "fp", null);
+    const id = await repo.createUnit(
+      { source: "craigslist", photos: [] } as never,
+      "fp",
+      null,
+    );
     expect(id).toBe("theirs");
     expect(sleeps).toEqual([]);
+  });
+
+  it("createUnit with a null fingerprint: a lost response is retried once, one unit, same id", async () => {
+    const units = new Map<string, unknown>();
+    let lost = true;
+    const db = {
+      from: () => {
+        let row: { id: string } | undefined;
+        const b: Record<string, unknown> = {};
+        b.insert = (r: { id: string }) => ((row = r), b);
+        b.select = () => b;
+        b.single = async () => {
+          if (units.has(row!.id))
+            return {
+              data: null,
+              error: {
+                message:
+                  'duplicate key value violates unique constraint "listing_units_pkey"',
+                code: "23505",
+              },
+              status: 409,
+            };
+          units.set(row!.id, row);
+          if (lost) {
+            lost = false;
+            return netErr; // row written, response lost
+          }
+          return { data: { id: row!.id }, error: null };
+        };
+        return b;
+      },
+    } as unknown as SupabaseClient;
+    const { sleeps, o } = opts();
+    const repo = createSupabaseRepository(db, o);
+    const id = await repo.createUnit(
+      { source: "craigslist", photos: [] } as never,
+      null,
+      null,
+    );
+    expect(units.size).toBe(1);
+    expect([...units.keys()]).toEqual([id]);
+    expect(sleeps).toEqual([1000]);
+  });
+
+  it("price history insert: a lost response is retried without a duplicate row", async () => {
+    const history = new Map<string, unknown>();
+    let lost = true;
+    const mk = (res: () => Res) => {
+      const b: Record<string, unknown> = {};
+      for (const m of ["select", "eq", "upsert"]) b[m] = () => b;
+      b.maybeSingle = () => Promise.resolve(res());
+      b.single = () => Promise.resolve(res());
+      return b;
+    };
+    const db = {
+      from: (table: string) => {
+        if (table === "listing_price_history")
+          return {
+            insert: async (r: { id: string }) => {
+              if (history.has(r.id))
+                return {
+                  data: null,
+                  error: {
+                    message: 'violates "listing_price_history_pkey"',
+                    code: "23505",
+                  },
+                  status: 409,
+                };
+              history.set(r.id, r);
+              if (lost) {
+                lost = false;
+                return netErr;
+              }
+              return { data: null, error: null };
+            },
+          };
+        return mk(() => ({
+          data: table === "listing_postings" ? { id: "p1" } : null,
+          error: null,
+        }));
+      },
+    } as unknown as SupabaseClient;
+    const { o } = opts();
+    const repo = createSupabaseRepository(db, o);
+    const r = await repo.upsertPosting("u1", {
+      source: "craigslist",
+      sourceListingId: "1",
+      url: "u",
+      title: "t",
+      priceCents: 1,
+      photos: [],
+      flags: [],
+    } as never);
+    expect(r.priceChanged).toBe(true);
+    expect(history.size).toBe(1);
   });
 });

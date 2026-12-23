@@ -16,11 +16,20 @@ runRepositoryContract(
       search: { ...DEFAULT_SEARCH, minBeds: 1 },
       inspect: {
         async matches(s, u) {
-          return repo.inspect().matches.filter((x) => x.searchId === s && x.unitId === u);
+          return repo
+            .inspect()
+            .matches.filter((x) => x.searchId === s && x.unitId === u);
         },
         async run(id) {
           const r = repo.inspect().runs.find((x) => x.id === id);
-          return r ? { status: r.status, counts: r.counts, error: r.error, finished: r.status !== "running" } : null;
+          return r
+            ? {
+                status: r.status,
+                counts: r.counts,
+                error: r.error,
+                finished: r.status !== "running",
+              }
+            : null;
         },
       },
     };
@@ -32,9 +41,24 @@ describe("memory repository inspect()", () => {
   it("exposes snapshots, reviews, price history and stale calls", async () => {
     const repo = createMemoryRepository();
     const p: NormalizedPosting = {
-      source: "fixture", sourceListingId: "x1", url: "https://f.test/1", title: "t",
-      priceCents: 100, beds: 1, baths: 1, sqft: null, street: null, unit: null, city: null,
-      region: null, postal: null, location: null, photos: [], postedAt: null, flags: [], raw: null,
+      source: "fixture",
+      sourceListingId: "x1",
+      url: "https://f.test/1",
+      title: "t",
+      priceCents: 100,
+      beds: 1,
+      baths: 1,
+      sqft: null,
+      street: null,
+      unit: null,
+      city: null,
+      region: null,
+      postal: null,
+      location: null,
+      photos: [],
+      postedAt: null,
+      flags: [],
+      raw: null,
     };
     const u = await repo.createUnit(p, "fp", null);
     await repo.upsertPosting(u, p);
@@ -45,7 +69,9 @@ describe("memory repository inspect()", () => {
     const s = repo.inspect();
     expect(s.units).toHaveLength(1);
     expect(s.priceHistory.map((h) => h.priceCents)).toEqual([100, 90]);
-    expect(s.reviews).toEqual([{ userId: "user", unitId: u, decision: "pass" }]);
+    expect(s.reviews).toEqual([
+      { userId: "user", unitId: u, decision: "pass" },
+    ]);
     expect(s.staleCalls).toHaveLength(1);
     s.units[0]!.status = "possibly_gone";
     expect(repo.inspect().units[0]!.status).toBe("active");

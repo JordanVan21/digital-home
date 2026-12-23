@@ -10,16 +10,23 @@ const LABEL = "__contract_test__";
 /** Hits the live Supabase project. Fixture rows only; everything is removed afterwards. */
 describe.skipIf(!LIVE)("live Supabase", () => {
   const db = () =>
-    createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
-      auth: { persistSession: false },
-    });
+    createClient(
+      process.env.SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!,
+      {
+        auth: { persistSession: false },
+      },
+    );
 
   runRepositoryContract(
     "supabase repository",
     async () => {
       const client = db();
-      const { data: users, error: uErr } = await client.auth.admin.listUsers({ perPage: 1 });
-      if (uErr || !users.users[0]) throw new Error("no auth user to own the test search");
+      const { data: users, error: uErr } = await client.auth.admin.listUsers({
+        perPage: 1,
+      });
+      if (uErr || !users.users[0])
+        throw new Error("no auth user to own the test search");
       const search = { ...DEFAULT_SEARCH, minBeds: 1 };
       const { data, error } = await client
         .from("listing_searches")
@@ -48,7 +55,9 @@ describe.skipIf(!LIVE)("live Supabase", () => {
               .eq("search_id", searchId)
               .eq("unit_id", unitId);
             if (e) throw e;
-            return rows.map((r) => ({ distanceMiles: r.distance_miles as number | null }));
+            return rows.map((r) => ({
+              distanceMiles: r.distance_miles as number | null,
+            }));
           },
           async run(runId) {
             const { data: r, error: e } = await client
@@ -58,7 +67,12 @@ describe.skipIf(!LIVE)("live Supabase", () => {
               .maybeSingle();
             if (e) throw e;
             return r
-              ? { status: r.status, counts: r.counts, error: r.error, finished: r.finished_at !== null }
+              ? {
+                  status: r.status,
+                  counts: r.counts,
+                  error: r.error,
+                  finished: r.finished_at !== null,
+                }
               : null;
           },
         },
@@ -67,11 +81,19 @@ describe.skipIf(!LIVE)("live Supabase", () => {
     async () => {
       const client = db();
       const errs = [
-        (await client.from("listing_units").delete().eq("is_fixture", true)).error,
-        (await client.from("listing_searches").delete().eq("label", LABEL)).error,
-        (await client.from("geocode_cache").delete().like("query", "__contract_test__%")).error,
+        (await client.from("listing_units").delete().eq("is_fixture", true))
+          .error,
+        (await client.from("listing_searches").delete().eq("label", LABEL))
+          .error,
+        (
+          await client
+            .from("geocode_cache")
+            .delete()
+            .like("query", "__contract_test__%")
+        ).error,
       ].filter(Boolean);
-      if (errs.length) throw new Error(`cleanup failed: ${JSON.stringify(errs)}`);
+      if (errs.length)
+        throw new Error(`cleanup failed: ${JSON.stringify(errs)}`);
     },
   );
 
@@ -94,13 +116,26 @@ describe.skipIf(!LIVE)("live Supabase", () => {
     try {
       const repo = createSupabaseRepository(client);
       const runId = await repo.startRun(s!.id, "fixture");
-      await repo.finishRun(
-        runId,
-        "ok",
-        { found: 2, new: 1, updated: 1, merged: 0, filtered: { over_budget: 1 }, parseFailures: 0, skippedDetails: 0, gaps: { band_saturated: 1 } },
-      );
-      const { data: row } = await client.from("scrape_runs").select("*").eq("id", runId).single();
-      expect(row).toMatchObject({ status: "ok", counts: { found: 2, gaps: { band_saturated: 1 } }, error: null });
+      await repo.finishRun(runId, "ok", {
+        found: 2,
+        new: 1,
+        updated: 1,
+        merged: 0,
+        filtered: { over_budget: 1 },
+        parseFailures: 0,
+        skippedDetails: 0,
+        gaps: { band_saturated: 1 },
+      });
+      const { data: row } = await client
+        .from("scrape_runs")
+        .select("*")
+        .eq("id", runId)
+        .single();
+      expect(row).toMatchObject({
+        status: "ok",
+        counts: { found: 2, gaps: { band_saturated: 1 } },
+        error: null,
+      });
       expect(row!.finished_at).not.toBeNull();
     } finally {
       await client.from("listing_searches").delete().eq("label", LABEL);

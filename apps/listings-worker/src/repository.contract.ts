@@ -13,7 +13,10 @@ export type ContractHarness = {
 };
 
 export type ContractInspect = {
-  matches(searchId: string, unitId: string): Promise<{ distanceMiles: number | null }[]>;
+  matches(
+    searchId: string,
+    unitId: string,
+  ): Promise<{ distanceMiles: number | null }[]>;
   run(runId: string): Promise<{
     status: string;
     counts: unknown;
@@ -79,7 +82,10 @@ export function runRepositoryContract(
       const all = await h.repo.activeSearches();
       const mine = all.find((s) => s.id === h.searchId);
       expect(mine).toBeDefined();
-      expect({ ...mine, id: undefined }).toEqual({ ...h.search, id: undefined });
+      expect({ ...mine, id: undefined }).toEqual({
+        ...h.search,
+        id: undefined,
+      });
     });
 
     it("creates a unit and finds it by fingerprint, with a top-bit photo hash intact", async () => {
@@ -119,7 +125,9 @@ export function runRepositoryContract(
       await setup();
       const p = posting();
       const unitId = await h.repo.createUnit(p, fp("post"), null);
-      expect(await h.repo.postingBySourceId(p.source, p.sourceListingId)).toBeNull();
+      expect(
+        await h.repo.postingBySourceId(p.source, p.sourceListingId),
+      ).toBeNull();
 
       const first = await h.repo.upsertPosting(unitId, p);
       expect(first.priceChanged).toBe(true);
@@ -127,9 +135,14 @@ export function runRepositoryContract(
       expect(again.priceChanged).toBe(false);
       expect(again.postingId).toBe(first.postingId);
 
-      const cheaper = await h.repo.upsertPosting(unitId, { ...p, priceCents: 240000 });
+      const cheaper = await h.repo.upsertPosting(unitId, {
+        ...p,
+        priceCents: 240000,
+      });
       expect(cheaper.priceChanged).toBe(true);
-      expect(await h.repo.postingBySourceId(p.source, p.sourceListingId)).toEqual({
+      expect(
+        await h.repo.postingBySourceId(p.source, p.sourceListingId),
+      ).toEqual({
         id: first.postingId,
         unitId,
         priceCents: 240000,
@@ -140,8 +153,16 @@ export function runRepositoryContract(
       await setup();
       const lat0 = BASE.lat + 1; // its own neighbourhood, away from the other tests
       const at = (dLat: number) => ({ lat: lat0 + dLat, lon: BASE.lon });
-      const near = await h.repo.createUnit(posting({ location: at(0) }), fp("c-near"), TOP_BIT_HASH);
-      const far = await h.repo.createUnit(posting({ location: at(DLAT_1KM) }), fp("c-far"), null);
+      const near = await h.repo.createUnit(
+        posting({ location: at(0) }),
+        fp("c-near"),
+        TOP_BIT_HASH,
+      );
+      const far = await h.repo.createUnit(
+        posting({ location: at(DLAT_1KM) }),
+        fp("c-far"),
+        null,
+      );
       const diffBeds = await h.repo.createUnit(
         posting({ location: at(0), beds: 3 }),
         fp("c-beds"),
@@ -172,7 +193,9 @@ export function runRepositoryContract(
       expect(ids).not.toContain(diffPrice);
       expect(ids).not.toContain(nullBeds);
 
-      const cand = (await h.repo.unitCandidates(query)).find((c) => c.id === near)!;
+      const cand = (await h.repo.unitCandidates(query)).find(
+        (c) => c.id === near,
+      )!;
       expect(cand.photoHash).toBe(TOP_BIT_HASH);
       expect(cand.priceCents).toBe(250000);
       expect(cand).toMatchObject({ street: "1 Fixture Way", unit: null });
@@ -181,10 +204,16 @@ export function runRepositoryContract(
         fp("c-unit"),
         null,
       );
-      const unitCand = (await h.repo.unitCandidates(query)).find((c) => c.id === withUnit)!;
+      const unitCand = (await h.repo.unitCandidates(query)).find(
+        (c) => c.id === withUnit,
+      )!;
       expect(unitCand).toMatchObject({ street: "1 Fixture Way", unit: "4B" });
 
-      const nullQuery = posting({ location: at(DLAT_50M), beds: null, priceCents: null });
+      const nullQuery = posting({
+        location: at(DLAT_50M),
+        beds: null,
+        priceCents: null,
+      });
       const nullIds = (await h.repo.unitCandidates(nullQuery)).map((c) => c.id);
       expect(nullIds).toContain(nullBeds);
       expect(nullIds).not.toContain(near);
@@ -192,7 +221,9 @@ export function runRepositoryContract(
 
     it("unitCandidates returns [] for a posting without a location", async () => {
       await setup();
-      expect(await h.repo.unitCandidates(posting({ location: null }))).toEqual([]);
+      expect(await h.repo.unitCandidates(posting({ location: null }))).toEqual(
+        [],
+      );
     });
 
     it("touchUnit fills only missing fields, refreshes price and reactivates", async () => {
@@ -211,12 +242,23 @@ export function runRepositoryContract(
       await h.repo.upsertPosting(id, sparse);
 
       await h.repo.markStale("fixture", new Date(Date.now() + 60_000));
-      await h.repo.touchUnit(id, posting({ location: { lat: BASE.lat + 2, lon: BASE.lon }, priceCents: 123000 }));
+      await h.repo.touchUnit(
+        id,
+        posting({
+          location: { lat: BASE.lat + 2, lon: BASE.lon },
+          priceCents: 123000,
+        }),
+      );
 
       // Known values are not overwritten by a later, different posting.
       await h.repo.touchUnit(
         id,
-        posting({ location: { lat: BASE.lat + 3, lon: BASE.lon }, beds: 4, baths: 3, priceCents: null }),
+        posting({
+          location: { lat: BASE.lat + 3, lon: BASE.lon },
+          beds: 4,
+          baths: 3,
+          priceCents: null,
+        }),
       );
 
       const found = await h.repo.unitByFingerprint(fp("touch"));
@@ -236,15 +278,25 @@ export function runRepositoryContract(
       const id = await h.repo.createUnit(p, fp("stale"), null);
       await h.repo.upsertPosting(id, p);
 
-      const past = await h.repo.markStale("fixture", new Date(Date.now() - 3_600_000));
+      const past = await h.repo.markStale(
+        "fixture",
+        new Date(Date.now() - 3_600_000),
+      );
       expect(past).toBe(0);
-      const n = await h.repo.markStale("fixture", new Date(Date.now() + 60_000));
+      const n = await h.repo.markStale(
+        "fixture",
+        new Date(Date.now() + 60_000),
+      );
       expect(n).toBeGreaterThanOrEqual(1);
       // Already possibly_gone: a second sweep does not count it again.
-      expect(await h.repo.markStale("fixture", new Date(Date.now() + 60_000))).toBe(0);
+      expect(
+        await h.repo.markStale("fixture", new Date(Date.now() + 60_000)),
+      ).toBe(0);
 
       await h.repo.touchUnit(id, p);
-      expect(await h.repo.markStale("fixture", new Date(Date.now() + 60_000))).toBeGreaterThanOrEqual(1);
+      expect(
+        await h.repo.markStale("fixture", new Date(Date.now() + 60_000)),
+      ).toBeGreaterThanOrEqual(1);
     });
 
     it("recordMatch upserts per (search, unit)", async () => {
@@ -263,7 +315,11 @@ export function runRepositoryContract(
       const a = await h.repo.startRun(h.searchId, "fixture");
       const b = await h.repo.startRun(h.searchId, "fixture");
       expect(b).not.toBe(a);
-      expect(await h.inspect.run(a)).toMatchObject({ status: "running", counts: null, error: null });
+      expect(await h.inspect.run(a)).toMatchObject({
+        status: "running",
+        counts: null,
+        error: null,
+      });
       const counts = {
         ...emptyRunCounts(),
         found: 3,
@@ -272,10 +328,19 @@ export function runRepositoryContract(
         gaps: { parse_failure: 1 },
       };
       await h.repo.finishRun(a, "ok", counts);
-      expect(await h.inspect.run(a)).toEqual({ status: "ok", counts, error: null, finished: true });
+      expect(await h.inspect.run(a)).toEqual({
+        status: "ok",
+        counts,
+        error: null,
+        finished: true,
+      });
       // A later attempt does not touch the earlier one.
       await h.repo.finishRun(b, "failed", emptyRunCounts(), "boom");
-      expect(await h.inspect.run(b)).toMatchObject({ status: "failed", counts: emptyRunCounts(), error: "boom" });
+      expect(await h.inspect.run(b)).toMatchObject({
+        status: "failed",
+        counts: emptyRunCounts(),
+        error: "boom",
+      });
       expect(await h.inspect.run(a)).toMatchObject({ status: "ok", counts });
     });
 
@@ -293,7 +358,12 @@ export function runRepositoryContract(
 
       const retry = await h.repo.startRun(h.searchId, src);
       expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(ten);
-      await h.repo.finishRun(retry, "failed", { ...emptyRunCounts(), found: 4 }, "too few");
+      await h.repo.finishRun(
+        retry,
+        "failed",
+        { ...emptyRunCounts(), found: 4 },
+        "too few",
+      );
       expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(ten);
 
       const again = await h.repo.startRun(h.searchId, src);
@@ -322,7 +392,12 @@ export function runRepositoryContract(
       expect(await h.repo.geocodeCache.get(q)).toBeUndefined();
       await h.repo.geocodeCache.set(q, null);
       expect(await h.repo.geocodeCache.get(q)).toBeNull();
-      const hit = { lat: 37.5, lon: -122.0, city: "Fremont", provider: "census" as const };
+      const hit = {
+        lat: 37.5,
+        lon: -122.0,
+        city: "Fremont",
+        provider: "census" as const,
+      };
       await h.repo.geocodeCache.set(q, hit);
       expect(await h.repo.geocodeCache.get(q)).toEqual(hit);
     });

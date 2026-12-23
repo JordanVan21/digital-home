@@ -121,6 +121,16 @@ function ok<T>(res: {
   return res.data;
 }
 
+/** A unique violation on a primary key: only a retried insert of our own client-made id can cause it. */
+function isPkeyConflict(
+  err: { message: string; code?: string; details?: string } | null,
+): boolean {
+  return (
+    err?.code === "23505" &&
+    /_pkey\b/.test(`${err.message} ${err.details ?? ""}`)
+  );
+}
+
 /** Like `ok`, for queries that must return a row (insert/upsert ... single). */
 function must<T>(res: {
   data: T;
@@ -329,10 +339,14 @@ export function createSupabaseRepository(
     },
 
     async createUnit(p, fp, photoHash) {
+      // Client-generated id, fixed across retries: if a response is lost after the
+      // insert landed, the retry hits the primary key and we know it already succeeded.
+      const id = crypto.randomUUID();
       const res = await retry("createUnit", () =>
         db
           .from("listing_units")
           .insert({
+            id,
             fingerprint: fp,
             street: p.street,
             unit: p.unit,
@@ -352,6 +366,7 @@ export function createSupabaseRepository(
           .select("id")
           .single(),
       );
+      if (isPkeyConflict(res.error)) return id;
       if (res.error?.code === "23505" && fp !== null) {
         // Lost a race with another writer of the same fingerprint: use theirs.
         const existing = must(
@@ -404,13 +419,15 @@ export function createSupabaseRepository(
       );
       const priceChanged = !prev || prev.price_cents !== p.priceCents;
       if (priceChanged && p.priceCents !== null) {
-        ok(
-          await retry("upsertPosting", () =>
-            db
-              .from("listing_price_history")
-              .insert({ posting_id: row.id, price_cents: p.priceCents }),
-          ),
+        const historyId = crypto.randomUUID(); // see createUnit: a pkey hit means an earlier attempt landed
+        const res = await retry("upsertPosting", () =>
+          db.from("listing_price_history").insert({
+            id: historyId,
+            posting_id: row.id,
+            price_cents: p.priceCents,
+          }),
         );
+        if (!isPkeyConflict(res.error)) ok(res);
       }
       return { postingId: row.id as string, priceChanged };
     },
