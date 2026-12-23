@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -67,6 +75,61 @@ describe("source lock", () => {
     writeFileSync(lockFile(), theirs);
     await mine.release();
     expect(readFileSync(lockFile(), "utf8")).toBe(theirs);
+  });
+
+  const dead = JSON.stringify({
+    pid: 999_999_999,
+    command: "once",
+    startedAt: "2026-01-01T00:00:00Z",
+  });
+  const leftovers = () =>
+    readdirSync(dir).filter((f) => f !== "craigslist.lock");
+
+  it.each([
+    ["a dead-pid lock", dead],
+    ["a garbage lock", "not json"],
+  ])(
+    "two contenders racing to take over %s: exactly one holds it",
+    async (_label, stale) => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(lockFile(), stale);
+      let b: Awaited<ReturnType<typeof acquireSourceLock>> | undefined;
+      // A judges the lock stale; before A acts, B takes it over completely.
+      const a = acquireSourceLock("craigslist", "contender-a", {
+        dir,
+        beforeTakeover: async () => {
+          b ??= await acquireSourceLock("craigslist", "contender-b", { dir });
+        },
+      });
+      await expect(a).rejects.toBeInstanceOf(SourceBusyError);
+      expect(b).toBeDefined();
+      expect(JSON.parse(readFileSync(lockFile(), "utf8")).command).toBe(
+        "contender-b",
+      );
+      expect(leftovers()).toEqual([]);
+      await b!.release();
+      expect(existsSync(lockFile())).toBe(false);
+    },
+  );
+
+  it("a contender whose rename loses (the stale lock already moved) creates the lock normally", async () => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(lockFile(), dead);
+    // Another contender has just moved the stale lock aside but not created its own yet.
+    const a = await acquireSourceLock("craigslist", "contender-a", {
+      dir,
+      beforeTakeover: async () => {
+        renameSync(lockFile(), join(dir, "moved-by-other"));
+      },
+    });
+    expect(JSON.parse(readFileSync(lockFile(), "utf8")).command).toBe(
+      "contender-a",
+    );
+    // The other contender now fails against A's live lock.
+    await expect(
+      acquireSourceLock("craigslist", "contender-b", { dir }),
+    ).rejects.toBeInstanceOf(SourceBusyError);
+    await a.release();
   });
 
   it("withSourceLock releases the lock when the job throws", async () => {
