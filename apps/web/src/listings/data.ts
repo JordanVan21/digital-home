@@ -52,6 +52,8 @@ export type RunSummary = {
   runDate: string;
   /** When the attempt began (ISO), or null if unknown. */
   startedAt: string | null;
+  /** When this source's latest ok attempt began, even if a newer attempt is running or failed. */
+  lastOkStartedAt: string | null;
   counts: RunCounts | null;
   error: string | null;
 };
@@ -302,6 +304,10 @@ export async function latestRuns(searchId: string): Promise<RunSummary[]> {
     .eq("search_id", searchId)
     .order("started_at", { ascending: false });
   if (error) throw new Error(error.message);
+  // Newest first, so the first ok row seen per source is its latest good run.
+  const lastOk = new Map<string, string | null>();
+  for (const r of data ?? [])
+    if (r.status === "ok" && !lastOk.has(r.source)) lastOk.set(r.source, r.started_at ?? null);
   const seen = new Set<string>();
   const out: RunSummary[] = [];
   for (const r of data ?? []) {
@@ -312,6 +318,7 @@ export async function latestRuns(searchId: string): Promise<RunSummary[]> {
       status: r.status,
       runDate: r.run_date,
       startedAt: r.started_at ?? null,
+      lastOkStartedAt: lastOk.get(r.source) ?? null,
       counts: (r.counts as RunCounts | null) ?? null,
       error: r.error ?? null,
     });

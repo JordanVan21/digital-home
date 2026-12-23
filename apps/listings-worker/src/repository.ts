@@ -256,6 +256,11 @@ export interface ListingRepository {
   ): Promise<void>;
   /** Counts of the most recently started run that finished ok for this search and source, if any. */
   lastOkRun(searchId: string, source: ListingSource): Promise<RunCounts | null>;
+  /**
+   * Close `running` attempts of `source` that began before `olderThan` as failed
+   * ("interrupted (no finish recorded)"), so a killed run never stays running. Returns the count.
+   */
+  failStaleRuns(source: ListingSource, olderThan: Date): Promise<number>;
   /** Whether an attempt with today's local run date (America/Los_Angeles) finished ok. */
   ranOkToday(searchId: string, source: ListingSource): Promise<boolean>;
   /** Units of `source` that no source has shown since `notSeenSince` become possibly_gone. */
@@ -327,6 +332,9 @@ export interface ListingRepository {
 }
 
 /** Today's date in the user's timezone: one scrape run per search/source per local day. */
+/** Error recorded on an attempt that never recorded a finish. */
+export const INTERRUPTED_RUN_ERROR = "interrupted (no finish recorded)";
+
 export function localRunDate(now: Date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Los_Angeles",
@@ -1200,6 +1208,25 @@ export function createSupabaseRepository(
       return (row?.counts as RunCounts | null | undefined) ?? null;
     },
 
+    async failStaleRuns(source, olderThan) {
+      const rows = ok(
+        await retry("failStaleRuns", () =>
+          db
+            .from("scrape_runs")
+            .update({
+              status: "failed",
+              error: INTERRUPTED_RUN_ERROR,
+              finished_at: new Date().toISOString(),
+            })
+            .eq("source", source)
+            .eq("status", "running")
+            .lt("started_at", olderThan.toISOString())
+            .select("id"),
+        ),
+      );
+      return rows?.length ?? 0;
+    },
+
     async ranOkToday(searchId, source) {
       const rows = ok(
         await retry("ranOkToday", () =>
@@ -1591,6 +1618,8 @@ export type MemoryState = {
     status: "running" | "ok" | "skipped" | "failed";
     counts: RunCounts | null;
     error: string | null;
+    startedAt: Date;
+    finishedAt: Date | null;
   }[];
   reviews: {
     userId: string;
@@ -2089,6 +2118,8 @@ export function createMemoryRepository(
         status: "running",
         counts: null,
         error: null,
+        startedAt: now(),
+        finishedAt: null,
       });
       return id;
     },
@@ -2099,6 +2130,19 @@ export function createMemoryRepository(
       r.status = status;
       r.counts = structuredClone(counts);
       r.error = error ?? null;
+      r.finishedAt = now();
+    },
+
+    async failStaleRuns(source, olderThan) {
+      let n = 0;
+      for (const r of runs.values())
+        if (r.source === source && r.status === "running" && r.startedAt < olderThan) {
+          r.status = "failed";
+          r.error = INTERRUPTED_RUN_ERROR;
+          r.finishedAt = now();
+          n++;
+        }
+      return n;
     },
 
     async lastOkRun(searchId, source) {

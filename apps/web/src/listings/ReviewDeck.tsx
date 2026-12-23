@@ -232,7 +232,7 @@ function PhotoPanel({
 
 /** When the latest successful Craigslist check began: apartments first seen after it are "New today". */
 export function newSinceOf(runs: Run[] | null): string | null {
-  return runs?.find((r) => r.source === "craigslist" && r.status === "ok")?.startedAt ?? null;
+  return runs?.find((r) => r.source === "craigslist")?.lastOkStartedAt ?? null;
 }
 
 function Facts({

@@ -38,6 +38,7 @@ export function makeRun(over: Partial<RunSummary> = {}): RunSummary {
     status: "ok",
     runDate: "2026-12-22",
     startedAt: "2026-12-22T16:00:00Z",
+    lastOkStartedAt: "2026-12-22T16:00:00Z",
     counts: {
       found: 4612,
       new: 42,

@@ -68,7 +68,7 @@ try {
   }
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
   const repo = createSupabaseRepository(db);
-  const { rows, exitCode, backfill, facts, dedupe, split, cities, classified } = await execute(cmd, {
+  const { rows, exitCode, staleClosed, backfill, facts, dedupe, split, cities, classified } = await execute(cmd, {
     repo,
     adapters: [craigslistAdapter],
     geocode,
@@ -77,6 +77,7 @@ try {
     readFile: readInputFile,
     lock: (source, command) => acquireSourceLock(source, command),
   });
+  if (staleClosed) console.log(`closed ${staleClosed} interrupted run(s) left running`);
   if (backfill) console.log(formatBackfill(backfill));
   else if (facts) console.log(formatFacts(facts));
   else if (dedupe) console.log(formatDedupe(dedupe));

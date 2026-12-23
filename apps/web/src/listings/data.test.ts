@@ -225,6 +225,24 @@ describe("latestRuns", () => {
     expect(runs[0].startedAt).toBe("2026-12-22T16:00:00Z");
     expect(runs[1].startedAt).toBeNull();
   });
+
+  it("reports each source's last ok start even when a newer attempt failed or is running", async () => {
+    h.result = {
+      error: null,
+      data: [
+        { source: "craigslist", status: "running", run_date: "2026-12-23", counts: null, error: null, started_at: "2026-12-23T10:00:00Z" },
+        { source: "craigslist", status: "failed", run_date: "2026-12-23", counts: null, error: "x", started_at: "2026-12-23T08:00:00Z" },
+        { source: "craigslist", status: "ok", run_date: "2026-12-22", counts: null, error: null, started_at: "2026-12-22T16:00:00Z" },
+        { source: "craigslist", status: "ok", run_date: "2026-12-21", counts: null, error: null, started_at: "2026-12-21T16:00:00Z" },
+        { source: "zillow", status: "failed", run_date: "2026-12-22", counts: null, error: "x", started_at: "2026-12-22T12:00:00Z" },
+      ],
+    };
+    const runs = await latestRuns("s1");
+    expect(runs.map((r) => [r.source, r.status, r.lastOkStartedAt])).toEqual([
+      ["craigslist", "running", "2026-12-22T16:00:00Z"],
+      ["zillow", "failed", null],
+    ]);
+  });
 });
 
 describe("searches", () => {

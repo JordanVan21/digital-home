@@ -255,6 +255,8 @@ describe("source lock in execute", () => {
     );
     expect(r.rows[0]).toMatchObject({ status: "ok" });
     expect(events).toEqual([
+      "acquire craigslist close-stale-runs",
+      "release craigslist",
       "acquire craigslist once --force",
       "release craigslist",
     ]);
@@ -689,6 +691,55 @@ describe("execute --skip", () => {
       note: "chrome blocked",
     });
     expect(await repo.ranOkToday(SEARCH.id, "zillow")).toBe(false);
+  });
+});
+
+describe("stale running attempts (AGE-28)", () => {
+  const minutes = (n: number) => NOW.getTime() + n * 60_000;
+  const statuses = (repo: ReturnType<typeof deps>["repo"]) =>
+    repo.inspect().runs.map((r) => [r.source, r.status, r.error]);
+
+  it("once closes a running row when it can take the source lock", async () => {
+    const { lock } = fakeLock();
+    const { d, repo } = deps({ lock, clock: () => minutes(10) });
+    await repo.startRun(SEARCH.id, "craigslist");
+    await repo.startRun(SEARCH.id, "zillow");
+    const r = await execute({ kind: "once", force: true, deadlineMinutes: 360 }, d);
+    expect(r.staleClosed).toBe(1);
+    expect(statuses(repo)).toContainEqual(["craigslist", "failed", "interrupted (no finish recorded)"]);
+    expect(statuses(repo)).toContainEqual(["zillow", "running", null]);
+    expect(repo.inspect().runs[0]!.finishedAt).not.toBeNull();
+  });
+
+  it("leaves a recent running row alone while another process holds the lock", async () => {
+    const { lock } = fakeLock(["craigslist"]);
+    const { d, repo } = deps({ lock, clock: () => minutes(10) });
+    await repo.startRun(SEARCH.id, "craigslist");
+    const r = await execute({ kind: "once", force: true, deadlineMinutes: 360 }, d);
+    expect(r.staleClosed).toBeUndefined();
+    expect(repo.inspect().runs[0]!.status).toBe("running");
+  });
+
+  it("closes a row older than the deadline even when the lock is busy", async () => {
+    const { lock } = fakeLock(["craigslist"]);
+    const { d, repo } = deps({ lock, clock: () => minutes(361) });
+    await repo.startRun(SEARCH.id, "craigslist");
+    const r = await execute({ kind: "once", force: true, deadlineMinutes: 360 }, d);
+    expect(r.staleClosed).toBe(1);
+    expect(repo.inspect().runs[0]!.status).toBe("failed");
+  });
+
+  it("ingest and --skip close stale rows of their source", async () => {
+    const { lock } = fakeLock();
+    for (const cmd of [
+      { kind: "skip", source: "zillow", reason: "x" },
+      { kind: "ingest", file: "f.json", source: "zillow", force: false, complete: false, deadlineMinutes: 360 },
+    ] as const) {
+      const { d, repo } = deps({ lock, clock: () => minutes(10) });
+      await repo.startRun(SEARCH.id, "zillow");
+      const r = await execute(cmd, d);
+      expect(r.staleClosed).toBe(1);
+    }
   });
 });
 

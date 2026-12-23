@@ -701,6 +701,7 @@ describe("New today (AGE-28)", () => {
     status: "ok",
     runDate: "2026-12-22",
     startedAt: "2026-12-22T16:00:00Z",
+    lastOkStartedAt: "2026-12-22T16:00:00Z",
     counts: null,
     error: null,
     ...over,
@@ -732,9 +733,14 @@ describe("New today (AGE-28)", () => {
     expect(screen.queryByText("New today")).toBeNull();
     expect(screen.getByText("Found today")).toBeTruthy();
   });
-  it("shows no New today when the latest Craigslist attempt wasn't ok", async () => {
+  it("uses the last ok run even when a newer attempt is running", async () => {
     seen("2026-12-22T16:30:00Z");
-    await ready([run({ status: "running" })]);
+    await ready([run({ status: "running", startedAt: "2026-12-22T19:00:00Z" })]);
+    expect(screen.getByText("New today")).toBeTruthy();
+  });
+  it("shows no New today when Craigslist has no ok run at all", async () => {
+    seen("2026-12-22T16:30:00Z");
+    await ready([run({ status: "failed", lastOkStartedAt: null })]);
     expect(screen.queryByText("New today")).toBeNull();
   });
 });

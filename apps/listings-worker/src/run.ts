@@ -362,6 +362,8 @@ export type RunDeps = {
 export type RunResult = {
   rows: RunRow[];
   exitCode: number;
+  /** Stale `running` attempts closed as failed before this command recorded its own runs. */
+  staleClosed?: number;
   /** Only for `backfill-details`. */
   backfill?: BackfillResult;
   /** Only for `backfill-facts`. */
@@ -691,7 +693,50 @@ const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
     },
   );
 
+/**
+ * Close attempts an earlier process left `running` (killed, crashed, laptop asleep). Anything
+ * older than the run deadline is dead; and when we can take a source's lock, no live runner
+ * holds it, so every `running` row of that source is dead. Returns how many were closed.
+ */
+export async function closeStaleRuns(
+  deps: RunDeps,
+  sources: ListingSource[],
+  deadlineMinutes: number,
+): Promise<number> {
+  const clock = deps.clock ?? Date.now;
+  let closed = 0;
+  for (const source of sources) {
+    let lock: SourceLock | undefined;
+    let cutoff = new Date(clock() - deadlineMinutes * 60_000);
+    if (deps.lock) {
+      try {
+        lock = await deps.lock(source, "close-stale-runs");
+        cutoff = new Date(clock() + 1); // we hold the lock: every running row is dead
+      } catch (err) {
+        if (!(err instanceof SourceBusyError)) throw err;
+      }
+    }
+    try {
+      closed += await deps.repo.failStaleRuns(source, cutoff);
+    } finally {
+      await lock?.release();
+    }
+  }
+  return closed;
+}
+
 export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
+  if (cmd.kind !== "once" && cmd.kind !== "ingest" && cmd.kind !== "skip")
+    return executeCommand(cmd, deps);
+  const sources =
+    cmd.kind === "once" ? [...new Set(deps.adapters.map((a) => a.source))] : [cmd.source];
+  const deadline = cmd.kind === "skip" ? DEFAULT_DEADLINE_MINUTES : cmd.deadlineMinutes;
+  const staleClosed = await closeStaleRuns(deps, sources, deadline);
+  const result = await executeCommand(cmd, deps);
+  return staleClosed > 0 ? { ...result, staleClosed } : result;
+}
+
+async function executeCommand(cmd: Command, deps: RunDeps): Promise<RunResult> {
   if (cmd.kind === "backfill") return backfillLocked(cmd, deps);
   if (cmd.kind === "backfill-facts") {
     // No network and only nulls filled: safe beside a running scrape, so no source lock.
