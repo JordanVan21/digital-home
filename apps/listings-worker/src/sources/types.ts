@@ -1,10 +1,11 @@
 import type {
+  GapKind,
   ListingSource,
   RawListing,
   SearchCriteria,
 } from "@house/contracts";
 
-export type GapKind = "parse_failure" | "supplement_failed" | "band_saturated";
+export type { GapKind };
 
 /** Listings an adapter knows or suspects it missed. Never silent: the caller records these. */
 export type SourceGap = { kind: GapKind; detail: string; count: number };

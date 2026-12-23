@@ -1,4 +1,4 @@
-import type { LatLon, NormalizedPosting, SearchCriteria } from "@house/contracts";
+import type { FilterReason, LatLon, NormalizedPosting, SearchCriteria } from "@house/contracts";
 
 const EARTH_RADIUS_MILES = 3958.8;
 const rad = (d: number) => (d * Math.PI) / 180;
@@ -11,7 +11,7 @@ export function haversineMiles(a: LatLon, b: LatLon): number {
   return 2 * EARTH_RADIUS_MILES * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-export type FilterReason = "over_budget" | "outside_radius" | "too_few_beds" | "too_few_baths";
+export type { FilterReason };
 
 /**
  * Apply search criteria. Unknown values (price, location, beds, baths) never reject:

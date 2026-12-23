@@ -111,3 +111,25 @@ export const NormalizedPostingSchema = z.object({
   raw: z.unknown(),
 });
 export type NormalizedPosting = z.infer<typeof NormalizedPostingSchema>;
+
+/** Why a scraped listing was filtered out of a search. */
+export type FilterReason =
+  | "over_budget"
+  | "outside_radius"
+  | "too_few_beds"
+  | "too_few_baths";
+
+/** A kind of listing a source knew or suspected it missed. */
+export type GapKind = "parse_failure" | "supplement_failed" | "band_saturated";
+
+/** Tallies stored with each scrape run. */
+export type RunCounts = {
+  found: number;
+  new: number;
+  updated: number;
+  merged: number;
+  filtered: Partial<Record<FilterReason, number>>;
+  parseFailures: number;
+  skippedDetails: number;
+  gaps: Partial<Record<GapKind, number>>;
+};

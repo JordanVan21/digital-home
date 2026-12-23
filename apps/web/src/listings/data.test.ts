@@ -1,0 +1,235 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({
+  rpc: vi.fn(),
+  calls: [] as { op: string; args: unknown[] }[],
+  result: { data: null as unknown, error: null as null | { message: string } },
+}));
+
+/** A chainable, awaitable stand-in for a PostgREST query builder. */
+function builder(table: string) {
+  const b: Record<string, unknown> = {};
+  for (const op of [
+    "select",
+    "insert",
+    "update",
+    "upsert",
+    "delete",
+    "eq",
+    "order",
+    "single",
+  ]) {
+    b[op] = (...args: unknown[]) => {
+      h.calls.push({ op: `${table}.${op}`, args });
+      return b;
+    };
+  }
+  b.then = (res: (v: unknown) => unknown) => res(h.result);
+  return b;
+}
+vi.mock("../state/cloud", () => ({
+  supabase: { rpc: h.rpc, from: (t: string) => builder(t) },
+}));
+
+import {
+  latestRuns,
+  listMySearches,
+  listUnits,
+  saveSearch,
+  setDecision,
+} from "./data";
+
+const row = (over: Record<string, unknown> = {}) => ({
+  id: "u1",
+  street: "1 Main St",
+  unit: "2B",
+  city: "Fremont",
+  beds: "2",
+  baths: 1,
+  sqft: 800,
+  status: "active",
+  first_seen_at: "2026-12-01T00:00:00Z",
+  primary_photo: "a.jpg",
+  price_cents: 250000,
+  price_min_cents: 240000,
+  price_max_cents: 260000,
+  distance_miles: "3.5",
+  postings: [
+    {
+      source: "craigslist",
+      url: "https://x/1",
+      title: "Nice",
+      price_cents: 240000,
+      photos: ["a.jpg", "b.jpg"],
+      flags: ["price_from"],
+    },
+    {
+      source: "zillow",
+      url: "https://x/2",
+      title: null,
+      price_cents: 260000,
+      photos: ["b.jpg", "c.jpg"],
+      flags: ["price_from", "beds_unknown"],
+    },
+  ],
+  decision: null,
+  total_count: 7,
+  ...over,
+});
+
+beforeEach(() => {
+  h.rpc.mockReset();
+  h.calls.length = 0;
+  h.result = { data: null, error: null };
+});
+
+describe("listUnits", () => {
+  it("passes filters and paging to the RPC", async () => {
+    h.rpc.mockResolvedValue({ data: [], error: null });
+    await listUnits(
+      "s1",
+      { decision: "unreviewed", city: " fremont ", maxPriceCents: 300000, maxMiles: 5 },
+      { limit: 10, offset: 20 },
+    );
+    expect(h.rpc).toHaveBeenCalledWith("my_listing_units", {
+      p_search_id: "s1",
+      p_decision: "unreviewed",
+      p_city: "fremont",
+      p_max_price_cents: 300000,
+      p_max_miles: 5,
+      p_limit: 10,
+      p_offset: 20,
+    });
+  });
+
+  it("defaults paging and nulls missing filters", async () => {
+    h.rpc.mockResolvedValue({ data: [], error: null });
+    const out = await listUnits("s1", { decision: "all" });
+    expect(h.rpc.mock.calls[0][1]).toMatchObject({
+      p_city: null,
+      p_max_price_cents: null,
+      p_max_miles: null,
+      p_limit: 50,
+      p_offset: 0,
+    });
+    expect(out).toEqual({ units: [], total: 0 });
+  });
+
+  it("maps rows: price range, deduped photos, flag union, total", async () => {
+    h.rpc.mockResolvedValue({ data: [row()], error: null });
+    const { units, total } = await listUnits("s1", { decision: "all" });
+    expect(total).toBe(7);
+    expect(units[0]).toMatchObject({
+      id: "u1",
+      title: "1 Main St 2B",
+      priceCents: 250000,
+      priceMinCents: 240000,
+      priceMaxCents: 260000,
+      beds: 2,
+      baths: 1,
+      distanceMiles: 3.5,
+      photos: ["a.jpg", "b.jpg", "c.jpg"],
+      flags: ["price_from", "beds_unknown"],
+      decision: null,
+    });
+    expect(units[0].postings).toEqual([
+      { source: "craigslist", url: "https://x/1", title: "Nice", priceCents: 240000 },
+      { source: "zillow", url: "https://x/2", title: "", priceCents: 260000 },
+    ]);
+  });
+
+  it("throws on RPC error", async () => {
+    h.rpc.mockResolvedValue({ data: null, error: { message: "nope" } });
+    await expect(listUnits("s1", { decision: "all" })).rejects.toThrow("nope");
+  });
+});
+
+describe("setDecision", () => {
+  it("like upserts on (user_id, unit_id)", async () => {
+    await setDecision("u1", "like");
+    expect(h.calls).toContainEqual({
+      op: "listing_reviews.upsert",
+      args: [{ unit_id: "u1", decision: "like" }, { onConflict: "user_id,unit_id" }],
+    });
+  });
+  it("null deletes the review row", async () => {
+    await setDecision("u1", null);
+    expect(h.calls.map((c) => c.op)).toEqual([
+      "listing_reviews.delete",
+      "listing_reviews.eq",
+    ]);
+    expect(h.calls[1].args).toEqual(["unit_id", "u1"]);
+  });
+  it("surfaces errors", async () => {
+    h.result = { data: null, error: { message: "denied" } };
+    await expect(setDecision("u1", "pass")).rejects.toThrow("denied");
+  });
+});
+
+describe("latestRuns", () => {
+  it("keeps the latest attempt per source, newest first", async () => {
+    h.result = {
+      error: null,
+      data: [
+        { source: "zillow", status: "failed", run_date: "2026-12-22", counts: null, error: "boom" },
+        { source: "craigslist", status: "ok", run_date: "2026-12-22", counts: { found: 3 }, error: null },
+        { source: "zillow", status: "ok", run_date: "2026-12-22", counts: { found: 9 }, error: null },
+      ],
+    };
+    const runs = await latestRuns("s1");
+    expect(runs.map((r) => [r.source, r.status])).toEqual([
+      ["zillow", "failed"],
+      ["craigslist", "ok"],
+    ]);
+    expect(runs[0].error).toBe("boom");
+  });
+});
+
+describe("searches", () => {
+  const criteria = {
+    center: { lat: 37.5, lon: -122, label: "Fremont, CA" },
+    radiusMiles: 25,
+    maxRentCents: 300000,
+  };
+  it("maps rows to criteria", async () => {
+    h.result = {
+      error: null,
+      data: [
+        {
+          id: "s1", label: "Home", center_label: "Fremont, CA", center_lat: 37.5,
+          center_lon: -122, radius_miles: "25", max_rent_cents: 300000,
+          min_beds: "2", min_baths: null,
+        },
+      ],
+    };
+    expect(await listMySearches()).toEqual([
+      { id: "s1", label: "Home", ...criteria, minBeds: 2 },
+    ]);
+  });
+  it("saveSearch validates before writing", async () => {
+    await expect(
+      saveSearch({ ...criteria, maxRentCents: -1, label: "x" }),
+    ).rejects.toThrow();
+    expect(h.calls).toHaveLength(0);
+  });
+  it("saveSearch inserts snake_case and returns the id", async () => {
+    h.result = { error: null, data: { id: "new" } };
+    expect(await saveSearch({ ...criteria, label: "Home" })).toBe("new");
+    expect(h.calls[0]).toEqual({
+      op: "listing_searches.insert",
+      args: [
+        {
+          label: "Home", center_label: "Fremont, CA", center_lat: 37.5, center_lon: -122,
+          radius_miles: 25, max_rent_cents: 300000, min_beds: null, min_baths: null,
+        },
+      ],
+    });
+  });
+  it("saveSearch with id updates that row", async () => {
+    expect(await saveSearch({ ...criteria, label: "Home", id: "s1" })).toBe("s1");
+    expect(h.calls.map((c) => c.op)).toEqual([
+      "listing_searches.update",
+      "listing_searches.eq",
+    ]);
+  });
+});

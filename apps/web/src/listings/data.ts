@@ -1,0 +1,263 @@
+import {
+  SearchCriteriaSchema,
+  type ListingFlag,
+  type ListingSource,
+  type RunCounts,
+  type SearchCriteria,
+} from "@house/contracts";
+import { supabase } from "../state/cloud";
+
+export type UnitCard = {
+  id: string;
+  title: string;
+  priceCents: number | null;
+  priceMinCents: number | null;
+  priceMaxCents: number | null;
+  beds: number | null;
+  baths: number | null;
+  sqft: number | null;
+  city: string | null;
+  street: string | null;
+  distanceMiles: number | null;
+  photos: string[];
+  status: "active" | "possibly_gone";
+  postings: {
+    source: ListingSource;
+    url: string;
+    title: string;
+    priceCents: number | null;
+  }[];
+  flags: ListingFlag[];
+  decision: "like" | "pass" | null;
+  firstSeenAt: string;
+};
+
+export type SavedSearch = SearchCriteria & { id: string; label: string };
+export type UnitFilters = {
+  decision: "unreviewed" | "like" | "pass" | "all";
+  city?: string;
+  maxPriceCents?: number;
+  maxMiles?: number;
+};
+export type RunSummary = {
+  source: ListingSource;
+  status: string;
+  runDate: string;
+  counts: RunCounts | null;
+  error: string | null;
+};
+
+const num = (v: unknown): number | null =>
+  v === null || v === undefined ? null : Number(v);
+
+type SearchRow = {
+  id: string;
+  label: string;
+  center_label: string | null;
+  center_lat: number;
+  center_lon: number;
+  radius_miles: number | string;
+  max_rent_cents: number;
+  min_beds: number | string | null;
+  min_baths: number | string | null;
+};
+
+export async function listMySearches(): Promise<SavedSearch[]> {
+  const { data, error } = await supabase
+    .from("listing_searches")
+    .select(
+      "id,label,center_label,center_lat,center_lon,radius_miles,max_rent_cents,min_beds,min_baths",
+    )
+    .order("created_at", { ascending: true });
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as SearchRow[]).map((r) => {
+    const minBeds = num(r.min_beds);
+    const minBaths = num(r.min_baths);
+    return {
+      id: r.id,
+      label: r.label,
+      center: {
+        lat: r.center_lat,
+        lon: r.center_lon,
+        label: r.center_label ?? r.label,
+      },
+      radiusMiles: Number(r.radius_miles),
+      maxRentCents: r.max_rent_cents,
+      ...(minBeds === null ? {} : { minBeds }),
+      ...(minBaths === null ? {} : { minBaths }),
+    };
+  });
+}
+
+/** Creates (no id) or updates a search; returns its id. */
+export async function saveSearch(
+  s: SearchCriteria & { id?: string; label: string },
+): Promise<string> {
+  const criteria = SearchCriteriaSchema.parse({
+    center: s.center,
+    radiusMiles: s.radiusMiles,
+    maxRentCents: s.maxRentCents,
+    minBeds: s.minBeds,
+    minBaths: s.minBaths,
+  });
+  const row = {
+    label: s.label,
+    center_label: criteria.center.label,
+    center_lat: criteria.center.lat,
+    center_lon: criteria.center.lon,
+    radius_miles: criteria.radiusMiles,
+    max_rent_cents: criteria.maxRentCents,
+    min_beds: criteria.minBeds ?? null,
+    min_baths: criteria.minBaths ?? null,
+  };
+  if (s.id) {
+    const { error } = await supabase
+      .from("listing_searches")
+      .update(row)
+      .eq("id", s.id);
+    if (error) throw new Error(error.message);
+    return s.id;
+  }
+  const { data, error } = await supabase
+    .from("listing_searches")
+    .insert(row)
+    .select("id")
+    .single();
+  if (error) throw new Error(error.message);
+  return data.id as string;
+}
+
+type PostingJson = {
+  source: ListingSource;
+  url: string;
+  title: string | null;
+  price_cents: number | null;
+  photos: string[] | null;
+  flags: ListingFlag[] | null;
+};
+type UnitRow = {
+  id: string;
+  street: string | null;
+  unit: string | null;
+  city: string | null;
+  beds: number | string | null;
+  baths: number | string | null;
+  sqft: number | null;
+  status: "active" | "possibly_gone";
+  first_seen_at: string;
+  primary_photo: string | null;
+  price_cents: number | null;
+  price_min_cents: number | null;
+  price_max_cents: number | null;
+  distance_miles: number | string | null;
+  postings: PostingJson[] | null;
+  decision: "like" | "pass" | null;
+  total_count: number | string;
+};
+
+function toCard(r: UnitRow): UnitCard {
+  const postings = r.postings ?? [];
+  const photos: string[] = [];
+  for (const p of [
+    ...(r.primary_photo ? [r.primary_photo] : []),
+    ...postings.flatMap((x) => x.photos ?? []),
+  ]) {
+    if (!photos.includes(p)) photos.push(p);
+  }
+  const flags = [...new Set(postings.flatMap((p) => p.flags ?? []))];
+  const address = [r.street, r.unit].filter(Boolean).join(" ");
+  return {
+    id: r.id,
+    title: address || postings.find((p) => p.title)?.title || "Apartment",
+    priceCents: r.price_cents,
+    priceMinCents: r.price_min_cents,
+    priceMaxCents: r.price_max_cents,
+    beds: num(r.beds),
+    baths: num(r.baths),
+    sqft: r.sqft,
+    city: r.city,
+    street: r.street,
+    distanceMiles: num(r.distance_miles),
+    photos,
+    status: r.status,
+    postings: postings.map((p) => ({
+      source: p.source,
+      url: p.url,
+      title: p.title ?? "",
+      priceCents: p.price_cents,
+    })),
+    flags,
+    decision: r.decision,
+    firstSeenAt: r.first_seen_at,
+  };
+}
+
+/** Units for a search, with the caller's decision. Unreviewed: newest first; like/pass: latest decision first. */
+export async function listUnits(
+  searchId: string,
+  f: UnitFilters,
+  page: { limit?: number; offset?: number } = {},
+): Promise<{ units: UnitCard[]; total: number }> {
+  const { data, error } = await supabase.rpc("my_listing_units", {
+    p_search_id: searchId,
+    p_decision: f.decision,
+    p_city: f.city?.trim() ? f.city.trim() : null,
+    p_max_price_cents: f.maxPriceCents ?? null,
+    p_max_miles: f.maxMiles ?? null,
+    p_limit: page.limit ?? 50,
+    p_offset: page.offset ?? 0,
+  });
+  if (error) throw new Error(error.message);
+  const rows = (data ?? []) as UnitRow[];
+  return {
+    units: rows.map(toCard),
+    total: rows.length ? Number(rows[0].total_count) : 0,
+  };
+}
+
+/** like/pass records the caller's decision; null removes it. */
+export async function setDecision(
+  unitId: string,
+  decision: "like" | "pass" | null,
+): Promise<void> {
+  if (decision === null) {
+    // RLS limits this to the caller's own row.
+    const { error } = await supabase
+      .from("listing_reviews")
+      .delete()
+      .eq("unit_id", unitId);
+    if (error) throw new Error(error.message);
+    return;
+  }
+  const { error } = await supabase
+    .from("listing_reviews")
+    .upsert(
+      { unit_id: unitId, decision },
+      { onConflict: "user_id,unit_id" },
+    );
+  if (error) throw new Error(error.message);
+}
+
+/** The most recent attempt per source, newest first. */
+export async function latestRuns(searchId: string): Promise<RunSummary[]> {
+  const { data, error } = await supabase
+    .from("scrape_runs")
+    .select("source,status,run_date,counts,error,started_at")
+    .eq("search_id", searchId)
+    .order("started_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  const seen = new Set<string>();
+  const out: RunSummary[] = [];
+  for (const r of data ?? []) {
+    if (seen.has(r.source)) continue;
+    seen.add(r.source);
+    out.push({
+      source: r.source,
+      status: r.status,
+      runDate: r.run_date,
+      counts: (r.counts as RunCounts | null) ?? null,
+      error: r.error ?? null,
+    });
+  }
+  return out;
+}

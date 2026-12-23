@@ -1,27 +1,17 @@
 import type {
   ListingSource,
+  RunCounts,
   NormalizedPosting,
   SearchCriteria,
 } from "@house/contracts";
 import {
   haversineMiles,
-  type FilterReason,
   type UnitCandidate,
 } from "@house/listings";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { GeocodeCache, GeocodeHit } from "./geocode";
-import type { GapKind } from "./sources/types";
 
-export type RunCounts = {
-  found: number;
-  new: number;
-  updated: number;
-  merged: number;
-  filtered: Partial<Record<FilterReason, number>>;
-  parseFailures: number;
-  skippedDetails: number;
-  gaps: Partial<Record<GapKind, number>>;
-};
+export type { RunCounts };
 
 export const emptyRunCounts = (): RunCounts => ({
   found: 0,
