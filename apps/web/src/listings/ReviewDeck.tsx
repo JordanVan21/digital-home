@@ -35,7 +35,7 @@ import {
   sortedAds,
   sourceLabel,
 } from "./format";
-import { RunList } from "./RunSummary";
+import { RunList, schedulePromised } from "./RunSummary";
 import { BuildButton, Chips, EmptyPanel, ErrorPanel, RoomBadge } from "./ui";
 
 export const PAGE = 50;
@@ -737,8 +737,9 @@ export function ReviewDeck({
     return (
       <EmptyPanel title="You're all caught up">
         <p>
-          You've been through every apartment. New ones arrive after the next
-          daily check, {nextCheck(now)}.
+          {schedulePromised(runs, now)
+            ? `You've been through every apartment. New ones arrive after the next daily check, ${nextCheck(now)}.`
+            : "You've been through every apartment. New ones appear after the next check."}
         </p>
         <div className="caught-actions">
           <button className="glass-button pill-button" onClick={onSeeShortlist}>

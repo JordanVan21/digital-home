@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { makeCard } from "./testCards";
+import { makeCard, makeRun } from "./testCards";
 import type { UnitCard } from "./data";
 
 const data = vi.hoisted(() => ({
@@ -248,7 +248,7 @@ describe("empty states and apartment details", () => {
     data.listUnits.mockResolvedValue({ units: [], total: 0, nextCursor: null });
     setup();
     expect(await screen.findByText("No apartments yet")).toBeTruthy();
-    expect(screen.getByText("Hasn't run yet. First check: tomorrow at 8 AM.", { exact: false })).toBeTruthy();
+    expect(screen.getByText("Not run yet.", { exact: false })).toBeTruthy();
     expect(data.listUnits).toHaveBeenCalledWith("s1", { decision: "all" }, { limit: 1 });
   });
   it("all caught up when everything has been reviewed", async () => {
@@ -261,6 +261,41 @@ describe("empty states and apartment details", () => {
     expect(await screen.findByText("You're all caught up")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "See shortlist (3)" }));
     expect(p.onSeeShortlist).toHaveBeenCalled();
+  });
+  it("end of deck promises the 8 AM check only after a recent run (AGE-39)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-22T18:00:00Z"));
+    data.listUnits.mockImplementation(async (_s: string, f: { decision: string }) =>
+      f.decision === "unreviewed"
+        ? { units: [], total: 0, nextCursor: null }
+        : { units: cards(1), total: 40, nextCursor: null },
+    );
+    setup({ runs: [makeRun()] });
+    expect(await screen.findByText("You're all caught up")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "You've been through every apartment. New ones arrive after the next daily check, tomorrow at 8 AM.",
+      ),
+    ).toBeTruthy();
+  });
+  it("end of deck makes no schedule promise without a recent run (AGE-39)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-22T18:00:00Z"));
+    data.listUnits.mockImplementation(async (_s: string, f: { decision: string }) =>
+      f.decision === "unreviewed"
+        ? { units: [], total: 0, nextCursor: null }
+        : { units: cards(1), total: 40, nextCursor: null },
+    );
+    for (const runs of [[], [makeRun({ finishedAt: "2026-12-20T16:09:00Z" })]]) {
+      cleanup();
+      setup({ runs });
+      expect(await screen.findByText("You're all caught up")).toBeTruthy();
+      expect(
+        screen.getByText(
+          "You've been through every apartment. New ones appear after the next check.",
+        ),
+      ).toBeTruthy();
+    }
   });
   it("reviewing the last one shows all caught up, and U brings it back", async () => {
     data.listUnits.mockResolvedValue({ units: cards(1), total: 1, nextCursor: null });

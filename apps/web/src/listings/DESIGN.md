@@ -268,13 +268,15 @@ The deck is empty (`listUnits(…, {decision:"unreviewed"})` total 0). A follow-
 > The scraper checks Craigslist every morning at 8 and new apartments will show up here.
 > *(Run summary, inline)*
 
-If there are no runs at all, the inline summary reads: "Hasn't run yet. First check: tomorrow at 8 AM." (Use "today at 8 AM" if it's before 8 AM Pacific.)
+If there are no runs at all, the inline summary reads: "Not run yet." It makes no schedule promise.
 
 ### 6.6 All caught up
 Unreviewed total is 0 but the `decision:"all"` probe is > 0.
 
 > **You're all caught up**
 > You've been through every apartment. New ones arrive after the next daily check, tomorrow at 8 AM.
+
+(Use "today at 8 AM" before 8 AM Pacific. Keep the schedule phrase only if a run finished in the last 26 hours, the same rule as the popover's "Runs every morning at 8 AM." Otherwise: "You've been through every apartment. New ones appear after the next check.")
 > [ See shortlist (18) ]    ↶ Undo last  *(only if this session has something to undo)*
 > *(Run summary, inline, compact: one line per source)*
 

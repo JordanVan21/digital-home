@@ -4,7 +4,6 @@ import { latestRuns, type RunSummary as Run } from "./data";
 import {
   count,
   dayBefore,
-  nextCheck,
   onDay,
   pacificDay,
   pacificHour,
@@ -162,19 +161,28 @@ export function headerStatus(
 
 const SCHEDULE_WINDOW_MS = 26 * 60 * 60 * 1000;
 
+function lastFinished(runs: Run[] | null): Date | undefined {
+  return (runs ?? [])
+    .filter((r) => r.status !== "skipped" && r.finishedAt)
+    .map((r) => new Date(r.finishedAt!))
+    .filter((d) => !Number.isNaN(d.getTime()))
+    .sort((a, b) => b.getTime() - a.getTime())[0];
+}
+
+/** True when a run finished within 26 hours, so the 8 AM schedule is credible. */
+export function schedulePromised(runs: Run[] | null, now: Date): boolean {
+  const ended = lastFinished(runs);
+  return !!ended && now.getTime() - ended.getTime() <= SCHEDULE_WINDOW_MS;
+}
+
 /**
  * The line under "Daily check": the 8 AM schedule is promised only when the latest
  * finished run (any status but skipped) ended within 26 hours; else just when it last ran.
  */
 export function scheduleNote(runs: Run[] | null, now: Date): string {
-  const ended = (runs ?? [])
-    .filter((r) => r.status !== "skipped" && r.finishedAt)
-    .map((r) => new Date(r.finishedAt!))
-    .filter((d) => !Number.isNaN(d.getTime()))
-    .sort((a, b) => b.getTime() - a.getTime())[0];
+  const ended = lastFinished(runs);
   if (!ended) return "Not run yet.";
-  if (now.getTime() - ended.getTime() <= SCHEDULE_WINDOW_MS)
-    return "Runs every morning at 8 AM.";
+  if (schedulePromised(runs, now)) return "Runs every morning at 8 AM.";
   const part = new Map(
     new Intl.DateTimeFormat("en-US", {
       timeZone: ZONE,
@@ -190,8 +198,7 @@ export function scheduleNote(runs: Run[] | null, now: Date): string {
   return `Last checked ${part.get("month")} ${part.get("day")}, ${time}.`;
 }
 
-export const neverRan = (now: Date) =>
-  `Hasn't run yet. First check: ${nextCheck(now)}.`;
+export const neverRan = () => "Not run yet.";
 
 /** Runs for a search, loaded once and again on demand when older than 60 s. */
 export function useRuns(searchId: string) {
@@ -246,7 +253,7 @@ export function RunList({
     );
   if (!runs) return <p className="run-list muted">Loading…</p>;
   if (runs.length === 0)
-    return <p className="run-list muted">{neverRan(now)}</p>;
+    return <p className="run-list muted">{neverRan()}</p>;
   return (
     <div className={`run-list${compact ? " compact" : ""}`}>
       {orderRuns(runs).map((run) => {

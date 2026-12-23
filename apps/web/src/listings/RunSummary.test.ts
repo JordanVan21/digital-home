@@ -89,9 +89,8 @@ describe("headerStatus", () => {
     expect(headerStatus([], now)).toEqual({ tone: "none", text: "Not run yet" });
     expect(headerStatus(null, now, true)).toEqual({ tone: "none", text: "Status unavailable" });
   });
-  it("first check copy", () => {
-    expect(neverRan(now)).toBe("Hasn't run yet. First check: tomorrow at 8 AM.");
-    expect(neverRan(early)).toBe("Hasn't run yet. First check: today at 8 AM.");
+  it("never-run copy makes no schedule promise (AGE-39)", () => {
+    expect(neverRan()).toBe("Not run yet.");
   });
 });
 
