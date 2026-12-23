@@ -71,9 +71,11 @@ describe("ingestListing", () => {
   it("a repost missing beds, with a zip instead of a city, merges into the ad missing baths (AGE-22)", async () => {
     const ctx = makeCtx({ hashPhoto: vi.fn(async () => 0x0123456789abcdefn) });
     const street = "39438 Stratton Common";
-    const first = rawListing({ beds: null, baths: 1, address: { street, city: "Fremont" } });
+    const title = "Sunny place near BART"; // names no beds, so the title cannot fill them
+    const first = rawListing({ title, beds: null, baths: 1, address: { street, city: "Fremont" } });
     expect(await ingestListing(first, ctx)).toBe("new");
     const repost = rawListing({
+      title,
       beds: 0,
       baths: null,
       address: { street, postal: "94538" },

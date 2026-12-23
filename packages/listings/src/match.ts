@@ -64,9 +64,10 @@ export function sameStreet(a: string, b: string): boolean {
  *   price:    1 at <= 5% apart, falling linearly to 0 at 15% (unknown: 0.5)
  * With both photo hashes: 0.35 * (that) + 0.65 * photo, so photos can override either way.
  *   photo: 1 at Hamming <= 10, falling linearly to 0 at 24 (> 24 is clearly a different unit)
- * Without positive identity evidence (both streets known and the same, or photos within
- * Hamming 10) the result is capped at 0.5, below the threshold, however close the pin and
- * price (AGE-23).
+ * Without positive identity evidence the result is capped at 0.5, below the threshold,
+ * however close the pin and price (AGE-23). Evidence is both streets known and the same,
+ * or photos within Hamming 10 together with equal known beds or known sizes within 10%
+ * (a building photo is often shared by every floor plan).
  * Known, differing beds, baths, streets or units cap the result at 0.3 whatever else agrees,
  * as do known sizes more than 10% apart (relative to the larger): different floor plans in
  * one building often share a building photo, a pin and a near price (AGE-22).
@@ -104,7 +105,12 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
   // Positive identity evidence (AGE-23): the same street, or a matching photo. A pin and a
   // price alone prove nothing: ads without an address share a city-level pin.
   const sameAddress = ps !== null && cs !== null && sameStreet(ps, cs);
-  const samePhoto = hamming !== null && hamming <= PHOTO_MATCH_MAX_HAMMING;
+  // A photo alone may be the building shot a landlord uses for every plan, so without the
+  // same street it also needs the same known size: equal beds, or sizes within 10%.
+  const sameSize =
+    (p.beds !== null && c.beds !== null && p.beds === c.beds) ||
+    (p.sqft !== null && c.sqft !== null && !sizesDiffer(p.sqft, c.sqft));
+  const samePhoto = hamming !== null && hamming <= PHOTO_MATCH_MAX_HAMMING && sameSize;
   if (!sameAddress && !samePhoto) score = Math.min(score, NO_EVIDENCE_CAP);
   if (
     differs(p.beds, c.beds) ||

@@ -58,7 +58,7 @@ function asPosting(u: DedupeUnit): NormalizedPosting {
  */
 export async function dedupeUnits(
   repo: ListingRepository,
-  opts: { dryRun: boolean; limit?: number },
+  opts: { dryRun: boolean; limit?: number; exclude?: string[] },
 ): Promise<DedupeResult> {
   const counts: DedupeCounts = {
     examined: 0,
@@ -76,11 +76,13 @@ export async function dedupeUnits(
   const rank = new Map(units.map((u, i) => [u.id, i]));
   /** Merged away (or, in a dry run, proposed to be). */
   const gone = new Set<string>();
+  /** Never merged either way: pairs a person could not call. */
+  const excluded = new Set(opts.exclude ?? []);
   let failuresInARow = 0;
 
   for (const listed of units) {
     if (opts.limit !== undefined && pairs.length >= opts.limit) break;
-    if (gone.has(listed.id)) continue;
+    if (gone.has(listed.id) || excluded.has(listed.id)) continue;
     const u = opts.dryRun ? listed : await repo.unitById(listed.id);
     if (!u) continue;
     counts.examined++;
@@ -88,7 +90,7 @@ export async function dedupeUnits(
     if (!p.location) continue;
     const self = rank.get(u.id)!;
     const older = (await repo.unitCandidates(p)).filter(
-      (c) => (rank.get(c.id) ?? -1) > self && !gone.has(c.id),
+      (c) => (rank.get(c.id) ?? -1) > self && !gone.has(c.id) && !excluded.has(c.id),
     );
     const best = bestMatch(p, u.photoHash, older);
     if (!best) continue;

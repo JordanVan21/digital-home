@@ -310,6 +310,14 @@ export function parseDetailPage(html: string, base: RawListing): RawListing {
     /(\d[\d,]*)\s*ft/.exec(text(root.querySelector(".attrgroup")));
   if (sq) out.sqft = Number(sq[1]!.replace(/,/g, ""));
 
+  // Beds/baths the search page did not give (AGE-23): the post's JSON-LD, else "1BR / 1Ba".
+  const count = (v: unknown) =>
+    typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? v : null;
+  const beds = count(ld.numberOfBedrooms) ?? /(\d+)\s*br\b/i.exec(housing)?.[1] ?? null;
+  const baths = count(ld.numberOfBathroomsTotal) ?? /(\d+(?:\.5)?)\s*ba\b/i.exec(housing)?.[1] ?? null;
+  if (out.beds == null && beds !== null) out.beds = beds;
+  if (out.baths == null && baths !== null) out.baths = baths;
+
   const street =
     nonEmpty(ld.address?.streetAddress) ??
     nonEmpty(text(root.querySelector("div.mapaddress")));

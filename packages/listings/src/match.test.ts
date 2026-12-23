@@ -6,7 +6,7 @@ const P0 = { lat: 37.5485, lon: -121.9886 };
 /** Offset north by `m` metres. */
 const north = (m: number) => ({ lat: P0.lat + m / 111195, lon: P0.lon });
 
-const posting = (over: Partial<NormalizedPosting> = {}): NormalizedPosting => ({
+const basePosting = (over: Partial<NormalizedPosting> = {}): NormalizedPosting => ({
   source: "craigslist",
   sourceListingId: "1",
   url: "https://example.com/1",
@@ -27,6 +27,8 @@ const posting = (over: Partial<NormalizedPosting> = {}): NormalizedPosting => ({
   raw: null,
   ...over,
 });
+
+const posting = basePosting;
 
 const cand = (over: Partial<UnitCandidate> = {}): UnitCandidate => ({
   id: "u1",
@@ -161,8 +163,10 @@ describe("matchScore", () => {
     );
     expect(matchScore(p, null, cand({ street: "123 Main St" }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
   });
-  it("a repost missing beds or baths at the same pin, price and photo is the same apartment (AGE-22)", () => {
-    const here = { lat: north(20).lat, lon: north(20).lon, priceCents: 300000, photoHash: H };
+  it("a repost missing beds or baths at the same street, pin, price and photo is the same apartment (AGE-22)", () => {
+    const street = "39438 Stratton Common";
+    const posting = (over: Partial<NormalizedPosting> = {}) => basePosting({ street, ...over });
+    const here = { lat: north(20).lat, lon: north(20).lon, priceCents: 300000, photoHash: H, street };
     expect(matchScore(posting({ beds: null }), H, cand(here))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
     expect(matchScore(posting({ baths: null }), H, cand(here))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
     expect(matchScore(posting(), H, cand({ ...here, beds: null }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
@@ -209,6 +213,34 @@ describe("matchScore", () => {
     expect(matchScore(posting({ sqft: 900 }), H, cand({ ...here, sqft: 850 }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
     expect(matchScore(posting({ sqft: 1000 }), H, cand({ ...here, sqft: 900 }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD); // exactly 10%
     expect(matchScore(posting({ sqft: 1000 }), H, cand({ ...here, sqft: 899 }))).toBeLessThanOrEqual(0.3);
+  });
+  it("a photo-only match also needs equal known beds or close known sizes (AGE-23)", () => {
+    const pin = { lat: P0.lat, lon: P0.lon };
+    // Walnut Creek: "Rare Find! 1 BR" vs "Above & Beyond! 2 BR" share the building photo.
+    const oneBr = cand({ ...pin, beds: 1, baths: 1, sqft: 720, priceCents: 235500, photoHash: H });
+    expect(matchScore(posting({ beds: 2, baths: null, priceCents: 248000 }), H, oneBr)).toBeLessThanOrEqual(0.3);
+    // Before the title was read, its beds were unknown: still not enough.
+    expect(matchScore(posting({ beds: null, baths: null, priceCents: 248000 }), H, oneBr)).toBeLessThanOrEqual(0.5);
+    // Equal known beds, or known sizes within 10%, make a photo match count.
+    expect(matchScore(posting({ beds: 1, baths: 1, priceCents: 235500 }), H, oneBr)).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(
+      matchScore(posting({ beds: null, baths: 1, sqft: 700, priceCents: 235500 }), H, oneBr),
+    ).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    // The same street needs neither.
+    const street = "1 Oak St";
+    expect(
+      matchScore(posting({ beds: null, street, priceCents: 235500 }), H, { ...oneBr, street }),
+    ).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+  });
+  it("a genuine street-less repost with the same photo and beds merges", () => {
+    // "Fully Furnished Studio" posted again and again at a city pin.
+    expect(
+      matchScore(
+        posting({ beds: 0, baths: 1, priceCents: 261000 }),
+        H,
+        cand({ lat: P0.lat, lon: P0.lon, beds: 0, baths: null, priceCents: 261000, photoHash: flip(H, 2) }),
+      ),
+    ).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
   });
   it("bestMatch picks the highest score at or above threshold, else null", () => {
     const street = "1 Oak St";

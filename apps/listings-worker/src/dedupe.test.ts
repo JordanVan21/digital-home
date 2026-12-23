@@ -168,6 +168,15 @@ describe("dedupeUnits", () => {
     expect(repo.inspect().units.map((u) => u.id).sort()).toEqual([oneBed, middle].sort());
   });
 
+  it("--exclude keeps the listed units out of every pair", async () => {
+    const { repo, seed } = setup();
+    const older = await seed({ beds: null });
+    const newer = await seed({ baths: null });
+    expect((await dedupeUnits(repo, { dryRun: false, exclude: [older] })).pairs).toEqual([]);
+    expect((await dedupeUnits(repo, { dryRun: false, exclude: [newer] })).pairs).toEqual([]);
+    expect((await dedupeUnits(repo, { dryRun: false })).counts.merged).toBe(1);
+  });
+
   it("stops after --limit pairs", async () => {
     const { repo, seed } = setup();
     for (const lat of [0, 1000, 2000]) {

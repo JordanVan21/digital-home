@@ -42,6 +42,8 @@ export const DETAILS_CHECKED_KEY = "detailsChecked";
 
 /** Unit fields a detail page can supply; null/undefined means "nothing to fill". */
 export type UnitFill = {
+  beds?: number | null;
+  baths?: number | null;
   sqft?: number | null;
   street?: string | null;
   unit?: string | null;
@@ -141,6 +143,8 @@ export interface ListingRepository {
   postingsWithoutPhotos(opts: {
     limit: number;
     source?: ListingSource;
+    /** Only postings on units first seen at or after this time. */
+    unitsSince?: Date;
   }): Promise<PostingWithoutPhotos[]>;
   /** Store the photos a detail page showed (a non-empty list). */
   setPostingPhotos(postingId: string, photos: string[]): Promise<void>;
@@ -188,11 +192,14 @@ export interface ListingRepository {
    */
   mergeUnits(keepId: string, dropId: string): Promise<MergeCounts>;
   /**
-   * Units without an address identity (no fingerprint) holding 2+ postings: the ones a
+   * Units without an address identity (no fingerprint) holding 2+ postings (or
+   * `minPostings`): the ones a
    * pin fingerprint or a pin+price match may have filled with unrelated ads (AGE-23).
    * Real units only, or with `fixtures` only test fixtures (for contract tests).
    */
-  unitsToSplit(opts?: { fixtures?: boolean }): Promise<UnitToSplit[]>;
+  unitsToSplit(opts?: { fixtures?: boolean; minPostings?: number }): Promise<UnitToSplit[]>;
+  /** Overwrite the unit's beds and/or baths; a null leaves that one as it is. */
+  setUnitCounts(unitId: string, counts: { beds: number | null; baths: number | null }): Promise<void>;
   /** Move those of `postingIds` still on `fromUnitId` to `toUnitId`; returns how many moved. */
   movePostings(
     fromUnitId: string,
@@ -597,7 +604,7 @@ export function createSupabaseRepository(
       return { postingId: row.id as string, priceChanged };
     },
 
-    async postingsWithoutPhotos({ limit, source }) {
+    async postingsWithoutPhotos({ limit, source, unitsSince }) {
       // PostgREST caps a response at 1,000 rows, so larger passes are read in pages.
       const PAGE = 1000;
       const page = async (from: number, to: number) =>
@@ -613,6 +620,8 @@ export function createSupabaseRepository(
               .eq("listing_units.is_fixture", false)
               .is(`raw->${DETAILS_CHECKED_KEY}`, null);
             if (source) q = q.eq("source", source);
+            if (unitsSince)
+              q = q.gte("listing_units.first_seen_at", unitsSince.toISOString());
             return q
               .order("first_seen_at", { ascending: true })
               .order("id", { ascending: true })
@@ -685,7 +694,7 @@ export function createSupabaseRepository(
           db
             .from("listing_units")
             .select(
-              "sqft, street, unit, postal, lat, lon, primary_photo, photo_hash::text",
+              "beds, baths, sqft, street, unit, postal, lat, lon, primary_photo, photo_hash::text",
             )
             .eq("id", unitId)
             .single(),
@@ -695,6 +704,8 @@ export function createSupabaseRepository(
       const fill = (col: string, v: unknown) => {
         if (cur[col] === null && v !== null && v !== undefined) patch[col] = v;
       };
+      fill("beds", f.beds);
+      fill("baths", f.baths);
       fill("sqft", f.sqft);
       fill("street", f.street);
       // A unit number only belongs with the street it came with.
@@ -952,7 +963,7 @@ export function createSupabaseRepository(
         byUnit.set(r.unit_id, list);
       }
       return units
-        .filter((u) => (byUnit.get(u.id)?.length ?? 0) > 1)
+        .filter((u) => (byUnit.get(u.id)?.length ?? 0) >= (opts.minPostings ?? 2))
         .map((u) => ({
           unit: { ...toDedupeUnit(u), region: u.region, primaryPhoto: u.primary_photo },
           postings: byUnit.get(u.id)!,
@@ -972,6 +983,19 @@ export function createSupabaseRepository(
         ),
       ) as { id: string }[];
       return rows.length;
+    },
+
+    async setUnitCounts(unitId, c) {
+      const patch = {
+        ...(c.beds === null ? {} : { beds: c.beds }),
+        ...(c.baths === null ? {} : { baths: c.baths }),
+      };
+      if (Object.keys(patch).length === 0) return;
+      ok(
+        await retry("setUnitCounts", () =>
+          db.from("listing_units").update(patch).eq("id", unitId),
+        ),
+      );
     },
 
     async setUnitLead(unitId, lead) {
@@ -1286,7 +1310,7 @@ export function createMemoryRepository(
       return { postingId: id, priceChanged };
     },
 
-    async postingsWithoutPhotos({ limit, source }) {
+    async postingsWithoutPhotos({ limit, source, unitsSince }) {
       // Map order is insertion order, i.e. first seen first.
       const out: PostingWithoutPhotos[] = [];
       for (const p of postings.values()) {
@@ -1297,6 +1321,8 @@ export function createMemoryRepository(
           p.source === "fixture" ||
           fixtureUnits.has(p.unitId) ||
           (source && p.source !== source) ||
+          (unitsSince &&
+            (units.get(p.unitId)?.firstSeenAt ?? 0) < unitsSince.getTime()) ||
           meta.photos.length > 0 ||
           (raw && typeof raw === "object" && DETAILS_CHECKED_KEY in raw)
         )
@@ -1342,6 +1368,8 @@ export function createMemoryRepository(
         }
       };
       const hadStreet = u.street !== null;
+      fill("beds", "beds", f.beds);
+      fill("baths", "baths", f.baths);
       fill("sqft", "sqft", f.sqft);
       fill("street", "street", f.street);
       if (!hadStreet) fill("unit", "unit", f.unit);
@@ -1463,7 +1491,7 @@ export function createMemoryRepository(
         const own = [...postings.values()]
           .filter((p) => p.unitId === u.id)
           .sort((a, b) => a.firstSeenAt - b.firstSeenAt);
-        if (own.length < 2) continue;
+        if (own.length < (opts.minPostings ?? 2)) continue;
         out.push({
           unit: { ...dedupeUnit(u), region: u.region, primaryPhoto: u.primaryPhoto },
           postings: own.map((p) => {
@@ -1498,6 +1526,13 @@ export function createMemoryRepository(
         }
       }
       return n;
+    },
+
+    async setUnitCounts(unitId, c) {
+      const u = units.get(unitId);
+      if (!u) throw new Error(`unknown unit ${unitId}`);
+      if (c.beds !== null) u.beds = c.beds;
+      if (c.baths !== null) u.baths = c.baths;
     },
 
     async setUnitLead(unitId, lead) {

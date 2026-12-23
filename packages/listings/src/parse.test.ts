@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCount, parsePrice } from "./parse";
+import { bedsBathsFromTitle, parseCount, parsePrice } from "./parse";
 
 describe("parsePrice", () => {
   it("parses plain and monthly prices", () => {
@@ -52,5 +52,50 @@ describe("parseCount", () => {
     expect(parseCount(Number.NaN, "beds")).toBeNull();
     expect(parseCount(-1, "beds")).toBeNull();
     expect(parseCount("Studio", "baths")).toBeNull();
+  });
+});
+
+describe("bedsBathsFromTitle (AGE-23: real titles)", () => {
+  it.each([
+    ["Rare Find! 1 BR Comfort Near Trails & Shopping - Act Fast!", 1, null],
+    ["Above & Beyond! 2 BR w/ Quartz Counters + In-Unit Laundry", 2, null],
+    ["Must-See 2 BR Close to Top Schools & Vibrant Downtown", 2, null],
+    ["Owner's unit(!) in 4 unit Mid-Century bldg. 2 BR. EV parking included.", 2, null],
+    ["2 bdrm 1ba Beautiful Apartment Available Lake Merritt Glen View", 2, 1],
+    ["Nice 2 bedrooms and 1 bathroom apartment closed to Lake Merritt", 2, 1],
+    ["2 Bedroom 1.5 Bath Castro Valley Townhouse", 2, 1.5],
+    ["Large 1Bed/1Bath Upstsirs Downstairs ADU Apt", 1, 1],
+    ["Braddock court 1bd 1bth", 1, 1],
+    ["1BD 1BA, 7 Card System Laundry Facilities, Microwave", 1, 1],
+    ["2bd 1ba, Children's play area, Gated community", 2, 1],
+    ["2/BD 1/BA, Flexible lease terms, 24-hour online rent payment", 2, 1],
+    ["Emergency maintenance, 2/bd, In Hayward", 2, null],
+    ["1B/1B, Washer Dryer Included, Walk In Closets", 1, 1],
+    ["Classic 2x1 w/parking. Laundry rooms on-site. Mid Jan move in!", 2, 1],
+    ["Your New Beginning Starts in This 1x1!", 1, 1],
+    ["✨ Your Next Home Sweet Home – 1 Bed / 1 Bath!", 1, 1],
+    ["🔥 Don't Miss Out! Beautiful 1-Bedroom – Schedule Your Tour!", 1, null],
+    ["New 1-bed, 1-bath small home in South San Jose, all utilities included", 1, 1],
+    ["One Bedroom Apartment In Willow Glen", 1, null],
+    ["Fully Furnished Studio", 0, null],
+    ["STUDIO FOR RENT", 0, null],
+    ["Available Now! Studio Bedroom Apartments at The Uptown! Apt 307", 0, null],
+    ["ESTUDIO DE RENTA", 0, null],
+    ["3 bd house near BART", 3, null],
+    ["2 bed 1 bath condo", 2, 1],
+  ])("%s", (title, beds, baths) => {
+    expect(bedsBathsFromTitle(title)).toEqual({ beds, baths });
+  });
+  it.each([
+    "One Two and Three Bedrooms with Washer Dryer and Modern Finishes",
+    "1 & 2 BR apartments available",
+    "1-2 bedroom units",
+    "Studio, 1 and 2 BR",
+    "Mobile Home/RV Space (Castro Valley )",
+    "Stunning Condo in Woodland Creek with beautiful views near Stanford",
+    "9613",
+    "Apt 145 move in now",
+  ])("knows nothing from %s", (title) => {
+    expect(bedsBathsFromTitle(title).beds).toBeNull();
   });
 });

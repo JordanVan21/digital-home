@@ -121,6 +121,26 @@ describe("backfillDetails", () => {
     expect(gone.photos).toEqual([]);
   });
 
+  it("fills unknown beds and baths from the detail page (AGE-23)", async () => {
+    const repo = createMemoryRepository();
+    const unit = await seed(repo, posting("nb", { beds: null, baths: null }));
+    pages = { nb: detailHtml };
+    await backfillDetails(deps(repo), { limit: 10 });
+    expect(repo.inspect().units.find((u) => u.id === unit)).toMatchObject({ beds: 1, baths: 1 });
+  });
+
+  it("with unitsSince, only looks at postings on units first seen since then", async () => {
+    let t = Date.parse("2026-12-23T09:00:00Z");
+    const repo = createMemoryRepository({ now: () => new Date((t += 60_000)) });
+    await seed(repo, posting("old"));
+    const since = new Date(t + 1);
+    await seed(repo, posting("new"));
+    pages = { old: detailHtml, new: detailHtml };
+    const r = await backfillDetails(deps(repo), { limit: 10, unitsSince: since });
+    expect(r.counts.selected).toBe(1);
+    expect(repo.inspect().postings.find((p) => p.sourceListingId === "old")!.photos).toEqual([]);
+  });
+
   it("is idempotent and resumable: a second pass only retries the failure", async () => {
     const repo = createMemoryRepository();
     for (const id of ["a", "gone", "bare", "down"])

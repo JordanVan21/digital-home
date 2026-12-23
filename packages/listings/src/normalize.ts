@@ -1,5 +1,5 @@
 import { LatLonSchema, type ListingFlag, type NormalizedPosting, type RawListing } from "@house/contracts";
-import { parseCount, parsePrice } from "./parse";
+import { bedsBathsFromTitle, parseCount, parsePrice } from "./parse";
 
 const UNIT_SUFFIX = /^(.*?)[,\s]+(?:(?:apt|apartment|unit|ste|suite)\b\.?\s*#?\s*|#\s*)([A-Za-z0-9-]+)\s*$/i;
 
@@ -25,8 +25,10 @@ function parseSqft(v: RawListing["sqft"]): number | null {
 /** Turn untrusted scraper output into a clean posting. Missing data becomes null plus a flag. */
 export function normalizeRaw(raw: RawListing): NormalizedPosting {
   const price = parsePrice(raw.priceText);
-  const beds = parseCount(raw.beds, "beds");
-  const baths = parseCount(raw.baths, "baths");
+  // An ad without structured beds/baths often names them in its title (AGE-23).
+  const titled = bedsBathsFromTitle(raw.title);
+  const beds = parseCount(raw.beds, "beds") ?? titled.beds;
+  const baths = parseCount(raw.baths, "baths") ?? titled.baths;
 
   const loc = LatLonSchema.safeParse({ lat: raw.lat, lon: raw.lon });
   const location = loc.success && !(loc.data.lat === 0 && loc.data.lon === 0) ? loc.data : null;

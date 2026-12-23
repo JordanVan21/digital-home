@@ -15,7 +15,7 @@ function posting(over: Partial<NormalizedPosting> = {}): NormalizedPosting {
     source: "craigslist",
     sourceListingId: `s-${seq}`,
     url: `https://sfbay.craigslist.org/${seq}.html`,
-    title: `ad ${seq}`,
+    title: `Sunny 1 BR, ad ${seq}`,
     priceCents: 230000,
     beds: 1,
     baths: 1,
@@ -156,6 +156,47 @@ describe("splitUnits", () => {
     await seedUnit([posting({ photos: [photo("a")] }), posting({ priceCents: 900000 })]);
     const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
     expect(r.counts).toMatchObject({ created: 1, matches: 0 });
+  });
+});
+
+describe("splitUnits beds/baths from titles (AGE-23)", () => {
+  it("a 1 BR and a 2 BR sharing the building photo are split", async () => {
+    const { repo, hashPhoto, seedUnit } = setup({ [photo("w1")]: H, [photo("w2")]: H });
+    await seedUnit([
+      posting({ title: "Rare Find! 1 BR Comfort Near Trails & Shopping", photos: [photo("w1")] }),
+      posting({ title: "Above & Beyond! 2 BR w/ Quartz Counters", photos: [photo("w2")] }),
+    ]);
+    const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(r.counts).toMatchObject({ split: 1, created: 1 });
+    const beds = repo.inspect().units.map((u) => u.beds).sort();
+    expect(beds).toEqual([1, 2]);
+  });
+
+  it("the kept unit takes the beds its remaining postings' titles agree on", async () => {
+    const { repo, hashPhoto, seedUnit } = setup({ [photo("s1")]: H, [photo("s2")]: H });
+    // The unit says 2 beds (from an ad that does not belong); its studio ads stay.
+    const unit = await seedUnit([
+      posting({ title: "Fully Furnished Studio", beds: 2, photos: [photo("s1")] }),
+      posting({ title: "Fully Furnished Studio", photos: [photo("s2")] }),
+      posting({ title: "Spacious 2 BR" }),
+    ]);
+    await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(repo.inspect().units.find((u) => u.id === unit)).toMatchObject({ beds: 0 });
+  });
+
+  it("fills, never overwrites, a one-posting unit's beds/baths from its title", async () => {
+    const { repo, hashPhoto } = setup();
+    const blank = await repo.createUnit(posting({ title: "2 bed 1 bath condo", beds: null, baths: null }), null, null);
+    await repo.upsertPosting(blank, posting({ title: "2 bed 1 bath condo" }));
+    const known = await repo.createUnit(posting({ title: "2 bed condo", beds: 3 }), null, null);
+    await repo.upsertPosting(known, posting({ title: "2 bed condo" }));
+    const dry = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: true });
+    expect(dry.counts.countsSet).toBe(1);
+    expect(repo.inspect().units.find((u) => u.id === blank)).toMatchObject({ beds: null });
+    await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    const s = repo.inspect();
+    expect(s.units.find((u) => u.id === blank)).toMatchObject({ beds: 2, baths: 1 });
+    expect(s.units.find((u) => u.id === known)).toMatchObject({ beds: 3 });
   });
 });
 

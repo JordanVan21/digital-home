@@ -20,6 +20,13 @@ describe("normalizeRaw", () => {
     expect(n.location).toBeNull();
     expect(n.priceCents).toBe(250000);
   });
+  it("takes beds/baths from the title only when the listing has none (AGE-23)", () => {
+    expect(normalizeRaw(raw({ title: "Above & Beyond! 2 BR w/ Quartz Counters" }))).toMatchObject({ beds: 2, baths: null });
+    expect(normalizeRaw(raw({ title: "2 Bedroom 1.5 Bath Townhouse" })).flags).not.toContain("beds_unknown");
+    expect(normalizeRaw(raw({ title: "ESTUDIO DE RENTA", baths: 1 }))).toMatchObject({ beds: 0, baths: 1 });
+    // Structured data wins over the title.
+    expect(normalizeRaw(raw({ title: "Spacious 2 BR", beds: 1, baths: 1 }))).toMatchObject({ beds: 1, baths: 1 });
+  });
   it("keeps a complete listing flag-free", () => {
     const n = normalizeRaw(
       raw({

@@ -1,5 +1,5 @@
 import { LISTING_FLAGS, type ListingFlag, type NormalizedPosting } from "@house/contracts";
-import { bestMatch, evaluateCriteria, type UnitCandidate } from "@house/listings";
+import { bedsBathsFromTitle, bestMatch, evaluateCriteria, type UnitCandidate } from "@house/listings";
 import type { IngestContext } from "./ingest";
 import type { ListingRepository, SearchWithId, StoredPosting, UnitToSplit } from "./repository";
 
@@ -29,6 +29,8 @@ export type SplitCounts = {
   hashed: number;
   /** Search matches recorded for new units. */
   matches: number;
+  /** Units whose beds/baths were set from their postings' titles. */
+  countsSet: number;
 };
 
 export type SplitResult = {
@@ -68,13 +70,25 @@ export function spaced<A extends unknown[], R>(
   };
 }
 
+/** The beds and baths the postings' titles agree on; null where they say nothing or disagree. */
+function titleCounts(postings: StoredPosting[]): { beds: number | null; baths: number | null } {
+  const agreed = (key: "beds" | "baths") => {
+    const values = new Set(
+      postings.map((p) => bedsBathsFromTitle(p.title)[key]).filter((v): v is number => v !== null),
+    );
+    return values.size === 1 ? [...values][0]! : null;
+  };
+  return { beds: agreed("beds"), baths: agreed("baths") };
+}
+
 /** How much a posting tells us: a photo counts most, then a price. */
 const dataScore = (p: StoredPosting) => (p.photos.length > 0 ? 2 : 0) + (p.priceCents !== null ? 1 : 0);
 
 /**
  * A stored posting as ingest would have normalised it, as far as it is known. A posting
- * keeps no beds, baths, size or street of its own, so those are unknown; its place is
- * the unit's pin and locality (every posting on the unit was matched to that pin).
+ * keeps no beds, baths, size or street of its own (AGE-24); beds and baths come from its
+ * title where it names them, the rest is unknown. Its place is the unit's pin and
+ * locality (every posting on the unit was matched to that pin).
  */
 function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting {
   return {
@@ -83,8 +97,7 @@ function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting 
     url: p.url,
     title: p.title,
     priceCents: p.priceCents,
-    beds: null,
-    baths: null,
+    ...bedsBathsFromTitle(p.title),
     sqft: null,
     street: null,
     unit: null,
@@ -115,10 +128,30 @@ function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting 
  */
 export async function splitUnits(deps: SplitDeps, opts: { dryRun: boolean }): Promise<SplitResult> {
   const { repo } = deps;
-  const counts: SplitCounts = { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0 };
+  const counts: SplitCounts = { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0 };
   const reports: SplitUnitReport[] = [];
 
-  for (const { unit, postings } of await repo.unitsToSplit()) {
+  /** Set the unit's beds/baths to `known` where it names a different value; never to unknown. */
+  const updateCounts = async (u: UnitToSplit["unit"], known: { beds: number | null; baths: number | null }) => {
+    const change = {
+      beds: known.beds !== null && known.beds !== u.beds ? known.beds : null,
+      baths: known.baths !== null && known.baths !== u.baths ? known.baths : null,
+    };
+    if (change.beds === null && change.baths === null) return;
+    counts.countsSet++;
+    if (!opts.dryRun) await repo.setUnitCounts(u.id, change);
+  };
+
+  for (const { unit, postings } of await repo.unitsToSplit({ minPostings: 1 })) {
+    if (postings.length === 1) {
+      // Fill only: a one-posting unit's own beds/baths came from that posting's listing data.
+      const t = titleCounts(postings);
+      await updateCounts(unit, {
+        beds: unit.beds === null ? t.beds : null,
+        baths: unit.baths === null ? t.baths : null,
+      });
+      continue;
+    }
     counts.checked++;
     const hashes = new Map<string, bigint | null>();
     for (const p of postings) {
@@ -142,8 +175,7 @@ export async function splitUnits(deps: SplitDeps, opts: { dryRun: boolean }): Pr
       id: String(i),
       lat: unit.lat,
       lon: unit.lon,
-      beds: null,
-      baths: null,
+      ...bedsBathsFromTitle(a.title),
       priceCents: a.priceCents,
       sqft: null,
       photoHash: hashes.get(a.id) ?? null,
@@ -160,6 +192,9 @@ export async function splitUnits(deps: SplitDeps, opts: { dryRun: boolean }): Pr
       if (best) groups[Number(best.candidate.id)]!.members.push(p);
       else groups.push({ anchor: p, members: [p] });
     }
+    // The kept unit's beds/baths may have come from a posting that leaves it (or from
+    // none of its postings, AGE-24): take what the remaining postings' titles agree on.
+    await updateCounts(unit, titleCounts(groups[0]!.members));
     if (groups.length === 1) continue;
     counts.split++;
 
@@ -171,7 +206,7 @@ export async function splitUnits(deps: SplitDeps, opts: { dryRun: boolean }): Pr
     for (const [i, g] of groups.entries()) {
       let unitId: string | null = i === 0 ? unit.id : null;
       if (i > 0 && !opts.dryRun) {
-        const p = asPosting(g.anchor, unit);
+        const p = { ...asPosting(g.anchor, unit), ...titleCounts(g.members) };
         unitId = await repo.createUnit(p, null, hashes.get(g.anchor.id) ?? null);
         counts.created++;
         counts.moved += await repo.movePostings(unit.id, unitId, g.members.map((m) => m.id));
@@ -222,7 +257,7 @@ export function formatSplit(r: SplitResult): string {
   const c = r.counts;
   const into = r.units.reduce((n, u) => n + u.groups.length, 0);
   const total = r.dryRun
-    ? `dry run: ${c.split} of ${c.checked} units would split into ${into} (${c.hashed} photos hashed); nothing changed`
-    : `split ${c.split} of ${c.checked} units: ${c.created} new units, ${c.moved} postings moved, ${c.matches} search matches recorded (${c.hashed} photos hashed)`;
+    ? `dry run: ${c.split} of ${c.checked} units would split into ${into}; ${c.countsSet} units would get beds/baths from titles (${c.hashed} photos hashed); nothing changed`
+    : `split ${c.split} of ${c.checked} units: ${c.created} new units, ${c.moved} postings moved, ${c.matches} search matches recorded; ${c.countsSet} units got beds/baths from titles (${c.hashed} photos hashed)`;
   return [...blocks, total, ...(r.stopped ? [`stopped: ${r.stopped}`] : [])].join("\n\n");
 }

@@ -110,6 +110,22 @@ describe("parseArgs", () => {
     ])
       expect(() => parseArgs(bad)).toThrow(UsageError);
   });
+  it("parses backfill-details --units-since and dedupe --exclude", () => {
+    expect(parseArgs(["backfill-details", "--units-since", "2026-12-23T09:46:00Z"])).toEqual({
+      kind: "backfill",
+      limit: 100,
+      unitsSince: new Date("2026-12-23T09:46:00Z"),
+      deadlineMinutes: 360,
+    });
+    expect(() => parseArgs(["backfill-details", "--units-since", "yesterday"])).toThrow(UsageError);
+    expect(parseArgs(["dedupe", "--dry-run", "--exclude", "a,b"])).toEqual({
+      kind: "dedupe",
+      dryRun: true,
+      exclude: ["a", "b"],
+      deadlineMinutes: 360,
+    });
+    expect(() => parseArgs(["once", "--exclude", "a"])).toThrow(UsageError);
+  });
   it("parses split with --dry-run", () => {
     expect(parseArgs(["split"])).toEqual({ kind: "split", dryRun: false, deadlineMinutes: 360 });
     expect(parseArgs(["split", "--dry-run"])).toEqual({ kind: "split", dryRun: true, deadlineMinutes: 360 });

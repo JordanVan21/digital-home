@@ -41,6 +41,8 @@ export type Command =
       /** Most postings to look at in this pass. */
       limit: number;
       source?: ListingSource;
+      /** Only postings on units first seen at or after this time (e.g. those `split` made). */
+      unitsSince?: Date;
       deadlineMinutes: number;
     }
   | {
@@ -49,6 +51,8 @@ export type Command =
       dryRun: boolean;
       /** Most pairs to merge (or report) in this pass. */
       limit?: number;
+      /** Units never to merge, either way (pairs a person could not call). */
+      exclude?: string[];
       deadlineMinutes: number;
     }
   | {
@@ -65,8 +69,8 @@ export const USAGE = `Usage:
   listings once [--force] [--deadline-minutes <n>]
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
-  listings backfill-details [--limit <n>] [--source <source>] [--deadline-minutes <n>]
-  listings dedupe [--dry-run] [--limit <n>]
+  listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--deadline-minutes <n>]
+  listings dedupe [--dry-run] [--limit <n>] [--exclude <unitId,unitId>]
   listings split [--dry-run]
 Sources: ${LISTING_SOURCES.join(", ")}`;
 
@@ -99,6 +103,8 @@ export function parseArgs(argv: string[]): Command {
       a === "--skip" ||
       a === "--reason" ||
       a === "--limit" ||
+      a === "--units-since" ||
+      a === "--exclude" ||
       a === "--deadline-minutes"
     ) {
       const v = rest[++i];
@@ -132,6 +138,15 @@ export function parseArgs(argv: string[]): Command {
     return { kind: "split", dryRun, deadlineMinutes };
   }
 
+  const rawExclude = flags.get("exclude");
+  if (rawExclude !== undefined && name !== "dedupe")
+    throw new UsageError("--exclude is only for dedupe");
+  flags.delete("exclude");
+  const rawSince = flags.get("units-since");
+  if (rawSince !== undefined && name !== "backfill-details")
+    throw new UsageError("--units-since is only for backfill-details");
+  flags.delete("units-since");
+
   if (name === "dedupe") {
     const rawLimit = flags.get("limit");
     const limit = rawLimit === undefined ? undefined : Number(rawLimit);
@@ -139,11 +154,16 @@ export function parseArgs(argv: string[]): Command {
       throw new UsageError("--limit needs a positive whole number");
     flags.delete("limit");
     if (positional.length > 0 || flags.size > 0)
-      throw new UsageError("dedupe takes only --dry-run and --limit");
+      throw new UsageError("dedupe takes only --dry-run, --limit and --exclude");
+    const exclude =
+      typeof rawExclude === "string"
+        ? rawExclude.split(",").map((x) => x.trim()).filter(Boolean)
+        : undefined;
     return {
       kind: "dedupe",
       dryRun,
       ...(limit === undefined ? {} : { limit }),
+      ...(exclude ? { exclude } : {}),
       deadlineMinutes,
     };
   }
@@ -159,14 +179,18 @@ export function parseArgs(argv: string[]): Command {
     flags.delete("source");
     if (positional.length > 0 || flags.size > 0)
       throw new UsageError(
-        "backfill-details takes only --limit, --source and --deadline-minutes",
+        "backfill-details takes only --limit, --source, --units-since and --deadline-minutes",
       );
+    const unitsSince = typeof rawSince === "string" ? new Date(rawSince) : undefined;
+    if (unitsSince && Number.isNaN(unitsSince.getTime()))
+      throw new UsageError("--units-since needs an ISO date-time");
     return {
       kind: "backfill",
       limit,
       ...(source === undefined
         ? {}
         : { source: asSource(source as string, "--source") }),
+      ...(unitsSince ? { unitsSince } : {}),
       deadlineMinutes,
     };
   }
@@ -404,6 +428,7 @@ async function runBackfill(
     {
       limit: cmd.limit,
       ...(cmd.source ? { source: cmd.source } : {}),
+      ...(cmd.unitsSince ? { unitsSince: cmd.unitsSince } : {}),
       deadlineMinutes: cmd.deadlineMinutes,
     },
   );
@@ -502,6 +527,7 @@ const dedupeLocked = (cmd: Extract<Command, { kind: "dedupe" }>, deps: RunDeps) 
       const dedupe = await dedupeUnits(deps.repo, {
         dryRun: cmd.dryRun,
         ...(cmd.limit === undefined ? {} : { limit: cmd.limit }),
+        ...(cmd.exclude ? { exclude: cmd.exclude } : {}),
       });
       return { rows: [], exitCode: dedupe.stopped ? 1 : 0, dedupe };
     },
@@ -521,7 +547,7 @@ const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
       split: {
         dryRun: false,
         units: [],
-        counts: { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0 },
+        counts: { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0 },
         stopped,
       },
     }),

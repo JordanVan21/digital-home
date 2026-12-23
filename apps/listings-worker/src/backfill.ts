@@ -53,7 +53,12 @@ export const emptyBackfillCounts = (): BackfillCounts => ({
  */
 export async function backfillDetails(
   deps: BackfillDeps,
-  opts: { limit: number; source?: ListingSource; deadlineMinutes?: number },
+  opts: {
+    limit: number;
+    source?: ListingSource;
+    unitsSince?: Date;
+    deadlineMinutes?: number;
+  },
 ): Promise<BackfillResult> {
   const clock = deps.clock ?? Date.now;
   const deadlineAt =
@@ -64,6 +69,7 @@ export async function backfillDetails(
   const postings = await deps.repo.postingsWithoutPhotos({
     limit: opts.limit,
     ...(opts.source ? { source: opts.source } : {}),
+    ...(opts.unitsSince ? { unitsSince: opts.unitsSince } : {}),
   });
   counts.selected = postings.length;
 
@@ -143,6 +149,8 @@ async function fillUnit(
   // Hashed only alongside a primary photo this pass sets, so hash and photo agree.
   const photoHash = primaryPhoto ? await deps.hashPhoto(primaryPhoto) : null;
   return deps.repo.fillUnit(posting.unitId, {
+    beds: n.beds,
+    baths: n.baths,
     sqft: n.sqft,
     street: n.street,
     unit: n.unit,
