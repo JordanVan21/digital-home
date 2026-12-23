@@ -201,8 +201,8 @@ Desktop: a `.glass` popover (380px wide, radius 18px) anchored under the search 
 │ Bedrooms      ( Any ▾ )               │  Any · Studio or more · 1+ · 2+ · 3+
 │ Bathrooms     ( Any ▾ )               │  Any · 1+ · 1.5+ · 2+
 │                                       │
-│ Changes apply to apartments already   │
-│ found the next time this page loads.  │
+│ Changes apply right away to           │
+│ apartments already found.             │
 │ A wider search finds new apartments   │
 │ at the next daily check.              │
 │               [ Cancel ] [ Save ]     │  ← Save is the warm button here (only primary action)
@@ -426,7 +426,7 @@ After a decision made with a button, focus stays on that button (now for the nex
 - Save calls `saveSearch({ id, label, center:{label, lat, lon}, radiusMiles, maxRentCents, minBeds?, minBaths? })`. The label is regenerated (§6.4).
 - After saving:
   - The popover closes.
-  - Toast: "Search saved. Reload to apply it to apartments already found; new ones arrive with the next daily check."
+  - Toast: "Search saved. Your apartments are updated; new ones arrive with the next daily check."
   - The header pill updates.
   - The deck isn't reloaded, so the queue isn't lost. The server re-checks every criterion (rent, distance from the current center, bedrooms, bathrooms) at read time (AGE-31), so the next load shows only apartments that fit; widening brings earlier matches back with their Like/Pass. Apartments only a wider search covers arrive with the next daily check.
 

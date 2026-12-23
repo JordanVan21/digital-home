@@ -5,7 +5,7 @@ import { usePanelTheme } from "../uiTheme";
 import { CloudAccount, CloudSignInForm } from "../components/CloudAccount";
 import { listMySearches, listUnits, type SavedSearch, type UnitCard } from "./data";
 import { ReviewDeck, type DeckHandle } from "./ReviewDeck";
-import { resetSaveQueue, saveDecision } from "./saveQueue";
+import { resetSaveQueue, saveDecision, settled } from "./saveQueue";
 import { Shortlist } from "./Shortlist";
 import { SearchEditor, SearchForm } from "./SearchEditor";
 import { RunStatus, useRuns } from "./RunSummary";
@@ -39,6 +39,8 @@ function SignedIn() {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  // Bumped when the saved search changes: the deck and shortlist start over from the server.
+  const [reloadKey, setReloadKey] = useState(0);
   const load = useCallback(async () => {
     setError(null);
     try {
@@ -87,7 +89,7 @@ function SignedIn() {
             <h2>Set up your apartment search</h2>
             <p>
               Pick where you're moving and your budget. The scraper checks for
-              new apartments every morning at 8.
+              new apartments every morning.
             </p>
             <SearchForm
               search={null}
@@ -105,8 +107,12 @@ function SignedIn() {
       header={header}
       onSearchSaved={async () => {
         await load();
-        setToast("Search saved. Reload to apply it to apartments already found; new ones arrive with the next daily check.");
+        // Decisions still being saved finish first, so the reload sees them.
+        await settled();
+        setReloadKey((k) => k + 1);
+        setToast("Search saved. Your apartments are updated; new ones arrive with the next daily check.");
       }}
+      reloadKey={reloadKey}
       toast={toast}
       setToast={setToast}
       dismiss={dismiss}
@@ -120,6 +126,7 @@ function Main({
   search,
   header,
   onSearchSaved,
+  reloadKey,
   toast,
   setToast,
   dismiss,
@@ -129,6 +136,7 @@ function Main({
   search: SavedSearch;
   header: (extra?: React.ReactNode) => React.ReactNode;
   onSearchSaved: () => Promise<void>;
+  reloadKey: number;
   toast: string | null;
   setToast: (t: string | null) => void;
   dismiss: () => void;
@@ -153,7 +161,7 @@ function Main({
     return () => {
       live = false;
     };
-  }, [search.id, includeRooms]);
+  }, [search.id, includeRooms, reloadKey]);
   const likedDelta = useCallback(
     (d: number) => setLiked((n) => (n === null ? n : Math.max(0, n + d))),
     [],
@@ -214,6 +222,7 @@ function Main({
             <IncludeRoomsSwitch on={includeRooms} onChange={setIncludeRooms} />
           </div>
           <ReviewDeck
+            key={reloadKey}
             ref={deck}
             searchId={search.id}
             centerLabel={search.center.label}
@@ -233,6 +242,7 @@ function Main({
         {tab === "shortlist" && (
           <div role="tabpanel" aria-label="Shortlist">
             <Shortlist
+              key={reloadKey}
               searchId={search.id}
               centerLabel={search.center.label}
               likedTotal={liked}

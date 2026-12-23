@@ -161,7 +161,53 @@ describe("ListingsView", () => {
       ),
     );
     await waitFor(() => expect(dialog.isConnected).toBe(false));
-    expect(await screen.findByText("Search saved. Reload to apply it to apartments already found; new ones arrive with the next daily check.")).toBeTruthy();
+    expect(await screen.findByText("Search saved. Your apartments are updated; new ones arrive with the next daily check.")).toBeTruthy();
+  });
+  it("reloads the deck, shortlist and counts from the first page after saving a search (AGE-36)", async () => {
+    h.saveSearch.mockResolvedValue("s1");
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    await waitFor(() => expect(screen.getAllByRole("tab")[0].textContent).toBe("Review37"));
+    // After the save the server has narrowed the results.
+    h.listUnits.mockImplementation(async (_s: string, f: { decision: string }) =>
+      f.decision === "unreviewed"
+        ? { units: [makeCard({ id: "near", street: "5 Near St" })], total: 4, nextCursor: null }
+        : f.decision === "like"
+          ? { units: [], total: 2, nextCursor: null }
+          : { units: [], total: 0, nextCursor: null },
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Edit search/ }));
+    fireEvent.change(screen.getByLabelText("Within"), { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("5 Near St")).toBeTruthy();
+    expect(screen.queryByText("1234 N 1st St")).toBeNull();
+    await waitFor(() => {
+      const tabs = screen.getAllByRole("tab");
+      expect(tabs[0].textContent).toBe("Review4");
+      expect(tabs[1].textContent).toBe("Shortlist2");
+    });
+    // Every list restarts from the top, with no cursor from before the save.
+    const last = h.listUnits.mock.calls.filter((c) => c[1].decision === "unreviewed").at(-1)!;
+    expect(last[2].cursor).toBeUndefined();
+  });
+  it("waits for pending decision saves before reloading after a search save (AGE-36)", async () => {
+    h.saveSearch.mockResolvedValue("s1");
+    let release!: () => void;
+    h.setDecision.mockImplementation(() => new Promise<void>((r) => (release = r)));
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    fireEvent.keyDown(window, { key: "l" });
+    await waitFor(() => expect(h.setDecision).toHaveBeenCalled());
+    const before = h.listUnits.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /^Edit search/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(h.saveSearch).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 100));
+    expect(screen.queryByText("Search saved. Your apartments are updated; new ones arrive with the next daily check.")).toBeNull();
+    expect(h.listUnits.mock.calls.length).toBe(before);
+    release();
+    expect(await screen.findByText("Search saved. Your apartments are updated; new ones arrive with the next daily check.")).toBeTruthy();
+    expect(h.setDecision).toHaveBeenCalledTimes(1);
   });
   it("forgets the previous account's confirmed decisions when the signed-in user changes (review minor 6)", async () => {
     render(<ListingsView />);
@@ -178,7 +224,7 @@ describe("ListingsView", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Edit search/ }));
     expect(
       screen.getByText(
-        "Changes apply to apartments already found the next time this page loads. A wider search finds new apartments at the next daily check.",
+        "Changes apply right away to apartments already found. A wider search finds new apartments at the next daily check.",
       ),
     ).toBeTruthy();
   });

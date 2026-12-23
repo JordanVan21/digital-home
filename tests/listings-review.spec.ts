@@ -81,3 +81,46 @@ test("review flow: like, undo, pass, shortlist and persistence", async ({ page }
   await expect(left).toHaveText("4 left to review");
   expect(errors).toEqual([]);
 });
+
+test("saving a narrower search updates the deck and counts without a reload (AGE-36)", async ({ page }) => {
+  fixture("reset-reviews");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("/?listings");
+  await page.getByLabel("Email").first().fill(EMAIL);
+  await page.getByLabel("Password").first().fill(PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).last().click();
+
+  const left = page.getByText(/\d+ left to review/);
+  const reviewTab = page.getByRole("tab", { name: /^Review/ });
+  const setWithin = async (miles: string) => {
+    await page.getByRole("button", { name: /^Edit search/ }).click();
+    await page.getByLabel("Within").fill(miles);
+    await expect(page.getByText(/Changes apply right away/)).toBeVisible();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText(/Search saved\. Your apartments are updated/)).toBeVisible();
+  };
+  try {
+    await expect(left).toHaveText("6 left to review");
+    // Like one so the shortlist count has something to change from.
+    await page.keyboard.press("l");
+    await expect(left).toHaveText("5 left to review");
+    await expect(page.getByRole("tab", { name: /^Shortlist/ })).toContainText("1");
+
+    // 25 -> 10 miles: 101 (14.2), 202 (12.1) and 505 (15.8) drop out; no reload.
+    await setWithin("10");
+    // Left in range: 303 (0.4), 404 (8.3), 606 (3.1). The liked 101 is out of range too.
+    await expect(left).toHaveText("3 left to review");
+    await expect(reviewTab).toContainText("3");
+    await expect(page.getByRole("tab", { name: /^Shortlist/ })).not.toContainText("1");
+
+    // Widening again restores the apartments (101 was the one liked).
+    await setWithin("25");
+    await expect(left).toHaveText("5 left to review");
+    await expect(page.getByRole("tab", { name: /^Shortlist/ })).toContainText("1");
+    expect(errors).toEqual([]);
+  } finally {
+    // Leave the shared fixture search as it was found.
+    fixture("seed");
+  }
+});
