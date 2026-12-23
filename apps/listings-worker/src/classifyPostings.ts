@@ -37,7 +37,7 @@ export async function classifyPostings(
   const unitKinds = new Map<string, ListingKind[]>();
   const seenTitle = new Set<string>();
   for (const p of await deps.repo.postingsToClassify()) {
-    const kind = classifyListing({ title: p.title, housingType: p.housingType });
+    const kind = classifyListing({ title: p.title, housingType: p.housingType, beds: p.beds, sqft: p.sqft });
     result.postings[kind]++;
     unitKinds.set(p.unitId, [...(unitKinds.get(p.unitId) ?? []), kind]);
     if (kind !== p.kind) {

@@ -495,6 +495,16 @@ describe("listing kinds (AGE-27)", () => {
     expect(await ctx.repo.unitKind(room.unitId)).toBe("room");
   });
 
+  it("a room in a shared house listed with the house's bedrooms is a room (AGE-37)", async () => {
+    const ctx = makeCtx();
+    await ingestListing(rawListing(), ctx);
+    const ad = { beds: 4, baths: 1, sqft: 132, priceText: "$985", raw: { housingType: "house" } };
+    expect(await ingestListing(rawListing({ ...ad, title: "furnished or unfurnished room with a view" }), ctx)).toBe("new");
+    expect(await ingestListing(rawListing({ ...ad, title: "Mountain Room" }), ctx)).toBe("new");
+    const rooms = ctx.repo.inspect().postings.filter((p) => p.kind === "room");
+    expect(rooms).toHaveLength(2);
+  });
+
   it("the detail page's housing type decides, and a later search-page sighting keeps it", async () => {
     const ctx = makeCtx();
     const detailed = rawListing({ title: "Great space", raw: { housingType: "land" } });

@@ -146,6 +146,9 @@ export type PostingToClassify = {
   title: string;
   housingType: string | null;
   kind: ListingKind;
+  /** The posting's own beds and size: a size too small for its bedrooms marks a room (AGE-37). */
+  beds: number | null;
+  sqft: number | null;
 };
 
 /** A unit the split pass re-checks, with its postings oldest first. */
@@ -1375,7 +1378,7 @@ export function createSupabaseRepository(
           await retry("postingsToClassify", () =>
             db
               .from("listing_postings")
-              .select("id, unit_id, title, housing_type, kind, listing_units!inner(is_fixture)")
+              .select("id, unit_id, title, housing_type, kind, beds, sqft, listing_units!inner(is_fixture)")
               .eq("listing_units.is_fixture", false)
               .neq("source", "fixture")
               .order("id", { ascending: true })
@@ -1387,6 +1390,8 @@ export function createSupabaseRepository(
           title: string | null;
           housing_type: string | null;
           kind: ListingKind;
+          beds: number | string | null;
+          sqft: number | null;
         }[];
         out.push(
           ...batch.map((r) => ({
@@ -1395,6 +1400,8 @@ export function createSupabaseRepository(
             title: r.title ?? "",
             housingType: r.housing_type,
             kind: r.kind,
+            beds: r.beds === null ? null : Number(r.beds),
+            sqft: r.sqft,
           })),
         );
         if (batch.length < PAGE) break;
@@ -2248,6 +2255,8 @@ export function createMemoryRepository(
           title: postingMeta.get(p.id)?.title ?? "",
           housingType: p.housingType,
           kind: p.kind,
+          beds: p.beds,
+          sqft: p.sqft,
         }));
     },
 

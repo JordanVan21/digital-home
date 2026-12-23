@@ -22,8 +22,29 @@ export function classifyListing(p: ClassifyInput): ListingKind {
   const fromType = kindFromHousingType(p.housingType);
   if (fromType) return fromType;
   // An explicit residential type means the ad is a home: only a room rental can still be read from the title.
-  if (isResidentialType(p.housingType)) return roomFromTitle(norm(p.title)) ? "room" : "apartment";
-  return kindFromTitle(p.title);
+  const kind = isResidentialType(p.housingType)
+    ? roomFromTitle(norm(p.title)) ? "room" : "apartment"
+    : kindFromTitle(p.title);
+  return kind === "apartment" && roomBySize(p) ? "room" : kind;
+}
+
+/** Less floor area per bedroom than any apartment has: the stated size is one room's. */
+const MIN_SQFT_PER_BEDROOM = 100;
+/** "room" as a word, not an amenity ("laundry room") or a spelt-out bedroom ("bed room"). */
+const ROOM_WORD =
+  /(?<!\b(?:bed|bath|laundry|living|dining|family|game|media|bonus|storage|community|parcel|bike|fitness|yoga|craft|billiards|conference|homework|great|sun|mud|rec|club|multi-use|guest|play|party|study) )\brooms?\b/;
+
+/**
+ * A title that says "room" on an ad whose size cannot hold its bedrooms (AGE-37: "4 bd",
+ * 132 sq ft) is a room in a shared home, the counts being the whole house's. Both signals
+ * are needed: a tiny size alone is often a typo, and AGE-27 keeps real apartments shown.
+ */
+function roomBySize(p: ClassifyInput): boolean {
+  const { beds, sqft } = p;
+  if (beds == null || sqft == null || beds < 2 || sqft <= 0) return false;
+  if (sqft >= MIN_SQFT_PER_BEDROOM * beds) return false;
+  const title = norm(p.title);
+  return !NOT_A_ROOM.test(title) && ROOM_WORD.test(title);
 }
 
 const RESIDENTIAL_TYPE =
@@ -80,7 +101,8 @@ const NOT_HOUSING: RegExp[] = [
 const NOT_A_UNIT = String.raw`(?!\s*(?:\/|or |and )?\s*(?:apartment|condo|studio|unit|apt)\b)`;
 /** Phrasing that offers a room (or part of a shared home), whatever else the title says. */
 const ROOM_EXPLICIT: RegExp[] = [
-  new RegExp(String.raw`\b(?:private|shared|furnished|spare|temporary_)\s+(?:bed)?rooms?\b${NOT_A_UNIT}`),
+  // "furnished or unfurnished room" (AGE-37).
+  new RegExp(String.raw`\b(?:private|shared|(?:un)?furnished|spare|temporary_)\s+(?:bed)?rooms?\b${NOT_A_UNIT}`),
   /\broom in (?:a |an |the |my |our |\d|two |three |shared|house|home|townhome)/,
   /\bmaster bed(?:room)? (?:for rent|available) in\b|\brent(?:ing)? (?:a |out a )?rooms?\b|\bshared (?:house|home|apt|apartment|townhome|townhouse|housing)\b|\(shared house\)|\bco-?living\b|\broom ?mates?\b|\broomates?\b|\bsub-?let(?:ting)? (?:a )?room\b/,
   // "One bedroom in a house" is a room; "2 bedroom in a house" is not.

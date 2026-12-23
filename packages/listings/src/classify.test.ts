@@ -184,3 +184,34 @@ describe("seekers, tenants and roommates (AGE-27 round 2)", () => {
     expect(kind("Wanted: 2 bedroom near BART")).toBe("not_housing");
   });
 });
+
+// AGE-37: "furnished or unfurnished room with a view", 4 bd / 1 ba, 132 sq ft, $985, housing type "house".
+describe("a room in a shared house (AGE-37)", () => {
+  it("'unfurnished room' is room phrasing like 'furnished room'", () => {
+    expect(kind("furnished or unfurnished room with a view", "house")).toBe("room");
+    expect(kind("furnished or unfurnished room with a view")).toBe("room");
+    expect(kind("Unfurnished room for rent near Lake Merritt")).toBe("room");
+    // A whole unit stays one.
+    expect(kind("Unfurnished studio apartment near Lake Merritt")).toBe("apartment");
+    expect(kind("Spacious unfurnished 2BR apartment")).toBe("apartment");
+  });
+
+  const facts = (title: string, beds: number | null, sqft: number | null, housingType: string | null = null) =>
+    classifyListing({ title, housingType, beds, sqft });
+  it("a room word with a size too small for its bedroom count is a room: the size is the room's", () => {
+    // Real titles; the 4 bd / 132 sq ft facts are the AGE-37 ad's.
+    expect(facts("Mountain Room", 4, 132, "house")).toBe("room");
+    expect(facts("Apartment 3 room 1 bath for rent near SJSU downtown san jose", 3, 250)).toBe("room");
+    // A plausible size, or one bedroom, is not enough.
+    expect(facts("Mountain Room", 1, 200)).toBe("apartment");
+    expect(facts("Apartment 3 room 1 bath for rent near SJSU downtown san jose", 3, 900)).toBe("apartment");
+  });
+  it("a tiny size alone, or an amenity room, never hides an apartment (AGE-27)", () => {
+    expect(facts("Lovely fittings and good neigbourhood", 3, 100, "apartment")).toBe("apartment");
+    expect(facts("Top floor 2x1 w/parking! Close to laundry room!", 2, 150)).toBe("apartment");
+    expect(facts("Community Clubhouse w/ Media Room, Game Room & Saunas", 2, 150)).toBe("apartment");
+    expect(facts("2 bed room apartment", 2, 150)).toBe("apartment");
+    expect(facts("Newly remodeled 1-bedroom apartment with spacious living room", 2, 150)).toBe("apartment");
+    expect(facts("Room to Unwind: Ample Storage & Your Own Patio or Balcony", 2, 150)).toBe("apartment");
+  });
+});

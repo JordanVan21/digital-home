@@ -65,6 +65,22 @@ describe("classifyPostings (AGE-27)", () => {
     expect(await repo.unitKind(unitId)).toBe("not_housing");
   });
 
+  it("reads the posting's own beds and size: a room word on a size too small for its bedrooms is a room (AGE-37)", async () => {
+    const repo = createMemoryRepository({ searches: [] });
+    const room = normalizeRaw(rawListing({ title: "Mountain Room", beds: 4, baths: 1, sqft: 132, raw: { housingType: "house" } }));
+    const flat = normalizeRaw(rawListing({ title: "Mountain Room", beds: 1, baths: 1, sqft: 600 }));
+    const units: string[] = [];
+    for (const p of [room, flat]) {
+      const unitId = await repo.createUnit(p, null, null);
+      await repo.upsertPosting(unitId, p);
+      await repo.setPostingKind((await repo.postingBySourceId(p.source, p.sourceListingId))!.id, "apartment");
+      units.push(unitId);
+    }
+    const r = await classifyPostings({ repo }, { dryRun: false });
+    expect(r.changed).toBe(1);
+    expect(await Promise.all(units.map((u) => repo.unitKind(u)))).toEqual(["room", "apartment"]);
+  });
+
   it("caps and de-duplicates the samples", async () => {
     const { repo } = await seed({
       a: Array.from({ length: 5 }, () => "Office Space Available"),

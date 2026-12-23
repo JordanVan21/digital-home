@@ -78,7 +78,7 @@ async function ingestWithKnown(
   // What the ad is (AGE-27). A sighting without a detail page keeps the housing type an
   // earlier one read, so a re-sighting never changes a posting's kind.
   const housingType = p.housingType ?? known?.housingType ?? null;
-  const kind = classifyListing({ title: p.title, housingType });
+  const kind = classifyListing({ title: p.title, housingType, beds: p.beds, sqft: p.sqft });
   p = { ...p, kind, ...(housingType ? { housingType } : {}) };
   if (kind === "not_housing") return ingestNotHousing(p, ctx, known);
   p = await locate(p, ctx);
@@ -212,7 +212,7 @@ function mightMatch(raw: RawListing, search: SearchWithId): boolean {
   try {
     const p = normalizeRaw(raw);
     // A detail page is not worth fetching for an ad whose title says it is no home (AGE-27).
-    if (classifyListing({ title: p.title, housingType: p.housingType }) === "not_housing") return false;
+    if (classifyListing({ title: p.title, housingType: p.housingType, beds: p.beds, sqft: p.sqft }) === "not_housing") return false;
     return evaluateCriteria(p, search).keep;
   } catch {
     return false;
