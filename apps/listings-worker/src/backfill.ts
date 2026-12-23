@@ -242,6 +242,14 @@ export function unitCountsVerdict(
   return out;
 }
 
+/** The counts a detail page states exactly (`raw.exactCounts`, set by the adapter). */
+function exactCountsOf(detail: RawListing): { beds: number | null; baths: number | null } {
+  const raw = detail.raw as { exactCounts?: { beds?: unknown; baths?: unknown } } | null | undefined;
+  const c = raw && typeof raw === "object" ? raw.exactCounts : undefined;
+  const ok = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+  return { beds: ok(c?.beds), baths: ok(c?.baths) };
+}
+
 /**
  * Correct the posting's beds/baths to its page's, then the unit's by the consensus of all
  * its ads (`unitCountsVerdict`).
@@ -251,18 +259,10 @@ async function correctCounts(
   posting: PostingWithoutPhotos,
   detail: RawListing,
 ): Promise<{ corrected: boolean; conflict: boolean; mergeSuspect: boolean }> {
-  let n;
-  try {
-    n = normalizeRaw(detail);
-  } catch {
-    return { corrected: false, conflict: false, mergeSuspect: false };
-  }
-  const own = structuredFacts(n); // title-derived counts are not the ad's own facts
-  const cols = await deps.repo.correctPostingCounts(
-    posting.id,
-    { beds: own.beds, baths: own.baths },
-    EXACT_SOURCE,
-  );
+  // Only what the page itself states exactly is labelled exact; a count kept from the
+  // stored listing, from a title or from a rounded JSON-LD value is not written here.
+  const exact = exactCountsOf(detail);
+  const cols = await deps.repo.correctPostingCounts(posting.id, exact, EXACT_SOURCE);
   const unit = await deps.repo.unitById(posting.unitId);
   if (!unit) return { corrected: cols.length > 0, conflict: false, mergeSuspect: false };
   const ads = (await deps.repo.postingsOfUnit(posting.unitId)).map(countEvidence);

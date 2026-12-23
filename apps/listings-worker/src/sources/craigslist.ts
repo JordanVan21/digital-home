@@ -346,6 +346,17 @@ export function parseDetailPage(html: string, base: RawListing): RawListing {
   const baths = exact.baths ?? exactLdBaths(ld.numberOfBathroomsTotal) ?? /(\d+(?:\.5)?)\s*ba\b/i.exec(housing)?.[1] ?? null;
   if (beds !== null && (out.beds == null || exact.beds !== null)) out.beds = beds;
   if (baths !== null && (out.baths == null || exact.baths !== null)) out.baths = baths;
+  // What the page itself states exactly (AGE-26): its BR/Ba line, JSON-LD bedrooms, JSON-LD
+  // baths of 0 or 1, or the housing text. Never a value kept from the search-page listing.
+  const exactCounts = {
+    ...(beds !== null ? { beds: Number(beds) } : {}),
+    ...(baths !== null ? { baths: Number(baths) } : {}),
+  };
+  if (Object.keys(exactCounts).length > 0)
+    out.raw = {
+      ...(base.raw && typeof base.raw === "object" && !Array.isArray(base.raw) ? base.raw : {}),
+      exactCounts,
+    };
 
   const street =
     nonEmpty(ld.address?.streetAddress) ??

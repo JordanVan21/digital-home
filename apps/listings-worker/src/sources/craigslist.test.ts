@@ -270,6 +270,18 @@ describe("parseDetailPage", () => {
     expect(parseDetailPage(html, { ...base, beds: 2, baths: 2 })).toMatchObject({ beds: 2, baths: 1.5 });
   });
 
+  it("records which counts the page itself states exactly (raw.exactCounts)", () => {
+    const html = fixture("craigslist-detail-half-bath.html");
+    expect(parseDetailPage(html, base).raw).toMatchObject({ exactCounts: { beds: 2, baths: 1.5 } });
+    // Without the "NBR / NBa" line, JSON-LD beds are exact but its baths 2 may be rounded,
+    // and the search page's value kept on the listing is not the page's word.
+    const noLine = html.replace("2BR / 1.5Ba", "");
+    const out = parseDetailPage(noLine, { ...base, baths: 2 });
+    expect(out.baths).toBe(2);
+    expect(out.raw).toMatchObject({ exactCounts: { beds: 2 } });
+    expect((out.raw as { exactCounts: object }).exactCounts).not.toHaveProperty("baths");
+  });
+
   it("reads a studio (0BR) as 0 bedrooms", () => {
     const out = parseDetailPage(fixture("craigslist-detail-studio.html"), base);
     expect(out).toMatchObject({ beds: 0, baths: 1, sqft: 540 });

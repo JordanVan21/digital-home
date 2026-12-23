@@ -299,6 +299,22 @@ describe("backfillDetails", () => {
         if (label === "gone") expect(old.checks).toMatchObject({ countsCheckedAt: null, goneAt: expect.any(Date) });
       });
 
+    it("a page without the BR/Ba line labels no rounded bath exact; the unit is untouched", async () => {
+      const repo = createMemoryRepository();
+      const unit = await merged(repo, "noline", "live");
+      // JSON-LD still says 2 (rounded); no "2BR / 1.5Ba" line.
+      pages = { noline: halfBath.replace("2BR / 1.5Ba", ""), live: halfBath };
+      const r = await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
+      const s = repo.inspect();
+      const noline = s.postings.find((p) => p.sourceListingId === "noline")!;
+      expect(noline.baths).toBe(2);
+      expect(noline.factsSource.baths).not.toBe("exact");
+      expect(noline.factsSource.beds).toBe("exact"); // JSON-LD bedrooms are exact
+      // The unread-able 2 stays unsure, so the unit waits: no flip, no conflict.
+      expect(s.units.find((u) => u.id === unit)).toMatchObject({ baths: 2 });
+      expect(r.counts.conflicts).toBe(0);
+    });
+
     it("flips the unit to 1.5 only once every ad that might say 2 has been read and agrees", async () => {
       const repo = createMemoryRepository();
       const unit = await merged(repo, "x", "y");
