@@ -282,6 +282,17 @@ describe("parseDetailPage", () => {
     expect((out.raw as { exactCounts: object }).exactCounts).not.toHaveProperty("baths");
   });
 
+  // AGE-27: the page's housing-type attribute says whether the ad is a home at all.
+  it("records the housing type attribute (raw.housingType)", () => {
+    expect(parseDetailPage(fixture("craigslist-detail.html"), base).raw).toMatchObject({ housingType: "apartment" });
+    expect(parseDetailPage(fixture("craigslist-detail-half-bath.html"), base).raw).toMatchObject({ housingType: "condo" });
+    const land = fixture("craigslist-detail.html").replace(">apartment</a>", ">land</a>");
+    expect(parseDetailPage(land, base).raw).toMatchObject({ housingType: "land" });
+    // No attribute, no key; the search-page raw survives either way.
+    const none = fixture("craigslist-detail.html").replace(/housing_type=1/g, "x=1");
+    expect(parseDetailPage(none, { ...base, raw: { location: "San Jose" } }).raw).not.toHaveProperty("housingType");
+  });
+
   it("reads a studio (0BR) as 0 bedrooms", () => {
     const out = parseDetailPage(fixture("craigslist-detail-studio.html"), base);
     expect(out).toMatchObject({ beds: 0, baths: 1, sqft: 540 });

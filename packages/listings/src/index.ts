@@ -4,3 +4,4 @@ export * from "./filter";
 export * from "./fingerprint";
 export * from "./match";
 export * from "./facts";
+export * from "./classify";

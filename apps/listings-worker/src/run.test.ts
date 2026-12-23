@@ -171,6 +171,11 @@ describe("parseArgs", () => {
     for (const bad of [["fill-cities", "--limit", "0"], ["fill-cities", "--source", "craigslist"], ["fill-cities", "x"]])
       expect(() => parseArgs(bad)).toThrow(UsageError);
   });
+  it("parses classify (AGE-27)", () => {
+    expect(parseArgs(["classify"])).toEqual({ kind: "classify", dryRun: false, deadlineMinutes: 360 });
+    expect(parseArgs(["classify", "--dry-run"])).toEqual({ kind: "classify", dryRun: true, deadlineMinutes: 360 });
+    for (const bad of [["classify", "--limit", "5"], ["classify", "x"]]) expect(() => parseArgs(bad)).toThrow(UsageError);
+  });
   it("parses split --exclude-file and backfill-facts", () => {
     expect(parseArgs(["split", "--dry-run", "--exclude-file", "keep.txt"])).toEqual({
       kind: "split",
@@ -416,6 +421,20 @@ describe("execute backfill-facts", () => {
     const { d } = deps({ lock });
     const r = await execute({ kind: "backfill-facts", deadlineMinutes: 360 }, d);
     expect(r).toMatchObject({ exitCode: 0, facts: { counts: { selected: 0, filled: 0 } } });
+    expect(events).toEqual([]);
+  });
+});
+
+describe("execute classify (AGE-27)", () => {
+  it("classifies without taking a source lock", async () => {
+    const { lock, events } = fakeLock();
+    const { d, repo } = deps({ lock });
+    const p = normalizeRaw(rawListing({ title: "RV Space for rent" }));
+    const unit = await repo.createUnit(p, null, null);
+    await repo.upsertPosting(unit, p);
+    const r = await execute({ kind: "classify", dryRun: false, deadlineMinutes: 360 }, d);
+    expect(r).toMatchObject({ exitCode: 0, classified: { postings: { not_housing: 1 }, changed: 1 } });
+    expect(await repo.unitKind(unit)).toBe("not_housing");
     expect(events).toEqual([]);
   });
 });

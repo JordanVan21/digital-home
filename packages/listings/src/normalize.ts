@@ -84,5 +84,12 @@ export function normalizeRaw(raw: RawListing): NormalizedPosting {
     flags,
     raw: raw.raw ?? null,
     ...(titleDerived.length > 0 ? { titleDerived } : {}),
+    ...(housingTypeOf(raw.raw) ? { housingType: housingTypeOf(raw.raw) } : {}),
   };
+}
+
+/** The housing type a detail page's attributes named (AGE-27), kept in the ad's `raw`. */
+function housingTypeOf(raw: unknown): string | null {
+  const v = raw && typeof raw === "object" ? (raw as { housingType?: unknown }).housingType : null;
+  return typeof v === "string" && v.trim() !== "" ? v.trim().toLowerCase() : null;
 }

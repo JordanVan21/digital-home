@@ -8,6 +8,7 @@
 //   pnpm listings fill-cities [--dry-run] [--limit N]              city from the map pin for units with none (AGE-26)
 //   pnpm listings backfill-facts [--limit N]                      fill postings' own facts from stored data, no network (AGE-24)
 //   pnpm listings dedupe [--dry-run] [--limit N]                  merge duplicate units (AGE-22)
+//   pnpm listings classify [--dry-run]                            office/land/parking/room ads out of the apartments (AGE-27)
 //   pnpm listings split [--dry-run] [--exclude-file <path>]                               split units holding unrelated ads (AGE-23)
 // Runs on the Mac with the service-role key (never in a client). See README.md.
 // Exit codes: 0 ok; 1 a run was recorded as failed; 2 usage error (nothing recorded);
@@ -16,6 +17,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { formatBackfill } from "./backfill";
+import { formatClassify } from "./classifyPostings";
 import { formatFacts } from "./backfillFacts";
 import { formatDedupe } from "./dedupe";
 import { formatFillCities } from "./fillCities";
@@ -66,7 +68,7 @@ try {
   }
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
   const repo = createSupabaseRepository(db);
-  const { rows, exitCode, backfill, facts, dedupe, split, cities } = await execute(cmd, {
+  const { rows, exitCode, backfill, facts, dedupe, split, cities, classified } = await execute(cmd, {
     repo,
     adapters: [craigslistAdapter],
     geocode,
@@ -80,6 +82,7 @@ try {
   else if (dedupe) console.log(formatDedupe(dedupe));
   else if (split) console.log(formatSplit(split));
   else if (cities) console.log(formatFillCities(cities));
+  else if (classified) console.log(formatClassify(classified));
   else console.log(rows.length ? formatTable(rows) : "No active searches.");
   // A unit whose recomputed fingerprint another unit holds kept its old one (AGE-26).
   const taken = repo.fingerprintConflicts();

@@ -169,7 +169,41 @@ export function runRepositoryContract(
         id: first.postingId,
         unitId,
         priceCents: 240000,
+        kind: "apartment",
+        housingType: null,
       });
+    });
+
+    it("stores a posting's kind and housing type; a unit's kind follows its postings (AGE-27)", async () => {
+      await setup();
+      const a = posting({ kind: "not_housing", housingType: "land" });
+      const unitId = await h.repo.createUnit(a, fp("kind"), null);
+      expect(await h.repo.unitKind(unitId)).toBe("apartment");
+      await h.repo.upsertPosting(unitId, a);
+      expect(await h.repo.postingBySourceId(a.source, a.sourceListingId)).toMatchObject({
+        kind: "not_housing",
+        housingType: "land",
+      });
+      expect(await h.repo.unitKind(unitId)).toBe("not_housing");
+
+      // A sighting without a housing type keeps the stored one.
+      await h.repo.upsertPosting(unitId, { ...a, housingType: null });
+      expect(await h.repo.postingBySourceId(a.source, a.sourceListingId)).toMatchObject({ housingType: "land" });
+
+      // A room alongside: all room-or-not-housing is a room; one apartment makes an apartment.
+      const room = posting({ kind: "room" });
+      await h.repo.upsertPosting(unitId, room);
+      expect(await h.repo.unitKind(unitId)).toBe("room");
+      const apt = posting();
+      const { postingId } = await h.repo.upsertPosting(unitId, apt);
+      expect(await h.repo.unitKind(unitId)).toBe("apartment");
+
+      // Reclassifying a posting moves the unit's kind; no change reports false.
+      expect(await h.repo.setPostingKind(postingId, "room")).toBe(true);
+      expect(await h.repo.setPostingKind(postingId, "room")).toBe(false);
+      expect(await h.repo.unitKind(unitId)).toBe("room");
+      expect(await h.repo.setPostingKind(postingId, "not_housing")).toBe(true);
+      expect(await h.repo.unitKind(unitId)).toBe("room");
     });
 
     it("upsertPosting never overwrites stored photos with an empty list (AGE-21)", async () => {

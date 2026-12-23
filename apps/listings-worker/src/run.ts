@@ -12,6 +12,7 @@ import {
 } from "./backfill";
 import { backfillFacts, type FactsResult } from "./backfillFacts";
 import { dedupeUnits, type DedupeCounts, type DedupeResult } from "./dedupe";
+import { classifyPostings, type ClassifyResult } from "./classifyPostings";
 import { fillCities, type FillCitiesResult } from "./fillCities";
 import { emptySplitCounts, spaced, splitUnits, type SplitResult } from "./split";
 import { SourceBusyError, type SourceLock } from "./lock";
@@ -50,6 +51,12 @@ export type Command =
       missingFacts?: boolean;
       /** Re-read the pages of postings whose beds/baths may be wrong, and correct them (AGE-26). */
       recheckCounts?: boolean;
+      deadlineMinutes: number;
+    }
+  | {
+      kind: "classify";
+      /** Count what would change, change nothing. */
+      dryRun: boolean;
       deadlineMinutes: number;
     }
   | {
@@ -107,6 +114,7 @@ export const USAGE = `Usage:
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
   listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--missing-facts | --recheck-counts] [--deadline-minutes <n>]
+  listings classify [--dry-run]
   listings fill-cities [--dry-run] [--limit <n>]
   listings backfill-facts [--limit <n>]
   listings dedupe [--dry-run] [--limit <n>] [--exclude <unitId,unitId>]
@@ -170,8 +178,8 @@ export function parseArgs(argv: string[]): Command {
   flags.delete("complete");
 
   const dryRun = flags.has("dry-run");
-  if (dryRun && name !== "dedupe" && name !== "split" && name !== "fill-cities")
-    throw new UsageError("--dry-run is only for dedupe, split and fill-cities");
+  if (dryRun && name !== "dedupe" && name !== "split" && name !== "fill-cities" && name !== "classify")
+    throw new UsageError("--dry-run is only for dedupe, split, fill-cities and classify");
   flags.delete("dry-run");
 
 
@@ -224,6 +232,12 @@ export function parseArgs(argv: string[]): Command {
     if (positional.length > 0 || flags.size > 0)
       throw new UsageError("backfill-facts takes only --limit");
     return { kind: "backfill-facts", ...(limit === undefined ? {} : { limit }), deadlineMinutes };
+  }
+
+  if (name === "classify") {
+    if (positional.length > 0 || flags.size > 0)
+      throw new UsageError("classify takes only --dry-run");
+    return { kind: "classify", dryRun, deadlineMinutes };
   }
 
   if (name === "fill-cities") {
@@ -358,6 +372,8 @@ export type RunResult = {
   split?: SplitResult;
   /** Only for `fill-cities`. */
   cities?: FillCitiesResult;
+  /** Only for `classify`. */
+  classified?: ClassifyResult;
 };
 
 const sum = (o: Record<string, number | undefined>) =>
@@ -686,6 +702,11 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
       clock,
     });
     return { rows: [], exitCode: facts.stopped ? 1 : 0, facts };
+  }
+  if (cmd.kind === "classify") {
+    // Reads only the database (AGE-27): no source lock.
+    const classified = await classifyPostings({ repo: deps.repo }, { dryRun: cmd.dryRun });
+    return { rows: [], exitCode: 0, classified };
   }
   if (cmd.kind === "fill-cities") {
     // Reads no listing site and only fills null cities: no source lock (AGE-26).

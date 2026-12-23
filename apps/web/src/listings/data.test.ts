@@ -101,7 +101,16 @@ describe("listUnits", () => {
       p_limit: 10,
       p_after_sort: "2026-12-01T00:00:00Z",
       p_after_id: "u9",
+      p_include_rooms: false,
     });
+  });
+
+  it("asks for rooms only when told to, and cards carry their kind (AGE-27)", async () => {
+    h.rpc.mockResolvedValue({ data: [row({ id: "r1", kind: "room", street: null, unit: null }), row({ id: "a1" })], error: null });
+    const { units } = await listUnits("s1", { decision: "all", includeRooms: true });
+    expect(h.rpc.mock.calls[0][1]).toMatchObject({ p_include_rooms: true });
+    expect(units.map((u) => u.kind)).toEqual(["room", "apartment"]);
+    expect(units[0]!.title).toBe("Nice");
   });
 
   it("defaults paging and nulls missing filters", async () => {

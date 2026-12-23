@@ -106,6 +106,17 @@ function housingCounts(root: HTMLElement): { beds: number | null; baths: number 
   return { beds: null, baths: null };
 }
 
+/** The detail page's housing-type attribute: a link whose query names `housing_type`. */
+function housingTypeOf(root: HTMLElement): string | null {
+  for (const a of root.querySelectorAll(".attrgroup a")) {
+    if (/[?&]housing_type=/.test(a.getAttribute("href") ?? "")) {
+      const t = text(a).toLowerCase();
+      if (t) return t;
+    }
+  }
+  return null;
+}
+
 const nonEmpty = (v: unknown) =>
   typeof v === "string" && v.trim() !== "" ? v.trim() : null;
 
@@ -352,10 +363,13 @@ export function parseDetailPage(html: string, base: RawListing): RawListing {
     ...(beds !== null ? { beds: Number(beds) } : {}),
     ...(baths !== null ? { baths: Number(baths) } : {}),
   };
-  if (Object.keys(exactCounts).length > 0)
+  // The ad's housing type ("apartment", "house", "land"...), which says whether it is a home (AGE-27).
+  const housingType = housingTypeOf(root);
+  if (Object.keys(exactCounts).length > 0 || housingType)
     out.raw = {
       ...(base.raw && typeof base.raw === "object" && !Array.isArray(base.raw) ? base.raw : {}),
-      exactCounts,
+      ...(Object.keys(exactCounts).length > 0 ? { exactCounts } : {}),
+      ...(housingType ? { housingType } : {}),
     };
 
   const street =

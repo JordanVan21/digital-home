@@ -89,6 +89,14 @@ export const RawListingSchema = z.object({
 });
 export type RawListing = z.infer<typeof RawListingSchema>;
 
+/**
+ * What a posting is (AGE-27). `room` is a room in a shared home (kept, hidden unless the
+ * user includes rooms); `not_housing` (office, land, parking, services, wanted ads) is
+ * never shown as an apartment.
+ */
+export const LISTING_KINDS = ["apartment", "room", "not_housing"] as const;
+export type ListingKind = (typeof LISTING_KINDS)[number];
+
 /** Cleaned listing after normalisation. Missing data is null plus a flag. */
 export const NormalizedPostingSchema = z.object({
   source: ListingSourceSchema,
@@ -111,6 +119,10 @@ export const NormalizedPostingSchema = z.object({
   raw: z.unknown(),
   /** Which of beds/baths were read from the title, not from structured data (AGE-24: never stored as the posting's own facts). */
   titleDerived: z.array(z.enum(["beds", "baths"])).optional(),
+  /** Craigslist's housing-type attribute ("apartment", "house", "land"...), when the detail page was read (AGE-27). */
+  housingType: z.string().nullable().optional(),
+  /** What the posting is; absent means apartment (AGE-27). */
+  kind: z.enum(LISTING_KINDS).optional(),
 });
 export type NormalizedPosting = z.infer<typeof NormalizedPostingSchema>;
 
@@ -119,7 +131,8 @@ export type FilterReason =
   | "over_budget"
   | "outside_radius"
   | "too_few_beds"
-  | "too_few_baths";
+  | "too_few_baths"
+  | "not_housing";
 
 /** A kind of listing a source knew or suspected it missed. */
 export type GapKind = "parse_failure" | "supplement_failed" | "band_saturated";

@@ -1,6 +1,7 @@
 import {
   SearchCriteriaSchema,
   type ListingFlag,
+  type ListingKind,
   type ListingSource,
   type RunCounts,
   type SearchCriteria,
@@ -30,6 +31,8 @@ export type UnitCard = {
   flags: ListingFlag[];
   decision: "like" | "pass" | null;
   firstSeenAt: string;
+  /** "room" is a room in a shared home; only returned when the filter asks for rooms (AGE-27). */
+  kind: ListingKind;
 };
 
 /** Position after which the next page starts (stable while cards are decided). */
@@ -40,6 +43,8 @@ export type UnitFilters = {
   city?: string;
   maxPriceCents?: number;
   maxMiles?: number;
+  /** Also list rooms in shared homes (off by default; AGE-27). Office, land and parking never appear. */
+  includeRooms?: boolean;
 };
 export type RunSummary = {
   source: ListingSource;
@@ -158,6 +163,7 @@ type UnitRow = {
   decision: "like" | "pass" | null;
   sort_key: string;
   total_count: number | string;
+  kind?: ListingKind | null;
 };
 
 /** "Not listed" flags each say a fact is unknown; the card shows the unit's facts. */
@@ -206,9 +212,10 @@ function toCard(r: UnitRow): UnitCard {
     distanceMiles,
   });
   const address = [r.street, r.unit].filter(Boolean).join(" ");
+  const kind = r.kind ?? "apartment";
   return {
     id: r.id,
-    title: address || postings.find((p) => p.title)?.title || "Apartment",
+    title: address || postings.find((p) => p.title)?.title || (kind === "room" ? "Room in a shared home" : "Apartment"),
     priceCents: r.price_cents,
     priceMinCents: r.price_min_cents,
     priceMaxCents: r.price_max_cents,
@@ -229,6 +236,7 @@ function toCard(r: UnitRow): UnitCard {
     flags,
     decision: r.decision,
     firstSeenAt: r.first_seen_at,
+    kind,
   };
 }
 
@@ -248,6 +256,7 @@ export async function listUnits(
     p_limit: limit,
     p_after_sort: page.cursor?.sort ?? null,
     p_after_id: page.cursor?.id ?? null,
+    p_include_rooms: f.includeRooms ?? false,
   });
   if (error) throw new Error(error.message);
   const rows = (data ?? []) as UnitRow[];

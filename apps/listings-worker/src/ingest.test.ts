@@ -446,3 +446,83 @@ describe("runSource", () => {
     expect(ctx.repo.inspect().runs[0]!.status).toBe("ok");
   });
 });
+
+// AGE-27: office space, land, parking and rooms are not apartments.
+describe("listing kinds (AGE-27)", () => {
+  it("an ordinary ad is an apartment, matched as before", async () => {
+    const ctx = makeCtx();
+    expect(await ingestListing(rawListing(), ctx)).toBe("new");
+    const s = ctx.repo.inspect();
+    expect(s.postings[0]).toMatchObject({ kind: "apartment" });
+    expect(await ctx.repo.unitKind(s.units[0]!.id)).toBe("apartment");
+    expect(s.matches).toHaveLength(1);
+  });
+
+  it("a not-housing ad is stored as not_housing, counted as filtered, and never matched", async () => {
+    const ctx = makeCtx();
+    const raw = rawListing({ title: "Office Space Available" });
+    expect(await ingestListing(raw, ctx)).toEqual({ filtered: "not_housing" });
+    const s = ctx.repo.inspect();
+    expect(s.postings).toHaveLength(1);
+    expect(s.postings[0]).toMatchObject({ kind: "not_housing" });
+    expect(await ctx.repo.unitKind(s.units[0]!.id)).toBe("not_housing");
+    expect(s.matches).toHaveLength(0);
+    // A rerun updates the posting; it makes no unit and no match.
+    expect(await ingestListing(raw, ctx)).toBe("updated");
+    expect(ctx.repo.inspect().units).toHaveLength(1);
+    expect(ctx.repo.inspect().matches).toHaveLength(0);
+  });
+
+  it("a not-housing ad is never merged into the apartment at the same address", async () => {
+    const ctx = makeCtx();
+    await ingestListing(rawListing(), ctx);
+    await ingestListing(rawListing({ title: "Parking space for rent" }), ctx);
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(2);
+    expect(s.matches).toHaveLength(1);
+  });
+
+  it("a room is kept and matched, but in its own unit", async () => {
+    const ctx = makeCtx();
+    await ingestListing(rawListing(), ctx);
+    expect(await ingestListing(rawListing({ title: "Private room in a shared house" }), ctx)).toBe("new");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(2);
+    expect(s.matches).toHaveLength(2);
+    const room = s.postings.find((p) => p.kind === "room")!;
+    expect(await ctx.repo.unitKind(room.unitId)).toBe("room");
+  });
+
+  it("the detail page's housing type decides, and a later search-page sighting keeps it", async () => {
+    const ctx = makeCtx();
+    const detailed = rawListing({ title: "Great space", raw: { housingType: "land" } });
+    expect(await ingestListing(detailed, ctx)).toEqual({ filtered: "not_housing" });
+    // The search-page sighting has no housing type: the stored one still classifies it.
+    expect(await ingestListing({ ...detailed, raw: { location: "Fremont" } }, ctx)).toBe("updated");
+    const s = ctx.repo.inspect();
+    expect(s.postings[0]).toMatchObject({ kind: "not_housing", housingType: "land" });
+  });
+
+  it("an already-matched posting that turns out not to be housing stops being matched", async () => {
+    const ctx = makeCtx();
+    const raw = rawListing({ title: "Cozy place" });
+    await ingestListing(raw, ctx);
+    expect(ctx.repo.inspect().matches).toHaveLength(1);
+    expect(await ingestListing({ ...raw, raw: { housingType: "office/commercial" } }, ctx)).toBe("updated");
+    const s = ctx.repo.inspect();
+    expect(s.postings[0]).toMatchObject({ kind: "not_housing" });
+    expect(await ctx.repo.unitKind(s.units[0]!.id)).toBe("not_housing");
+  });
+
+  it("a run counts not-housing ads under filtered.not_housing and fetches no detail page for them", async () => {
+    const ctx = makeCtx();
+    const detail = vi.fn(async (r: RawListing) => r);
+    const adapter = fakeAdapter(
+      [rawListing(), rawListing({ title: "Helping You Fill Your Rental Vacancies" }), rawListing({ title: "RV Space for rent" })],
+      { detail },
+    );
+    const counts = await runSource(adapter, SEARCH, ctx);
+    expect(counts).toMatchObject({ found: 3, new: 1, filtered: { not_housing: 2 } });
+    expect(detail).toHaveBeenCalledTimes(1);
+  });
+});

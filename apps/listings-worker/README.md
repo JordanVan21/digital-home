@@ -17,6 +17,7 @@ pnpm listings backfill-details --units-since 2026-12-23T09:46:53Z   # only units
 pnpm listings backfill-details --missing-facts [--limit N]   # read pages of postings with no sourced beds, photos or not (AGE-24)
 pnpm listings backfill-details --recheck-counts [--limit N]   # re-read pages whose beds/baths may be wrong, correct them (AGE-26)
 pnpm listings fill-cities [--dry-run] [--limit N]   # city from the map pin for units with none; no listing site (AGE-26)
+pnpm listings classify [--dry-run]                  # label stored ads apartment / room / not_housing from title + housing type; no listing site (AGE-27)
 pnpm listings dedupe [--dry-run] [--limit 50] [--exclude <unitId,unitId>]
 pnpm listings backfill-facts [--limit N]   # fill postings' own facts from stored data, no network
 pnpm listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]

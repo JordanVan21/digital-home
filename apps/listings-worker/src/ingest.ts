@@ -1,6 +1,7 @@
 import type { NormalizedPosting, RawListing } from "@house/contracts";
 import {
   bestMatch,
+  classifyListing,
   evaluateCriteria,
   fingerprint,
   normalizeRaw,
@@ -73,6 +74,12 @@ async function ingestWithKnown(
   } catch {
     return "parse_failure";
   }
+  // What the ad is (AGE-27). A sighting without a detail page keeps the housing type an
+  // earlier one read, so a re-sighting never changes a posting's kind.
+  const housingType = p.housingType ?? known?.housingType ?? null;
+  const kind = classifyListing({ title: p.title, housingType });
+  p = { ...p, kind, ...(housingType ? { housingType } : {}) };
+  if (kind === "not_housing") return ingestNotHousing(p, ctx, known);
   p = await locate(p, ctx);
   const verdict = evaluateCriteria(p, search);
   // The identity key uses only the city the ad (or its address) names: a pin's city can
@@ -103,6 +110,15 @@ async function ingestWithKnown(
 
   if (!verdict.keep) return { filtered: verdict.reason! };
 
+  // A room shares an address with its neighbours' rooms and with the whole home: it is its own
+  // unit, never merged by fingerprint or match score into an apartment's card.
+  if (kind === "room") {
+    const unitId = await repo.createUnit(p, null, await photoHashOf());
+    await repo.upsertPosting(unitId, p, hash ?? null);
+    await repo.recordMatch(search.id, unitId, verdict.distanceMiles);
+    return "new";
+  }
+
   const byFingerprint =
     fp === null ? null : await repo.unitByFingerprint(fp, p.source);
   if (byFingerprint) {
@@ -124,6 +140,28 @@ async function ingestWithKnown(
   await repo.upsertPosting(unitId, p, photoHash);
   await repo.recordMatch(search.id, unitId, verdict.distanceMiles);
   return "new";
+}
+
+/**
+ * Office space, land, parking, services and "wanted" ads (AGE-27) are stored, so a repost
+ * or a later run does not redo the work, but as `not_housing` units with no fingerprint
+ * (never merged into an apartment) and no search match (never shown). They are counted
+ * as filtered (`filtered.not_housing`), so nothing disappears unseen.
+ */
+async function ingestNotHousing(
+  p: NormalizedPosting,
+  ctx: IngestContext,
+  known: KnownPosting,
+): Promise<IngestOutcome> {
+  const { repo } = ctx;
+  if (known) {
+    await repo.upsertPosting(known.unitId, p, null);
+    await repo.touchUnit(known.unitId, p);
+    return "updated";
+  }
+  const unitId = await repo.createUnit(p, null, null);
+  await repo.upsertPosting(unitId, p, null);
+  return { filtered: "not_housing" };
 }
 
 /**
@@ -165,7 +203,10 @@ async function withCity(
 /** Whether a detail page is worth fetching: only for listings the search-page data does not already rule out. */
 function mightMatch(raw: RawListing, search: SearchWithId): boolean {
   try {
-    return evaluateCriteria(normalizeRaw(raw), search).keep;
+    const p = normalizeRaw(raw);
+    // A detail page is not worth fetching for an ad whose title says it is no home (AGE-27).
+    if (classifyListing({ title: p.title, housingType: p.housingType }) === "not_housing") return false;
+    return evaluateCriteria(p, search).keep;
   } catch {
     return false;
   }

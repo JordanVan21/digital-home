@@ -27,6 +27,7 @@ export function makeCard(over: Partial<UnitCard> = {}): UnitCard {
     flags: [],
     decision: null,
     firstSeenAt: "2026-12-20T18:00:00Z",
+    kind: "apartment",
     ...over,
   };
 }

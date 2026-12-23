@@ -1,4 +1,5 @@
 import type {
+  ListingKind,
   ListingSource,
   RunCounts,
   NormalizedPosting,
@@ -131,6 +132,15 @@ export type StoredPosting = StoredFacts & {
   checks: PostingChecks;
 };
 
+/** A posting as the classify pass sees it (AGE-27). */
+export type PostingToClassify = {
+  id: string;
+  unitId: string;
+  title: string;
+  housingType: string | null;
+  kind: ListingKind;
+};
+
 /** A unit the split pass re-checks, with its postings oldest first. */
 export type UnitToSplit = {
   unit: DedupeUnit & { region: string | null; primaryPhoto: string | null };
@@ -145,7 +155,14 @@ export interface ListingRepository {
   postingBySourceId(
     source: ListingSource,
     id: string,
-  ): Promise<{ id: string; unitId: string; priceCents: number | null } | null>;
+  ): Promise<{
+    id: string;
+    unitId: string;
+    priceCents: number | null;
+    /** What the posting was classified as, and the housing type its detail page named (AGE-27). */
+    kind: ListingKind;
+    housingType: string | null;
+  } | null>;
   /** Test-fixture units are only visible to fixture postings (`source === "fixture"`). */
   unitByFingerprint(
     fp: string,
@@ -271,7 +288,16 @@ export interface ListingRepository {
    * known, sourced value stays. Returns the columns written ('lat' and 'lon' together).
    */
   fillPostingFacts(postingId: string, facts: Partial<StoredFacts>, source: string): Promise<string[]>;
-  /** Non-fixture units that hold postings but have no search match (e.g. an interrupted split). */
+  /**
+   * Every real posting with what classification reads (AGE-27), in id order. A unit's kind
+   * follows its postings' (a trigger in Postgres), so classifying postings classifies units.
+   */
+  postingsToClassify(): Promise<PostingToClassify[]>;
+  /** Set a posting's kind (its unit's kind follows); returns whether it changed. */
+  setPostingKind(postingId: string, kind: ListingKind): Promise<boolean>;
+  /** A unit's kind: not_housing if all its postings are, room if all are rooms or not housing, else apartment. */
+  unitKind(unitId: string): Promise<ListingKind | null>;
+  /** Non-fixture units that hold postings but have no search match (e.g. an interrupted split). Not-housing units are left out: they are never matched. */
   unitsWithoutMatches(): Promise<DedupeUnit[]>;
   /**
    * Units whose fingerprint could not follow a change of their beds/baths/street/unit
@@ -740,14 +766,20 @@ export function createSupabaseRepository(
         await retry("postingBySourceId", () =>
           db
             .from("listing_postings")
-            .select("id, unit_id, price_cents")
+            .select("id, unit_id, price_cents, kind, housing_type")
             .eq("source", source)
             .eq("source_listing_id", id)
             .maybeSingle(),
         ),
       );
       return row
-        ? { id: row.id, unitId: row.unit_id, priceCents: row.price_cents }
+        ? {
+            id: row.id,
+            unitId: row.unit_id,
+            priceCents: row.price_cents,
+            kind: row.kind as ListingKind,
+            housingType: row.housing_type ?? null,
+          }
         : null;
     },
 
@@ -863,6 +895,10 @@ export function createSupabaseRepository(
                 ...(p.photos.length > 0 ? { photos: p.photos } : {}),
                 flags: keptPriceFlags(p, price),
                 raw: p.raw ?? null,
+                // The kind is always written; a housing type only when this sighting read one
+                // (a search-page sighting has none and must not erase the detail page's).
+                kind: p.kind ?? "apartment",
+                ...(p.housingType ? { housing_type: p.housingType } : {}),
                 last_seen_at: new Date().toISOString(),
                 // facts_source is left to a trigger that marks the changed columns in the
                 // same statement, so a concurrent fill cannot lose its keys (AGE-24).
@@ -1281,6 +1317,64 @@ export function createSupabaseRepository(
       return rows.map(toStoredPosting);
     },
 
+    async postingsToClassify() {
+      const PAGE = 1000;
+      const out: PostingToClassify[] = [];
+      for (let from = 0; ; from += PAGE) {
+        const batch = ok(
+          await retry("postingsToClassify", () =>
+            db
+              .from("listing_postings")
+              .select("id, unit_id, title, housing_type, kind, listing_units!inner(is_fixture)")
+              .eq("listing_units.is_fixture", false)
+              .neq("source", "fixture")
+              .order("id", { ascending: true })
+              .range(from, from + PAGE - 1),
+          ),
+        ) as unknown as {
+          id: string;
+          unit_id: string;
+          title: string | null;
+          housing_type: string | null;
+          kind: ListingKind;
+        }[];
+        out.push(
+          ...batch.map((r) => ({
+            id: r.id,
+            unitId: r.unit_id,
+            title: r.title ?? "",
+            housingType: r.housing_type,
+            kind: r.kind,
+          })),
+        );
+        if (batch.length < PAGE) break;
+      }
+      return out;
+    },
+
+    async setPostingKind(postingId, kind) {
+      const rows = ok(
+        await retry("setPostingKind", () =>
+          db
+            .from("listing_postings")
+            .update({ kind })
+            .eq("id", postingId)
+            .neq("kind", kind)
+            .select("id"),
+        ),
+      ) as unknown[];
+      return rows.length > 0;
+    },
+
+    async unitKind(unitId) {
+      const row = ok(
+        await retry("unitKind", () =>
+          db.from("listing_units").select("kind").eq("id", unitId).maybeSingle(),
+        ),
+      );
+      return row ? (row.kind as ListingKind) : null;
+    },
+
     async postingsMissingFacts(opts = {}) {
       const PAGE = 1000;
       const rows: StoredPostingRow[] = [];
@@ -1367,6 +1461,7 @@ export function createSupabaseRepository(
               .from("listing_units")
               .select(DEDUPE_COLS)
               .in("id", orphans.slice(i, i + 100))
+              .neq("kind", "not_housing")
               .eq("is_fixture", false),
           ),
         ) as unknown as DedupeRow[];
@@ -1462,6 +1557,8 @@ type MemPosting = StoredFacts & {
   priceCents: number | null;
   firstSeenAt: number;
   lastSeenAt: number;
+  kind: ListingKind;
+  housingType: string | null;
 };
 
 const METERS_PER_MILE = 1609.344;
@@ -1547,6 +1644,15 @@ export function createMemoryRepository(
   const cache = new Map<string, GeocodeHit | null>();
   let n = 0;
   const nextId = (kind: string) => `mem-${kind}-${++n}`;
+
+  /** As the Postgres trigger derives it: a unit with no postings keeps the default. */
+  const unitKindOf = (unitId: string): ListingKind => {
+    const kinds = [...postings.values()].filter((p) => p.unitId === unitId).map((p) => p.kind);
+    if (kinds.length === 0) return "apartment";
+    if (kinds.every((k) => k === "not_housing")) return "not_housing";
+    if (kinds.every((k) => k !== "apartment")) return "room";
+    return "apartment";
+  };
 
   const stored = (p: MemPosting): StoredPosting => {
     const meta = postingMeta.get(p.id)!;
@@ -1654,7 +1760,13 @@ export function createMemoryRepository(
     async postingBySourceId(source, id) {
       for (const p of postings.values())
         if (p.source === source && p.sourceListingId === id)
-          return { id: p.id, unitId: p.unitId, priceCents: p.priceCents };
+          return {
+            id: p.id,
+            unitId: p.unitId,
+            priceCents: p.priceCents,
+            kind: p.kind,
+            housingType: p.housingType,
+          };
       return null;
     },
 
@@ -1756,6 +1868,8 @@ export function createMemoryRepository(
         priceCents: price,
         firstSeenAt: existing?.firstSeenAt ?? now().getTime(),
         lastSeenAt: now().getTime(),
+        kind: p.kind ?? "apartment",
+        housingType: p.housingType ?? existing?.housingType ?? null,
         // A sighting never touches the backfills' check markers.
         checks: existing?.checks ?? noChecks(),
         // Structured facts only; a null never replaces a known one (AGE-24).
@@ -2038,6 +2152,31 @@ export function createMemoryRepository(
         .map(stored);
     },
 
+    async postingsToClassify() {
+      return [...postings.values()]
+        .filter((p) => p.source !== "fixture" && !fixtureUnits.has(p.unitId))
+        .sort((a, b) => (a.id < b.id ? -1 : 1))
+        .map((p) => ({
+          id: p.id,
+          unitId: p.unitId,
+          title: postingMeta.get(p.id)?.title ?? "",
+          housingType: p.housingType,
+          kind: p.kind,
+        }));
+    },
+
+    async setPostingKind(postingId, kind) {
+      const p = postings.get(postingId);
+      if (!p) throw new Error(`unknown posting ${postingId}`);
+      if (p.kind === kind) return false;
+      p.kind = kind;
+      return true;
+    },
+
+    async unitKind(unitId) {
+      return units.has(unitId) ? unitKindOf(unitId) : null;
+    },
+
     async postingsMissingFacts(opts = {}) {
       const out: StoredPosting[] = [];
       const byId = [...postings.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
@@ -2096,7 +2235,7 @@ export function createMemoryRepository(
       const matched = new Set([...matches.values()].map((m) => m.unitId));
       const held = new Set([...postings.values()].map((p) => p.unitId));
       return [...units.values()]
-        .filter((u) => held.has(u.id) && !matched.has(u.id) && !fixtureUnits.has(u.id))
+        .filter((u) => held.has(u.id) && !matched.has(u.id) && !fixtureUnits.has(u.id) && unitKindOf(u.id) !== "not_housing")
         .map(dedupeUnit);
     },
 
