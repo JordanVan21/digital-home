@@ -36,7 +36,33 @@ describe.skipIf(!LIVE)("live Supabase", () => {
         .select("id")
         .single();
       if (error) throw error;
-      return { repo: createSupabaseRepository(client), searchId: data.id as string, search };
+      return {
+        repo: createSupabaseRepository(client),
+        searchId: data.id as string,
+        search,
+        inspect: {
+          async matches(searchId, unitId) {
+            const { data: rows, error: e } = await client
+              .from("search_matches")
+              .select("distance_miles")
+              .eq("search_id", searchId)
+              .eq("unit_id", unitId);
+            if (e) throw e;
+            return rows.map((r) => ({ distanceMiles: r.distance_miles as number | null }));
+          },
+          async run(runId) {
+            const { data: r, error: e } = await client
+              .from("scrape_runs")
+              .select("status, counts, error, finished_at")
+              .eq("id", runId)
+              .maybeSingle();
+            if (e) throw e;
+            return r
+              ? { status: r.status, counts: r.counts, error: r.error, finished: r.finished_at !== null }
+              : null;
+          },
+        },
+      };
     },
     async () => {
       const client = db();

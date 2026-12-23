@@ -424,14 +424,45 @@ type MemPosting = {
 
 const METERS_PER_MILE = 1609.344;
 
+export type MemoryState = {
+  units: (MemUnit & { isFixture: boolean })[];
+  postings: (MemPosting & { url: string; title: string; flags: string[] })[];
+  priceHistory: { postingId: string; priceCents: number; observedAt: Date }[];
+  matches: { searchId: string; unitId: string; distanceMiles: number | null }[];
+  runs: {
+    id: string;
+    searchId: string;
+    source: ListingSource;
+    status: "running" | "ok" | "skipped" | "failed";
+    counts: RunCounts | null;
+    error: string | null;
+  }[];
+  reviews: { userId: string; unitId: string; decision: "like" | "pass" }[];
+  staleCalls: { source: ListingSource; notSeenSince: Date }[];
+};
+
+export type MemoryRepository = ListingRepository & {
+  /** Snapshot of everything written (copies, not live references). */
+  inspect(): MemoryState;
+  /** Test helper: a user's Like/Pass on a unit, so ingest tests can check reviews survive merges. */
+  addReview(userId: string, unitId: string, decision: "like" | "pass"): void;
+};
+
 export function createMemoryRepository(
   opts: { searches?: SearchWithId[]; now?: () => Date } = {},
-): ListingRepository {
+): MemoryRepository {
   const now = opts.now ?? (() => new Date());
   const searches = opts.searches ?? [];
   const units = new Map<string, MemUnit>();
   const postings = new Map<string, MemPosting>();
-  const runs = new Map<string, string>(); // "search|source|date" -> run id
+  const runIds = new Map<string, string>(); // "search|source|date" -> run id
+  const runs = new Map<string, MemoryState["runs"][number]>();
+  const matches = new Map<string, MemoryState["matches"][number]>();
+  const priceHistory: MemoryState["priceHistory"] = [];
+  const reviews: MemoryState["reviews"] = [];
+  const staleCalls: MemoryState["staleCalls"] = [];
+  const postingMeta = new Map<string, { url: string; title: string; flags: string[] }>();
+  const fixtureUnits = new Set<string>();
   const cache = new Map<string, GeocodeHit | null>();
   let n = 0;
   const nextId = (kind: string) => `mem-${kind}-${++n}`;
@@ -447,6 +478,29 @@ export function createMemoryRepository(
   });
 
   return {
+    inspect() {
+      return {
+        units: [...units.values()].map((u) => ({ ...u, isFixture: fixtureUnits.has(u.id) })),
+        postings: [...postings.values()].map((p) => ({
+          ...p,
+          ...postingMeta.get(p.id)!,
+          flags: [...postingMeta.get(p.id)!.flags],
+        })),
+        priceHistory: priceHistory.map((h) => ({ ...h })),
+        matches: [...matches.values()].map((m) => ({ ...m })),
+        runs: [...runs.values()].map((r) => ({
+          ...r,
+          counts: r.counts ? structuredClone(r.counts) : null,
+        })),
+        reviews: reviews.map((r) => ({ ...r })),
+        staleCalls: staleCalls.map((c) => ({ source: c.source, notSeenSince: new Date(c.notSeenSince) })),
+      };
+    },
+    addReview(userId, unitId, decision) {
+      const r = reviews.find((x) => x.userId === userId && x.unitId === unitId);
+      if (r) r.decision = decision;
+      else reviews.push({ userId, unitId, decision });
+    },
     geocodeCache: {
       async get(q) {
         return cache.has(q) ? cache.get(q)! : undefined;
@@ -499,6 +553,7 @@ export function createMemoryRepository(
         for (const u of units.values()) if (u.fingerprint === fp) return u.id;
       }
       const id = nextId("unit");
+      if (p.source === "fixture") fixtureUnits.add(id);
       units.set(id, {
         id,
         fingerprint: fp,
@@ -526,6 +581,9 @@ export function createMemoryRepository(
           existing = x;
       const priceChanged = !existing || existing.priceCents !== p.priceCents;
       const id = existing?.id ?? nextId("posting");
+      postingMeta.set(id, { url: p.url, title: p.title, flags: [...p.flags] });
+      if (priceChanged && p.priceCents !== null)
+        priceHistory.push({ postingId: id, priceCents: p.priceCents, observedAt: now() });
       postings.set(id, {
         id,
         unitId,
@@ -554,18 +612,28 @@ export function createMemoryRepository(
       u.primaryPhoto ??= p.photos[0] ?? null;
     },
 
-    async recordMatch() {},
+    async recordMatch(searchId, unitId, distanceMiles) {
+      matches.set(`${searchId}|${unitId}`, { searchId, unitId, distanceMiles });
+    },
 
     async startRun(searchId, source) {
       const key = `${searchId}|${source}|${localRunDate(now())}`;
-      let id = runs.get(key);
-      if (!id) runs.set(key, (id = nextId("run")));
+      let id = runIds.get(key);
+      if (!id) runIds.set(key, (id = nextId("run")));
+      runs.set(id, { id, searchId, source, status: "running", counts: null, error: null });
       return id;
     },
 
-    async finishRun() {},
+    async finishRun(runId, status, counts, error) {
+      const r = runs.get(runId);
+      if (!r) throw new Error(`unknown run ${runId}`);
+      r.status = status;
+      r.counts = structuredClone(counts);
+      r.error = error ?? null;
+    },
 
     async markStale(source, notSeenSince) {
+      staleCalls.push({ source, notSeenSince: new Date(notSeenSince) });
       const cutoff = notSeenSince.getTime();
       let count = 0;
       for (const u of units.values()) {

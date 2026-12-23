@@ -8,6 +8,18 @@ export type ContractHarness = {
   searchId: string;
   /** The criteria that search was created with. */
   search: SearchCriteria;
+  /** Reads back rows the interface itself cannot expose. */
+  inspect: ContractInspect;
+};
+
+export type ContractInspect = {
+  matches(searchId: string, unitId: string): Promise<{ distanceMiles: number | null }[]>;
+  run(runId: string): Promise<{
+    status: string;
+    counts: unknown;
+    error: string | null;
+    finished: boolean;
+  } | null>;
 };
 
 /** A spot in the south Pacific: no real listing is ever within 100 m of it. */
@@ -231,6 +243,9 @@ export function runRepositoryContract(
       await h.repo.recordMatch(h.searchId, id, 3.2);
       await h.repo.recordMatch(h.searchId, id, null);
       await h.repo.recordMatch(h.searchId, id, 1.5);
+      const rows = await h.inspect.matches(h.searchId, id);
+      expect(rows).toHaveLength(1);
+      expect(Number(rows[0]!.distanceMiles)).toBe(1.5);
     });
 
     it("startRun is idempotent per (search, source, day); finishRun records the outcome", async () => {
@@ -238,12 +253,18 @@ export function runRepositoryContract(
       const a = await h.repo.startRun(h.searchId, "fixture");
       const b = await h.repo.startRun(h.searchId, "fixture");
       expect(b).toBe(a);
-      await h.repo.finishRun(
-        a,
-        "ok",
-        { ...emptyRunCounts(), found: 3, new: 1, filtered: { over_budget: 2 }, gaps: { parse_failure: 1 } },
-      );
+      expect(await h.inspect.run(a)).toMatchObject({ status: "running", counts: null, error: null });
+      const counts = {
+        ...emptyRunCounts(),
+        found: 3,
+        new: 1,
+        filtered: { over_budget: 2 },
+        gaps: { parse_failure: 1 },
+      };
+      await h.repo.finishRun(a, "ok", counts);
+      expect(await h.inspect.run(a)).toEqual({ status: "ok", counts, error: null, finished: true });
       await h.repo.finishRun(a, "failed", emptyRunCounts(), "boom");
+      expect(await h.inspect.run(a)).toMatchObject({ status: "failed", counts: emptyRunCounts(), error: "boom" });
     });
 
     it("geocodeCache distinguishes miss, negative and hit", async () => {
