@@ -210,7 +210,8 @@ export interface ListingRepository {
   markCountsChecked(posting: PostingWithoutPhotos): Promise<void>;
   /**
    * Overwrite a posting's beds and/or baths with what its own page says exactly (AGE-26),
-   * recording `source`; a null leaves that one as it is. Returns the columns changed.
+   * labelling each given one `source` even when its value was already right; a null
+   * leaves that one (and its label) as it is. Returns the columns whose value changed.
    */
   correctPostingCounts(
     postingId: string,
@@ -980,8 +981,12 @@ export function createSupabaseRepository(
       if (counts.beds !== null && num(cur.beds) !== counts.beds) patch.beds = counts.beds;
       if (counts.baths !== null && num(cur.baths) !== counts.baths) patch.baths = counts.baths;
       const cols = Object.keys(patch);
-      if (cols.length === 0) return [];
-      const facts_source = { ...(cur.facts_source ?? {}), ...Object.fromEntries(cols.map((c) => [c, source])) };
+      // Every count the page gave is relabelled `source`, changed or not: the label says
+      // the value was confirmed by the page (AGE-26).
+      const given = (["beds", "baths"] as const).filter((k) => counts[k] !== null);
+      const relabel = given.filter((k) => cur.facts_source?.[k] !== source);
+      if (cols.length === 0 && relabel.length === 0) return [];
+      const facts_source = { ...(cur.facts_source ?? {}), ...Object.fromEntries(given.map((c) => [c, source])) };
       // Compare-and-set on the values read, so a concurrent writer's change is not lost:
       // setting facts_source explicitly also keeps the trigger from relabelling them 'structured'.
       const rows = ok(
@@ -1830,9 +1835,10 @@ export function createMemoryRepository(
       const cols: string[] = [];
       for (const k of ["beds", "baths"] as const) {
         const v = counts[k];
-        if (v !== null && p[k] !== v) {
+        if (v === null) continue;
+        p.factsSource[k] = source; // confirmed by the page, changed or not
+        if (p[k] !== v) {
           p[k] = v;
-          p.factsSource[k] = source;
           cols.push(k);
         }
       }

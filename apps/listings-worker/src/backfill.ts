@@ -135,7 +135,9 @@ export async function backfillDetails(
     } catch (err) {
       if (err instanceof DetailError && err.gone) {
         await deps.repo.markDetailsChecked(posting, "gone");
-        await markRead(posting);
+        // A gone post was not re-read: in --recheck-counts its counts stay unconfirmed
+        // (gone_at alone keeps it out of later passes).
+        if (!opts.recheckCounts) await markRead(posting);
         counts.gone++;
         failuresInARow = 0;
         continue;
@@ -172,20 +174,23 @@ export async function backfillDetails(
   return done();
 }
 
+/** `facts_source` label of a count `--recheck-counts` read from the ad's own page. */
+export const EXACT_SOURCE = "exact";
+
 /**
- * What one posting says about its beds/baths, and whether that is exact (AGE-26). A page
- * re-read by `--recheck-counts` is exact. Otherwise beds are exact when known (JSON-LD
- * bedrooms are; a studio's 0 was left out, i.e. null), and baths when known and not 2+
- * whole: those may be JSON-LD's rounded-up half bath.
+ * What one posting says about its beds/baths, and whether that is exact (AGE-26). Beds are
+ * exact when known (JSON-LD bedrooms are; a studio's 0 was left out, i.e. null). Baths are
+ * exact when the recheck read them from the page (`facts_source.baths = 'exact'`), or when
+ * known and not 2+ whole: those may be JSON-LD's rounded-up half bath. Merely having been
+ * rechecked proves nothing: a gone post or a page without baths leaves a stored 2 unsure.
  */
-function countEvidence(p: StoredPosting, rechecked: boolean) {
-  const checked = rechecked || p.checks.countsCheckedAt !== null;
+function countEvidence(p: StoredPosting) {
   const ambiguousBaths = p.baths !== null && p.baths >= 2 && Number.isInteger(p.baths);
   return {
     beds: p.beds,
     baths: p.baths,
     bedsExact: p.beds !== null,
-    bathsExact: p.baths !== null && (checked || !ambiguousBaths),
+    bathsExact: p.baths !== null && (p.factsSource.baths === EXACT_SOURCE || !ambiguousBaths),
   };
 }
 
@@ -256,13 +261,11 @@ async function correctCounts(
   const cols = await deps.repo.correctPostingCounts(
     posting.id,
     { beds: own.beds, baths: own.baths },
-    "detail",
+    EXACT_SOURCE,
   );
   const unit = await deps.repo.unitById(posting.unitId);
   if (!unit) return { corrected: cols.length > 0, conflict: false, mergeSuspect: false };
-  const ads = (await deps.repo.postingsOfUnit(posting.unitId)).map((p) =>
-    countEvidence(p, p.id === posting.id),
-  );
+  const ads = (await deps.repo.postingsOfUnit(posting.unitId)).map(countEvidence);
   const v = unitCountsVerdict(unit, ads);
   if (v.beds !== null || v.baths !== null)
     await deps.repo.setUnitCounts(posting.unitId, { beds: v.beds, baths: v.baths });

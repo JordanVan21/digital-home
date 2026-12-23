@@ -666,13 +666,15 @@ export function runRepositoryContract(
       const u = await h.repo.createUnit(posting({ location: { lat: BASE.lat + 13, lon: BASE.lon } }), null, null);
       await h.repo.upsertPosting(u, posting({ location: null, beds: 2, baths: 2, sqft: null, street: null }));
       const id = (await h.repo.postingsOfUnit(u))[0]!.id;
-      expect(await h.repo.correctPostingCounts(id, { beds: 2, baths: 1.5 }, "detail")).toEqual(["baths"]);
-      expect(await h.repo.correctPostingCounts(id, { beds: null, baths: 1.5 }, "detail")).toEqual([]);
+      expect(await h.repo.correctPostingCounts(id, { beds: null, baths: 1.5 }, "exact")).toEqual(["baths"]);
       expect((await h.repo.postingsOfUnit(u))[0]).toMatchObject({
         beds: 2,
         baths: 1.5,
-        factsSource: { beds: "structured", baths: "detail" },
+        factsSource: { beds: "structured", baths: "exact" },
       });
+      // An unchanged value the page confirms is relabelled, though no column changed.
+      expect(await h.repo.correctPostingCounts(id, { beds: 2, baths: 1.5 }, "exact")).toEqual([]);
+      expect((await h.repo.postingsOfUnit(u))[0]!.factsSource).toMatchObject({ beds: "exact", baths: "exact" });
     });
 
     it("check markers are columns: each mark sets its own, and a sighting keeps them (AGE-26)", async () => {

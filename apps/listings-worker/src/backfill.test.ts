@@ -236,7 +236,7 @@ describe("backfillDetails", () => {
       expect(s.units.find((u) => u.id === stud)).toMatchObject({ beds: 0, baths: 1 });
       const hp = s.postings.find((p) => p.sourceListingId === "half")!;
       expect(hp).toMatchObject({ baths: 1.5 });
-      expect(hp.factsSource.baths).toBe("detail");
+      expect(hp.factsSource.baths).toBe("exact");
       expect(s.postings.find((p) => p.sourceListingId === "stud")).toMatchObject({ beds: 0 });
       // Read once: a rerun selects nothing.
       expect((await backfillDetails(deps(repo), { limit: 10, recheckCounts: true })).counts.selected).toBe(0);
@@ -278,6 +278,25 @@ describe("backfillDetails", () => {
         expect(s.postings.find((p) => p.sourceListingId === "a2")).toMatchObject({ baths: 2 });
         expect(r.mergeSuspects).toEqual([unit]);
         expect(r.counts.conflicts).toBe(1);
+      });
+
+    // A page without a "NBR / NBa" line (and no exact JSON-LD baths) says nothing exact.
+    const noBaths = halfBath
+      .replace("2BR / 1.5Ba", "")
+      .replace(/"numberOfBathroomsTotal":\s*\d+,?/, "");
+
+    for (const [label, page] of [["gone", 404], ["bath-less", noBaths]] as const)
+      it(`a ${label} page's stored 2 is not exact: the unit waits instead of reporting a conflict`, async () => {
+        const repo = createMemoryRepository();
+        const unit = await merged(repo, "old", "live");
+        pages = { old: page, live: halfBath };
+        const r = await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
+        expect(repo.inspect().units.find((u) => u.id === unit)).toMatchObject({ baths: 2 });
+        expect(r.counts.conflicts).toBe(0);
+        expect(r.mergeSuspects).toEqual([]);
+        const old = repo.inspect().postings.find((p) => p.sourceListingId === "old")!;
+        // A gone post is not marked as re-read (only as gone).
+        if (label === "gone") expect(old.checks).toMatchObject({ countsCheckedAt: null, goneAt: expect.any(Date) });
       });
 
     it("flips the unit to 1.5 only once every ad that might say 2 has been read and agrees", async () => {
