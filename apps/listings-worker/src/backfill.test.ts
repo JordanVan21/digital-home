@@ -202,7 +202,9 @@ describe("backfillDetails", () => {
     const sourced = await seed(repo, posting("sourced", { beds: null, photos: ["https://x.test/s.jpg"] }));
     const sid = repo.inspect().postings.find((p) => p.unitId === sourced)!.id;
     await repo.fillPostingFacts(sid, { beds: 2 }, "detail");
-    await seed(repo, posting("checked", { beds: null, raw: { detailsChecked: { outcome: "no_photos" } } }));
+    await seed(repo, posting("checked", { beds: null }));
+    const checked = repo.inspect().postings.find((p) => p.sourceListingId === "checked")!;
+    await repo.markDetailsChecked({ ...checked, unitNeedsPhoto: false }, "no_photos");
     pages = { nophoto: detailHtml, photo: detailHtml, checked: detailHtml };
     const r = await backfillDetails(deps(repo), { limit: 10, missingFacts: true });
     // The details-checked marker is ignored in this mode; the sourced posting is not read.
@@ -246,10 +248,49 @@ describe("backfillDetails", () => {
       await seed(repo, posting("onehalf", { beds: 1, baths: 1.5 }));
       await seed(repo, posting("two", { beds: 2, baths: 2 }));
       await seed(repo, posting("nobeds", { beds: null, baths: 1 }));
-      await seed(repo, posting("gone", { beds: null, raw: { detailsChecked: { outcome: "gone" } } }));
+      await seed(repo, posting("gone", { beds: null }));
+      const gone = repo.inspect().postings.find((p) => p.sourceListingId === "gone")!;
+      await repo.markDetailsChecked({ ...gone, unitNeedsPhoto: false }, "gone");
       const r = await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
       expect(r.counts.selected).toBe(2);
       expect(vi.mocked(http.politeFetch).mock.calls.map((c) => c[0].split("/").pop()).sort()).toEqual(["nobeds", "two"]);
+    });
+
+    const twoBath = halfBath.replace("1.5Ba", "2Ba"); // a genuine "2BR / 2Ba" ad
+
+    /** A unit merged from two ads that both stored the rounded 2 baths, in the given order. */
+    async function merged(repo: MemoryRepository, first: string, second: string) {
+      const unit = await seed(repo, posting(first, { beds: 2, baths: 2 }));
+      await repo.upsertPosting(unit, posting(second, { beds: 2, baths: 2 }));
+      return unit;
+    }
+
+    for (const [first, second] of [["a2", "b15"], ["b15", "a2"]])
+      it(`a merged 2-bath and 1.5-bath pair never flips the unit (order ${first}, ${second}); it is a merge suspect`, async () => {
+        const repo = createMemoryRepository();
+        const unit = await merged(repo, first, second);
+        pages = { a2: twoBath, b15: halfBath };
+        const r = await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
+        const s = repo.inspect();
+        expect(s.units.find((u) => u.id === unit)).toMatchObject({ baths: 2 });
+        // Each posting still gets its own exact value.
+        expect(s.postings.find((p) => p.sourceListingId === "b15")).toMatchObject({ baths: 1.5 });
+        expect(s.postings.find((p) => p.sourceListingId === "a2")).toMatchObject({ baths: 2 });
+        expect(r.mergeSuspects).toEqual([unit]);
+        expect(r.counts.conflicts).toBe(1);
+      });
+
+    it("flips the unit to 1.5 only once every ad that might say 2 has been read and agrees", async () => {
+      const repo = createMemoryRepository();
+      const unit = await merged(repo, "x", "y");
+      pages = { x: halfBath, y: halfBath };
+      await backfillDetails(deps(repo), { limit: 1, recheckCounts: true });
+      // y is unread and still holds an ambiguous 2: the unit waits.
+      expect(repo.inspect().units.find((u) => u.id === unit)).toMatchObject({ baths: 2 });
+      const r = await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
+      expect(repo.inspect().units.find((u) => u.id === unit)).toMatchObject({ baths: 1.5 });
+      expect(r.mergeSuspects ?? []).toEqual([]);
+      expect(r.counts.conflicts).toBe(0);
     });
 
     it("leaves a unit's different count alone (another ad may say it), but fixes the posting", async () => {
@@ -262,6 +303,33 @@ describe("backfillDetails", () => {
       expect(s.units[0]).toMatchObject({ beds: 2, baths: 1 });
       expect(s.postings.find((p) => p.sourceListingId === "half")).toMatchObject({ baths: 1.5 });
     });
+  });
+
+  it("check markers survive later sightings and each other; gone posts are never fetched again (AGE-26)", async () => {
+    const repo = createMemoryRepository();
+    const p = posting("g", { beds: null, baths: 2 });
+    const unitId = await seed(repo, p);
+    pages = {}; // 404
+    await backfillDetails(deps(repo), { limit: 10, missingFacts: true });
+    expect(repo.inspect().postings[0]!.checks.goneAt).not.toBeNull();
+    // A daily sighting rewrites raw; the markers are columns it never touches.
+    await repo.upsertPosting(unitId, { ...p, raw: { location: "pleasanton" } });
+    vi.mocked(http.politeFetch).mockClear();
+    for (const mode of [{}, { missingFacts: true }, { recheckCounts: true }]) {
+      const r = await backfillDetails(deps(repo), { limit: 10, ...mode });
+      expect(r.counts.selected).toBe(0);
+    }
+    expect(http.politeFetch).not.toHaveBeenCalled();
+
+    const q = posting("c", { beds: 2, baths: 2 });
+    const u2 = await seed(repo, q);
+    pages = { c: detailHtml };
+    await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
+    await repo.upsertPosting(u2, { ...q, raw: { location: "x" } });
+    expect((await backfillDetails(deps(repo), { limit: 10, recheckCounts: true })).counts.selected).toBe(0);
+    const stored = repo.inspect().postings.find((x) => x.sourceListingId === "c")!;
+    expect(stored.checks.countsCheckedAt).not.toBeNull();
+    expect(stored.raw).toEqual({ location: "x" });
   });
 
   it("takes the oldest postings first, honours --limit and skips fixtures, postings with photos and other sources", async () => {

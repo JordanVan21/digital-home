@@ -68,6 +68,17 @@ describe("fillCities (AGE-26)", () => {
     expect(one.counts.selected).toBe(1);
   });
 
+  it("stops at the deadline", async () => {
+    const { repo, reverse } = await seeded();
+    let t = 0;
+    const r = await fillCities(
+      { repo, reverseGeocodeCity: reverse },
+      { dryRun: true, deadlineAt: 2, clock: () => t++ },
+    );
+    expect(r.counts.selected).toBe(2);
+    expect(r.stopped).toMatch(/deadline/);
+  });
+
   it("formats counts and cities", () => {
     expect(
       formatFillCities({ dryRun: true, counts: { selected: 3, filled: 2, noCity: 1 }, cities: { "San Jose": 2 } }),

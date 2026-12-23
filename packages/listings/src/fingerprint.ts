@@ -41,8 +41,11 @@ export const normalizeUnit = (unit: string): string =>
     .replace(/^\s*(?:apt|apartment|unit|ste|suite)\b/, "")
     .replace(/[^a-z0-9]/g, "");
 
+/** What a fingerprint is made of: a posting's or a stored unit's address and counts. */
+export type FingerprintFields = Pick<NormalizedPosting, "street" | "unit" | "city" | "postal" | "beds" | "baths">;
+
 /** Normalised city, else `zip:<5 digits>`; null when neither is known. */
-function locality(p: NormalizedPosting): string | null {
+function locality(p: FingerprintFields): string | null {
   const city = p.city?.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
   if (city) return city;
   const zip = p.postal ? /\d{5}/.exec(p.postal)?.[0] : undefined;
@@ -55,7 +58,7 @@ function locality(p: NormalizedPosting): string | null {
  * address share a city-level pin, so a pin key merged unrelated apartments unscored.
  * Pin-only postings go through the near-match candidates and matchScore instead.
  */
-export function fingerprint(p: NormalizedPosting): string | null {
+export function fingerprint(p: FingerprintFields): string | null {
   if (!p.street) return null;
   const street = normalizeStreet(p.street);
   const where = locality(p);

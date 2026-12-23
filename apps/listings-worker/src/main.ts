@@ -65,8 +65,9 @@ try {
     );
   }
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
+  const repo = createSupabaseRepository(db);
   const { rows, exitCode, backfill, facts, dedupe, split, cities } = await execute(cmd, {
-    repo: createSupabaseRepository(db),
+    repo,
     adapters: [craigslistAdapter],
     geocode,
     reverseGeocodeCity,
@@ -80,6 +81,10 @@ try {
   else if (split) console.log(formatSplit(split));
   else if (cities) console.log(formatFillCities(cities));
   else console.log(rows.length ? formatTable(rows) : "No active searches.");
+  // A unit whose recomputed fingerprint another unit holds kept its old one (AGE-26).
+  const taken = repo.fingerprintConflicts();
+  if (taken.length > 0)
+    console.log(`dedupe candidates (fingerprint taken by another unit): ${taken.join(", ")}`);
   finish(exitCode);
 } catch (err) {
   console.error(

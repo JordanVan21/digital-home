@@ -15,6 +15,7 @@ export type FillCitiesResult = {
   counts: FillCitiesCounts;
   /** Units filled per city. */
   cities: Record<string, number>;
+  stopped?: string;
 };
 
 /**
@@ -26,14 +27,17 @@ export type FillCitiesResult = {
  */
 export async function fillCities(
   deps: { repo: ListingRepository; reverseGeocodeCity: typeof reverseGeocodeCityFn },
-  opts: { dryRun: boolean; limit?: number },
+  opts: { dryRun: boolean; limit?: number; deadlineAt?: number; clock?: () => number },
 ): Promise<FillCitiesResult> {
   const counts: FillCitiesCounts = { selected: 0, filled: 0, noCity: 0 };
   const cities: Record<string, number> = {};
   const units = (await deps.repo.realUnitsNewestFirst()).filter(
     (u) => !u.city && u.lat !== null && u.lon !== null,
   );
+  const clock = opts.clock ?? Date.now;
   for (const u of units.slice(0, opts.limit ?? units.length)) {
+    if (opts.deadlineAt !== undefined && clock() >= opts.deadlineAt)
+      return { dryRun: opts.dryRun, counts, cities, stopped: "deadline exceeded" };
     counts.selected++;
     const city = await deps.reverseGeocodeCity(u.lat!, u.lon!, deps.repo.geocodeCache);
     if (!city) {
@@ -60,5 +64,6 @@ export function formatFillCities(r: FillCitiesResult): string {
     ...(r.dryRun ? ["(dry run: nothing written)"] : []),
     ...rows.map(line),
     ...(byCity.length ? ["", ...byCity.map(line)] : []),
+    ...(r.stopped ? ["", `stopped early: ${r.stopped}`] : []),
   ].join("\n");
 }

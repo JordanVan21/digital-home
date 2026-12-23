@@ -1,7 +1,7 @@
 import type { ListingSource, RawListing } from "@house/contracts";
 import { normalizeRaw, structuredFacts } from "@house/listings";
 import type { IngestContext } from "./ingest";
-import type { ListingRepository, PostingWithoutPhotos } from "./repository";
+import type { ListingRepository, PostingWithoutPhotos, StoredPosting } from "./repository";
 import { DetailError, type SourceAdapter } from "./sources/types";
 
 export type BackfillCounts = {
@@ -21,9 +21,20 @@ export type BackfillCounts = {
   unitsFilled: number;
   /** `--recheck-counts` only: postings whose (or whose unit's) beds/baths were corrected (AGE-26). */
   corrected?: number;
+  /** `--recheck-counts` only: units left as they were because their ads' exact counts disagree. */
+  conflicts?: number;
 };
 
-export type BackfillResult = { counts: BackfillCounts; stopped?: string };
+export type BackfillResult = {
+  counts: BackfillCounts;
+  stopped?: string;
+  /**
+   * `--recheck-counts` only: units whose ads exactly say a whole and a half number of
+   * baths (e.g. 2 and 1.5): likely two floor plans merged into one unit. Review them
+   * with `split --dry-run`.
+   */
+  mergeSuspects?: string[];
+};
 
 export type BackfillDeps = {
   repo: ListingRepository;
@@ -74,7 +85,17 @@ export async function backfillDetails(
       : clock() + opts.deadlineMinutes * 60_000;
   const counts: BackfillCounts = {
     ...emptyBackfillCounts(),
-    ...(opts.recheckCounts ? { corrected: 0 } : {}),
+    ...(opts.recheckCounts ? { corrected: 0, conflicts: 0 } : {}),
+  };
+  const conflictUnits = new Set<string>();
+  const suspects = new Set<string>();
+  const done = (stopped?: string): BackfillResult => {
+    if (opts.recheckCounts) counts.conflicts = conflictUnits.size;
+    return {
+      counts,
+      ...(stopped ? { stopped } : {}),
+      ...(opts.recheckCounts ? { mergeSuspects: [...suspects] } : {}),
+    };
   };
   // Both modes read a page for its facts, photos or not, and mark it read either way.
   const factsMode = opts.missingFacts || opts.recheckCounts;
@@ -99,10 +120,7 @@ export async function backfillDetails(
   let failuresInARow = 0;
   for (const posting of postings) {
     if (clock() >= deadlineAt)
-      return {
-        counts,
-        stopped: `deadline exceeded after ${opts.deadlineMinutes} min`,
-      };
+      return done(`deadline exceeded after ${opts.deadlineMinutes} min`);
     const adapter = deps.adapters.find(
       (a) => a.source === posting.source && a.detail,
     );
@@ -124,10 +142,9 @@ export async function backfillDetails(
       }
       counts.failed++;
       if (++failuresInARow >= MAX_FAILURES_IN_A_ROW)
-        return {
-          counts,
-          stopped: `${MAX_FAILURES_IN_A_ROW} failures in a row (last: ${err instanceof Error ? err.message : String(err)})`,
-        };
+        return done(
+          `${MAX_FAILURES_IN_A_ROW} failures in a row (last: ${err instanceof Error ? err.message : String(err)})`,
+        );
       continue;
     }
     failuresInARow = 0;
@@ -140,56 +157,120 @@ export async function backfillDetails(
       await deps.repo.markDetailsChecked(posting, "no_photos");
       counts.noPhotos++;
     }
-    if (opts.recheckCounts && (await correctCounts(deps, posting, detail)))
-      counts.corrected!++;
-    if ((await fillUnit(deps, posting, detail)).length > 0)
+    if (opts.recheckCounts) {
+      const c = await correctCounts(deps, posting, detail);
+      if (c.corrected) counts.corrected!++;
+      if (c.conflict) conflictUnits.add(posting.unitId);
+      else conflictUnits.delete(posting.unitId);
+      if (c.mergeSuspect) suspects.add(posting.unitId);
+    }
+    // In --recheck-counts the unit's beds/baths are settled by consensus, not filled here.
+    if ((await fillUnit(deps, posting, detail, !opts.recheckCounts)).length > 0)
       counts.unitsFilled++;
     await markRead(posting);
   }
-  return { counts };
+  return done();
 }
 
 /**
- * The unit's beds/baths given what one of its ads says exactly (AGE-26), or null where it
- * stays: unknown beds/baths take the ad's; a whole number of baths that is the ad's half
- * bath rounded up (JSON-LD's 2 for "1.5Ba") becomes the half. Any other difference is left:
- * another ad of the unit may say it.
+ * What one posting says about its beds/baths, and whether that is exact (AGE-26). A page
+ * re-read by `--recheck-counts` is exact. Otherwise beds are exact when known (JSON-LD
+ * bedrooms are; a studio's 0 was left out, i.e. null), and baths when known and not 2+
+ * whole: those may be JSON-LD's rounded-up half bath.
  */
-export function correctedUnitCounts(
-  unit: { beds: number | null; baths: number | null },
-  exact: { beds: number | null; baths: number | null },
-): { beds: number | null; baths: number | null } {
-  const beds = exact.beds !== null && unit.beds === null ? exact.beds : null;
-  const roundedUp =
-    exact.baths !== null &&
-    unit.baths !== null &&
-    !Number.isInteger(exact.baths) &&
-    unit.baths === Math.ceil(exact.baths);
-  const baths =
-    exact.baths !== null && (unit.baths === null || roundedUp) ? exact.baths : null;
-  return { beds, baths };
+function countEvidence(p: StoredPosting, rechecked: boolean) {
+  const checked = rechecked || p.checks.countsCheckedAt !== null;
+  const ambiguousBaths = p.baths !== null && p.baths >= 2 && Number.isInteger(p.baths);
+  return {
+    beds: p.beds,
+    baths: p.baths,
+    bedsExact: p.beds !== null,
+    bathsExact: p.baths !== null && (checked || !ambiguousBaths),
+  };
 }
 
-/** Correct the posting's beds/baths to its page's, and its unit's where `correctedUnitCounts` says. */
+export type CountsVerdict = {
+  /** New unit values; null leaves that one as it is. */
+  beds: number | null;
+  baths: number | null;
+  /** The ads' exact values disagree (or one contradicts): the unit is left as it is. */
+  conflict: boolean;
+  /** Exact whole and half baths among the ads: two plans merged into one unit. */
+  mergeSuspect: boolean;
+};
+
+/**
+ * The unit's beds/baths by consensus of its ads (AGE-26 fix round 1). A unit value changes
+ * only when every ad with an exact value agrees, and no ad contradicts it. An ad with an
+ * ambiguous 2+ whole bath count (perhaps JSON-LD's rounded half) is consistent with v when
+ * it equals v or v rounded up. While such an ad is unread, a half-bath consensus waits:
+ * the unread ad may truly say the whole number. So the result does not depend on which ad
+ * is read first. Beds only fill an unknown unit value, or change once no ad is unread.
+ */
+export function unitCountsVerdict(
+  unit: { beds: number | null; baths: number | null },
+  ads: ReturnType<typeof countEvidence>[],
+): CountsVerdict {
+  const out: CountsVerdict = { beds: null, baths: null, conflict: false, mergeSuspect: false };
+
+  const exactBaths = [...new Set(ads.filter((a) => a.bathsExact).map((a) => a.baths!))];
+  if (exactBaths.length > 1) {
+    out.conflict = true;
+    out.mergeSuspect =
+      exactBaths.some((b) => Number.isInteger(b)) && exactBaths.some((b) => !Number.isInteger(b));
+  } else if (exactBaths.length === 1) {
+    const v = exactBaths[0]!;
+    const unsure = ads.filter((a) => a.baths !== null && !a.bathsExact).map((a) => a.baths!);
+    if (unsure.some((b) => b !== v && b !== Math.ceil(v))) out.conflict = true;
+    else {
+      const pending = unsure.some((b) => b !== v); // an unread whole that may be genuine
+      if (!pending && unit.baths !== v) out.baths = v;
+    }
+  }
+
+  const exactBeds = [...new Set(ads.filter((a) => a.bedsExact).map((a) => a.beds!))];
+  if (exactBeds.length > 1) out.conflict = true;
+  else if (exactBeds.length === 1 && unit.beds !== exactBeds[0]) {
+    // A known unit value (e.g. from a title) changes only once no ad's beds are unknown.
+    if (unit.beds === null || ads.every((a) => a.beds !== null)) out.beds = exactBeds[0]!;
+  }
+  return out;
+}
+
+/**
+ * Correct the posting's beds/baths to its page's, then the unit's by the consensus of all
+ * its ads (`unitCountsVerdict`).
+ */
 async function correctCounts(
   deps: BackfillDeps,
   posting: PostingWithoutPhotos,
   detail: RawListing,
-): Promise<boolean> {
+): Promise<{ corrected: boolean; conflict: boolean; mergeSuspect: boolean }> {
   let n;
   try {
     n = normalizeRaw(detail);
   } catch {
-    return false;
+    return { corrected: false, conflict: false, mergeSuspect: false };
   }
   const own = structuredFacts(n); // title-derived counts are not the ad's own facts
-  const exact = { beds: own.beds, baths: own.baths };
-  const cols = await deps.repo.correctPostingCounts(posting.id, exact, "detail");
+  const cols = await deps.repo.correctPostingCounts(
+    posting.id,
+    { beds: own.beds, baths: own.baths },
+    "detail",
+  );
   const unit = await deps.repo.unitById(posting.unitId);
-  const fix = unit ? correctedUnitCounts(unit, exact) : { beds: null, baths: null };
-  if (fix.beds !== null || fix.baths !== null)
-    await deps.repo.setUnitCounts(posting.unitId, fix);
-  return cols.length > 0 || fix.beds !== null || fix.baths !== null;
+  if (!unit) return { corrected: cols.length > 0, conflict: false, mergeSuspect: false };
+  const ads = (await deps.repo.postingsOfUnit(posting.unitId)).map((p) =>
+    countEvidence(p, p.id === posting.id),
+  );
+  const v = unitCountsVerdict(unit, ads);
+  if (v.beds !== null || v.baths !== null)
+    await deps.repo.setUnitCounts(posting.unitId, { beds: v.beds, baths: v.baths });
+  return {
+    corrected: cols.length > 0 || v.beds !== null || v.baths !== null,
+    conflict: v.conflict,
+    mergeSuspect: v.mergeSuspect,
+  };
 }
 
 /** The stored posting as the listing a detail fetch starts from. */
@@ -212,6 +293,7 @@ async function fillUnit(
   deps: BackfillDeps,
   posting: PostingWithoutPhotos,
   detail: RawListing,
+  withCounts = true,
 ): Promise<string[]> {
   let n;
   try {
@@ -232,8 +314,8 @@ async function fillUnit(
   );
   return deps.repo.fillUnit(posting.unitId, {
     city: n.city,
-    beds: n.beds,
-    baths: n.baths,
+    beds: withCounts ? n.beds : null,
+    baths: withCounts ? n.baths : null,
     sqft: n.sqft,
     street: n.street,
     unit: n.unit,
@@ -257,11 +339,17 @@ export function formatBackfill(r: BackfillResult): string {
     ...(r.counts.corrected === undefined
       ? []
       : ([["corrected", r.counts.corrected]] as [string, number][])),
+    ...(r.counts.conflicts === undefined
+      ? []
+      : ([["conflicts", r.counts.conflicts]] as [string, number][])),
   ];
   const width = Math.max(...rows.map(([k]) => k.length)) + 2;
   const lines = rows.map(([k, v]) => `${k.padEnd(width)}${v}`);
   return [
     ...lines,
+    ...(r.mergeSuspects?.length
+      ? ["", `merge suspects (review with split --dry-run): ${r.mergeSuspects.join(", ")}`]
+      : []),
     ...(r.stopped ? ["", `stopped early: ${r.stopped}`] : []),
   ].join("\n");
 }

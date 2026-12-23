@@ -45,10 +45,12 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   (default 100). Photos found go on the posting; sqft, street, postal, location and the
   primary photo (with its photo hash) fill the unit's missing fields and never overwrite.
   It prints `selected / fetched / updated / no_photos / gone / failed / units_filled`.
-  Pages without photos and gone posts (HTTP 404/410) are marked in the posting's
-  `raw.detailsChecked`, so a rerun skips them (a later search-page sighting rewrites
-  `raw`, which lets the next pass look once more); other failures are retried next
-  pass. Three failures in a row stop the pass (exit 1) as a likely block. No
+  Pages without photos are marked in the posting's `details_checked_at` and gone posts
+  (HTTP 404/410) in `gone_at`, so a rerun skips them; a gone post is never fetched again
+  by any backfill. The markers (`details_checked_at`, `facts_checked_at`,
+  `counts_checked_at`, `gone_at`) are columns that ingest never writes (AGE-26: kept in
+  `raw` they were wiped by every sighting and by each other); other failures are
+  retried next pass. Three failures in a row stop the pass (exit 1) as a likely block. No
   `scrape_runs` row is written. Background (AGE-21): until the fix, a later run's
   search-page sighting of a known posting replaced its stored photos with `[]`.
 - **dedupe** folds duplicate units into the units they duplicate (AGE-22: reposts
@@ -72,12 +74,22 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   bedrooms, so the detail page's "2BR / 1.5Ba" line wins over it and over the search page,
   and a search-page JSON-LD bath count of 2 or more is not used (kept in `raw.ldBaths`).
   `backfill-details --recheck-counts` re-reads the pages of postings whose counts may be
-  wrong (beds or baths unknown, or 2+ whole baths; not gone), overwrites the posting's
-  beds/baths with the page's and corrects the unit where it was unknown or the rounded-up
-  half; it marks each posting (`raw.countsChecked`) so a rerun skips it. A posting with a
+  wrong (beds or baths unknown, or 2+ whole baths; not gone) and overwrites the posting's
+  beds/baths with the page's. The unit changes only by consensus of its ads: every ad
+  with an exact value (re-read, or not an ambiguous 2+ whole bath count) agrees and no ad
+  contradicts it; a half-bath consensus also waits until every ad still holding a whole
+  count that may be genuine has been read. Units whose ads disagree are left as they were
+  (`conflicts`); those with exact whole and half baths among their ads are printed as
+  merge suspects. Each posting gets `counts_checked_at`, so a rerun skips it. Any change
+  to a unit's beds, baths, street or unit recomputes its fingerprint; when another unit
+  already holds the new one, the old one is kept and the unit is printed as a dedupe
+  candidate. A posting with a
   pin and no city gets the city the pin lies in (Census, Nominatim fallback, cached by
   rounded pin) at ingest, but the address fingerprint keeps the ad's own locality;
   `fill-cities` does the same for stored units (a dry run looks up but writes nothing).
+- **After a `--recheck-counts` pass** (runbook): run `pnpm listings split --dry-run` and
+  `pnpm listings dedupe --dry-run`, review the proposals (start with the printed merge
+  suspects and dedupe candidates), then run them for real.
 - **split** (AGE-23, AGE-24) re-checks every unit holding 2+ postings for unrelated ads.
   The anchor is the oldest posting with the most data; every other posting must match the
   anchor (or the anchor of a group formed so far) under the current `matchScore`; a

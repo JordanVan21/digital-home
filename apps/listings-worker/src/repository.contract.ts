@@ -361,7 +361,8 @@ export function runRepositoryContract(
         }),
       );
 
-      const found = await h.repo.unitByFingerprint(fp("touch"), "fixture");
+      // (Filling street and counts recomputes the fingerprint, AGE-26: read it by id.)
+      const found = await h.repo.unitById(id);
       expect(found).toMatchObject({
         id,
         lat: BASE.lat + 2,
@@ -672,6 +673,46 @@ export function runRepositoryContract(
         baths: 1.5,
         factsSource: { beds: "structured", baths: "detail" },
       });
+    });
+
+    it("check markers are columns: each mark sets its own, and a sighting keeps them (AGE-26)", async () => {
+      await setup();
+      const p = posting({ location: { lat: BASE.lat + 15, lon: BASE.lon } });
+      const u = await h.repo.createUnit(p, null, null);
+      await h.repo.upsertPosting(u, p);
+      const read = async () => (await h.repo.postingsOfUnit(u))[0]!;
+      const sp = await read();
+      expect(sp.checks).toEqual({ detailsCheckedAt: null, factsCheckedAt: null, countsCheckedAt: null, goneAt: null });
+      const ref = { ...sp, unitNeedsPhoto: false };
+      await h.repo.markDetailsChecked(ref, "gone");
+      await h.repo.markFactsChecked(ref);
+      await h.repo.markCountsChecked(ref);
+      await h.repo.markDetailsChecked(ref, "no_photos");
+      await h.repo.upsertPosting(u, { ...p, raw: { sighted: true } });
+      const after = await read();
+      expect(after.raw).toEqual({ sighted: true });
+      for (const k of ["detailsCheckedAt", "factsCheckedAt", "countsCheckedAt", "goneAt"] as const)
+        expect(after.checks[k]).toBeInstanceOf(Date);
+    });
+
+    it("a unit's fingerprint follows its beds/baths/street; a taken one is kept and reported (AGE-26)", async () => {
+      await setup();
+      const street = `${seq + 7} ${run} Way`;
+      const at = { lat: BASE.lat + 16, lon: BASE.lon };
+      const base = { location: at, street, unit: null, city: "Fixtureville", postal: null };
+      const a = await h.repo.createUnit(posting({ ...base, beds: 2, baths: 2 }), null, null);
+      await h.repo.setUnitCounts(a, { beds: null, baths: 1.5 });
+      const fpA = `addr:fixtureville|${street.toLowerCase()}||b2|ba1.5`;
+      expect(await h.repo.unitByFingerprint(fpA, "fixture")).toMatchObject({ id: a });
+      // Another unit whose corrected counts would take a's fingerprint keeps its own.
+      const b = await h.repo.createUnit(posting({ ...base, beds: 2, baths: 2 }), fp("fp-b"), null);
+      await h.repo.setUnitCounts(b, { beds: null, baths: 1.5 });
+      expect(await h.repo.unitByFingerprint(fp("fp-b"), "fixture")).toMatchObject({ id: b });
+      expect(h.repo.fingerprintConflicts()).toContain(b);
+      // fillUnit filling a street gives a street-less unit a fingerprint.
+      const c = await h.repo.createUnit(posting({ ...base, street: null, beds: 3, baths: 1 }), null, null);
+      await h.repo.fillUnit(c, { street });
+      expect(await h.repo.unitByFingerprint(`addr:fixtureville|${street.toLowerCase()}||b3|ba1`, "fixture")).toMatchObject({ id: c });
     });
 
     it("fillUnit fills a missing city, never a known one (AGE-26)", async () => {

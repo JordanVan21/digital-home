@@ -4,7 +4,13 @@ import type {
   NormalizedPosting,
   SearchCriteria,
 } from "@house/contracts";
-import { haversineMiles, structuredFacts, type PostingFacts, type UnitCandidate } from "@house/listings";
+import {
+  fingerprint,
+  haversineMiles,
+  structuredFacts,
+  type PostingFacts,
+  type UnitCandidate,
+} from "@house/listings";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { GeocodeCache, GeocodeHit } from "./geocode";
 
@@ -37,12 +43,26 @@ export type PostingWithoutPhotos = {
 
 export type DetailsCheckOutcome = "no_photos" | "gone";
 
-/** The `raw` key under which a backfill records a check that found nothing to add. */
-export const DETAILS_CHECKED_KEY = "detailsChecked";
-/** The `raw` key under which `backfill-details --missing-facts` records that it read the page (found facts or not). */
-export const FACTS_CHECKED_KEY = "factsChecked";
-/** The `raw` key under which `backfill-details --recheck-counts` records that it re-read the beds/baths (AGE-26). */
-export const COUNTS_CHECKED_KEY = "countsChecked";
+/**
+ * When a backfill last checked a posting's page, in dedicated columns (AGE-26 fix round 1:
+ * kept in `raw`, they were wiped by every sighting and by each other). Ingest never sets them.
+ */
+export type PostingChecks = {
+  /** `backfill-details` read the page and it had no photos. */
+  detailsCheckedAt: Date | null;
+  /** `--missing-facts` read the page. */
+  factsCheckedAt: Date | null;
+  /** `--recheck-counts` re-read the exact beds/baths. */
+  countsCheckedAt: Date | null;
+  /** The source said the post is gone; it is never fetched again. */
+  goneAt: Date | null;
+};
+export const noChecks = (): PostingChecks => ({
+  detailsCheckedAt: null,
+  factsCheckedAt: null,
+  countsCheckedAt: null,
+  goneAt: null,
+});
 
 /**
  * Whether a posting's stored beds/baths may be wrong under the pre-AGE-26 parser: unknown
@@ -52,11 +72,6 @@ export function countsMayBeWrong(beds: number | null, baths: number | null): boo
   return beds === null || baths === null || (baths >= 2 && Number.isInteger(baths));
 }
 
-/** Whether `raw` records that the post is gone (404/410). */
-const isGone = (raw: unknown) =>
-  !!raw &&
-  typeof raw === "object" &&
-  (raw as Record<string, { outcome?: string } | undefined>)[DETAILS_CHECKED_KEY]?.outcome === "gone";
 
 /** Unit fields a detail page can supply; null/undefined means "nothing to fill". */
 export type UnitFill = {
@@ -80,24 +95,13 @@ function keptPriceFlags(p: NormalizedPosting, price: number | null): string[] {
     : [...p.flags];
 }
 
-/** `raw` with the backfill check recorded (a non-object raw is kept under `value`). */
-function withDetailsChecked(
-  raw: unknown,
-  outcome: DetailsCheckOutcome,
-  at: Date,
-): Record<string, unknown> {
-  return withMarker(raw, DETAILS_CHECKED_KEY, { at: at.toISOString(), outcome });
-}
-
-function withMarker(raw: unknown, key: string, value: unknown): Record<string, unknown> {
-  const base =
-    raw && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as Record<string, unknown>)
-      : raw === null || raw === undefined
-        ? {}
-        : { value: raw };
-  return { ...base, [key]: value };
-}
+/** The check column each mark method sets. */
+const CHECK_COLUMN = {
+  no_photos: "details_checked_at",
+  gone: "gone_at",
+  facts: "facts_checked_at",
+  counts: "counts_checked_at",
+} as const;
 
 /** A unit as the dedupe pass sees it: what matchScore needs, plus what a person needs to judge a pair. */
 export type DedupeUnit = UnitCandidate & {
@@ -124,6 +128,7 @@ export type StoredPosting = StoredFacts & {
   flags: string[];
   raw: unknown;
   firstSeenAt: Date;
+  checks: PostingChecks;
 };
 
 /** A unit the split pass re-checks, with its postings oldest first. */
@@ -170,18 +175,18 @@ export interface ListingRepository {
   ): Promise<{ postingId: string; priceChanged: boolean }>;
   /**
    * Real (non-fixture) postings with no photos whose detail page has not yet been
-   * checked by a backfill, oldest first.
+   * checked by a backfill (`details_checked_at`), oldest first. Gone posts never.
    */
   postingsWithoutPhotos(opts: {
     limit: number;
     /**
      * Instead: real postings (with or without photos) with no sourced beds and not yet
-     * read for facts (`markFactsChecked`), ignoring the details-checked marker.
+     * read for facts (`facts_checked_at`), ignoring the details-checked marker.
      */
     missingFacts?: boolean;
     /**
      * Instead (AGE-26): real postings whose beds/baths may be wrong (`countsMayBeWrong`),
-     * not gone and not yet re-read (`markCountsChecked`), photos or not.
+     * not yet re-read (`counts_checked_at`), photos or not.
      */
     recheckCounts?: boolean;
     source?: ListingSource;
@@ -191,17 +196,17 @@ export interface ListingRepository {
   /** Store the photos a detail page showed (a non-empty list). */
   setPostingPhotos(postingId: string, photos: string[]): Promise<void>;
   /**
-   * Note in the posting's `raw` that its detail page was checked and had nothing to
-   * add, so later backfills skip it. A later search-page sighting rewrites `raw` and
-   * so lets the next backfill look again.
+   * Record that the posting's detail page was checked and had no photos
+   * (`details_checked_at`), or that the post is gone (`gone_at`: never fetched again).
+   * One column per call: markers never overwrite each other, and ingest never clears them.
    */
   markDetailsChecked(
     posting: PostingWithoutPhotos,
     outcome: DetailsCheckOutcome,
   ): Promise<void>;
-  /** Note in the posting's `raw` that `--missing-facts` read its page, so a rerun skips it. */
+  /** Record that `--missing-facts` read its page (`facts_checked_at`), so a rerun skips it. */
   markFactsChecked(posting: PostingWithoutPhotos): Promise<void>;
-  /** Note in the posting's `raw` that `--recheck-counts` re-read its page, so a rerun skips it. */
+  /** Record that `--recheck-counts` re-read its page (`counts_checked_at`), so a rerun skips it. */
   markCountsChecked(posting: PostingWithoutPhotos): Promise<void>;
   /**
    * Overwrite a posting's beds and/or baths with what its own page says exactly (AGE-26),
@@ -267,7 +272,16 @@ export interface ListingRepository {
   fillPostingFacts(postingId: string, facts: Partial<StoredFacts>, source: string): Promise<string[]>;
   /** Non-fixture units that hold postings but have no search match (e.g. an interrupted split). */
   unitsWithoutMatches(): Promise<DedupeUnit[]>;
-  /** Overwrite the unit's beds and/or baths; a null leaves that one as it is. */
+  /**
+   * Units whose fingerprint could not follow a change of their beds/baths/street/unit
+   * (AGE-26) because another unit holds the new one: they kept the old fingerprint and
+   * are dedupe candidates. Collected since this repository was created.
+   */
+  fingerprintConflicts(): string[];
+  /**
+   * Overwrite the unit's beds and/or baths; a null leaves that one as it is. Like every
+   * write that changes a unit's beds, baths, street or unit, it recomputes the fingerprint.
+   */
   setUnitCounts(unitId: string, counts: { beds: number | null; baths: number | null }): Promise<void>;
   /** Move those of `postingIds` still on `fromUnitId` to `toUnitId`; returns how many moved. */
   movePostings(
@@ -369,7 +383,7 @@ const toFacts = (r: PostingFactRow): StoredFacts => ({
   photoHash: hashFromWire(r.photo_hash),
 });
 
-const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at, ${POSTING_FACT_COLS}`;
+const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at, details_checked_at, facts_checked_at, counts_checked_at, gone_at, ${POSTING_FACT_COLS}`;
 type StoredPostingRow = PostingFactRow & {
   id: string;
   unit_id: string;
@@ -382,7 +396,12 @@ type StoredPostingRow = PostingFactRow & {
   flags: string[] | null;
   raw: unknown;
   first_seen_at: string;
+  details_checked_at: string | null;
+  facts_checked_at: string | null;
+  counts_checked_at: string | null;
+  gone_at: string | null;
 };
+const at = (v: string | null) => (v === null ? null : new Date(v));
 const toStoredPosting = (r: StoredPostingRow): StoredPosting => ({
   id: r.id,
   unitId: r.unit_id,
@@ -396,6 +415,12 @@ const toStoredPosting = (r: StoredPostingRow): StoredPosting => ({
   raw: r.raw,
   firstSeenAt: new Date(r.first_seen_at),
   factsSource: r.facts_source ?? {},
+  checks: {
+    detailsCheckedAt: at(r.details_checked_at),
+    factsCheckedAt: at(r.facts_checked_at),
+    countsCheckedAt: at(r.counts_checked_at),
+    goneAt: at(r.gone_at),
+  },
   ...toFacts(r),
 });
 
@@ -577,6 +602,46 @@ export function createSupabaseRepository(
     },
   };
 
+  const conflicts: string[] = [];
+  /**
+   * Recompute a unit's address fingerprint after its beds/baths/street/unit changed
+   * (AGE-26): the stored one came from its first ad (e.g. `|ba2` before a half bath was
+   * corrected) and would merge the wrong ads. A computed null keeps the old one; one
+   * another unit holds (unique index) keeps the old one and records a dedupe candidate.
+   */
+  async function refreshFingerprint(unitId: string): Promise<void> {
+    const u = ok(
+      await retry("refreshFingerprint", () =>
+        db
+          .from("listing_units")
+          .select("fingerprint, street, unit, city, postal, beds, baths")
+          .eq("id", unitId)
+          .single(),
+      ),
+    ) as {
+      fingerprint: string | null;
+      street: string | null;
+      unit: string | null;
+      city: string | null;
+      postal: string | null;
+      beds: number | string | null;
+      baths: number | string | null;
+    };
+    const fp = fingerprint({ ...u, beds: num(u.beds), baths: num(u.baths) });
+    if (fp === null || fp === u.fingerprint) return;
+    const res = await retry("refreshFingerprint", () =>
+      db.from("listing_units").update({ fingerprint: fp }).eq("id", unitId),
+    );
+    if (res.error?.code === "23505") {
+      if (!conflicts.includes(unitId)) conflicts.push(unitId);
+      return;
+    }
+    ok(res);
+  }
+  /** Whether a patch of unit columns touches what the fingerprint is made of. */
+  const touchesFingerprint = (cols: string[]) =>
+    cols.some((c) => c === "beds" || c === "baths" || c === "street" || c === "unit");
+
   /**
    * `postingsWithoutPhotos({ recheckCounts })`: postings whose counts may be wrong, read in
    * pages and narrowed here (whole baths and the gone marker are awkward in PostgREST).
@@ -611,7 +676,8 @@ export function createSupabaseRepository(
             .neq("source", "fixture")
             .eq("listing_units.is_fixture", false)
             .or("beds.is.null,baths.is.null,baths.gte.2")
-            .is(`raw->${COUNTS_CHECKED_KEY}`, null);
+            .is("counts_checked_at", null)
+            .is("gone_at", null);
           if (o.source) q = q.eq("source", o.source);
           if (o.unitsSince) q = q.gte("listing_units.first_seen_at", o.unitsSince.toISOString());
           return q
@@ -622,7 +688,7 @@ export function createSupabaseRepository(
       ) as unknown as Row[];
       for (const r of batch) {
         if (out.length >= o.limit) break;
-        if (!r.url || isGone(r.raw) || !countsMayBeWrong(num(r.beds), num(r.baths))) continue;
+        if (!r.url || !countsMayBeWrong(num(r.beds), num(r.baths))) continue;
         const u = Array.isArray(r.listing_units) ? r.listing_units[0] : r.listing_units;
         out.push({
           id: r.id,
@@ -642,6 +708,8 @@ export function createSupabaseRepository(
 
   return {
     geocodeCache,
+
+    fingerprintConflicts: () => [...conflicts],
 
     async activeSearches() {
       const rows = ok(
@@ -831,9 +899,10 @@ export function createSupabaseRepository(
               )
               .neq("source", "fixture")
               .eq("listing_units.is_fixture", false);
+            q = q.is("gone_at", null);
             q = missingFacts
-              ? q.is("facts_source->beds", null).is(`raw->${FACTS_CHECKED_KEY}`, null)
-              : q.eq("photos", "[]").is(`raw->${DETAILS_CHECKED_KEY}`, null);
+              ? q.is("facts_source->beds", null).is("facts_checked_at", null)
+              : q.eq("photos", "[]").is("details_checked_at", null);
             if (source) q = q.eq("source", source);
             if (unitsSince)
               q = q.gte("listing_units.first_seen_at", unitsSince.toISOString());
@@ -895,7 +964,7 @@ export function createSupabaseRepository(
         await retry("markCountsChecked", () =>
           db
             .from("listing_postings")
-            .update({ raw: withMarker(posting.raw, COUNTS_CHECKED_KEY, { at: new Date().toISOString() }) })
+            .update({ [CHECK_COLUMN.counts]: new Date().toISOString() })
             .eq("id", posting.id),
         ),
       );
@@ -931,7 +1000,7 @@ export function createSupabaseRepository(
         await retry("markFactsChecked", () =>
           db
             .from("listing_postings")
-            .update({ raw: withMarker(posting.raw, FACTS_CHECKED_KEY, { at: new Date().toISOString() }) })
+            .update({ [CHECK_COLUMN.facts]: new Date().toISOString() })
             .eq("id", posting.id),
         ),
       );
@@ -942,9 +1011,7 @@ export function createSupabaseRepository(
         await retry("markDetailsChecked", () =>
           db
             .from("listing_postings")
-            .update({
-              raw: withDetailsChecked(posting.raw, outcome, new Date()),
-            })
+            .update({ [CHECK_COLUMN[outcome]]: new Date().toISOString() })
             .eq("id", posting.id),
         ),
       );
@@ -992,6 +1059,7 @@ export function createSupabaseRepository(
           db.from("listing_units").update(patch).eq("id", unitId),
         ),
       );
+      if (touchesFingerprint(cols)) await refreshFingerprint(unitId);
       return cols;
     },
 
@@ -1023,6 +1091,7 @@ export function createSupabaseRepository(
           db.from("listing_units").update(patch).eq("id", unitId),
         ),
       );
+      if (touchesFingerprint(Object.keys(patch))) await refreshFingerprint(unitId);
     },
 
     async recordMatch(searchId, unitId, distanceMiles) {
@@ -1324,6 +1393,7 @@ export function createSupabaseRepository(
           db.from("listing_units").update(patch).eq("id", unitId),
         ),
       );
+      await refreshFingerprint(unitId);
     },
 
     async setUnitLead(unitId, lead) {
@@ -1342,6 +1412,11 @@ export function createSupabaseRepository(
     },
 
     async mergeUnits(keepId, dropId) {
+      const before = ok(
+        await retry("mergeUnits", () =>
+          db.from("listing_units").select("street, unit, beds, baths").eq("id", keepId).maybeSingle(),
+        ),
+      ) as Record<string, unknown> | null;
       // One transaction in Postgres; a retry after a lost response fails on the missing
       // dropped unit, which the caller sees as an error rather than a double merge.
       const res = ok(
@@ -1349,6 +1424,8 @@ export function createSupabaseRepository(
           db.rpc("merge_listing_units", { p_keep: keepId, p_drop: dropId }),
         ),
       ) as { postings: number; matches: number; reviews: number };
+      // The merge fills the kept unit's gaps: one of them may be part of its fingerprint.
+      if (before && Object.values(before).some((v) => v === null)) await refreshFingerprint(keepId);
       return {
         postings: Number(res.postings),
         matches: Number(res.matches),
@@ -1384,6 +1461,7 @@ type MemUnit = {
 };
 type MemPosting = StoredFacts & {
   factsSource: Record<string, string>;
+  checks: PostingChecks;
   id: string;
   unitId: string;
   source: ListingSource;
@@ -1459,6 +1537,18 @@ export function createMemoryRepository(
     }
   >();
   const fixtureUnits = new Set<string>();
+  const conflicts: string[] = [];
+  /** As in Supabase: recompute after beds/baths/street/unit changed; a taken one is kept. */
+  const refreshFingerprint = (u: MemUnit) => {
+    const fp = fingerprint(u);
+    if (fp === null || fp === u.fingerprint) return;
+    if ([...units.values()].some((x) => x.id !== u.id && x.fingerprint === fp)) {
+      if (!conflicts.includes(u.id)) conflicts.push(u.id);
+      return;
+    }
+    u.fingerprint = fp;
+  };
+  const fpFields = (u: MemUnit) => [u.street, u.unit, u.beds, u.baths].join("|");
   const cache = new Map<string, GeocodeHit | null>();
   let n = 0;
   const nextId = (kind: string) => `mem-${kind}-${++n}`;
@@ -1486,6 +1576,7 @@ export function createMemoryRepository(
       lon: p.lon,
       photoHash: p.photoHash,
       factsSource: { ...p.factsSource },
+      checks: { ...p.checks },
     };
   };
 
@@ -1543,6 +1634,8 @@ export function createMemoryRepository(
       if (r) Object.assign(r, { decision, decidedAt: new Date(decidedAt) });
       else reviews.push({ userId, unitId, decision, decidedAt: new Date(decidedAt) });
     },
+    fingerprintConflicts: () => [...conflicts],
+
     geocodeCache: {
       async get(q) {
         return cache.has(q) ? cache.get(q)! : undefined;
@@ -1661,6 +1754,8 @@ export function createMemoryRepository(
         priceCents: price,
         firstSeenAt: existing?.firstSeenAt ?? now().getTime(),
         lastSeenAt: now().getTime(),
+        // A sighting never touches the backfills' check markers.
+        checks: existing?.checks ?? noChecks(),
         // Structured facts only; a null never replaces a known one (AGE-24).
         ...(() => {
           const f = factColumns(p, photoHash);
@@ -1689,21 +1784,18 @@ export function createMemoryRepository(
       for (const p of postings.values()) {
         if (out.length >= limit) break;
         const meta = postingMeta.get(p.id)!;
-        const raw = meta.raw as Record<string, unknown> | null;
         if (
           p.source === "fixture" ||
           fixtureUnits.has(p.unitId) ||
           (source && p.source !== source) ||
           (unitsSince &&
             (units.get(p.unitId)?.firstSeenAt ?? 0) < unitsSince.getTime()) ||
+          p.checks.goneAt !== null ||
           (recheckCounts
-            ? !countsMayBeWrong(p.beds, p.baths) ||
-              isGone(raw) ||
-              (raw && typeof raw === "object" && COUNTS_CHECKED_KEY in raw)
+            ? !countsMayBeWrong(p.beds, p.baths) || p.checks.countsCheckedAt !== null
             : missingFacts
-            ? p.factsSource.beds !== undefined || (raw && typeof raw === "object" && FACTS_CHECKED_KEY in raw)
-            : meta.photos.length > 0 ||
-              (raw && typeof raw === "object" && DETAILS_CHECKED_KEY in raw))
+              ? p.factsSource.beds !== undefined || p.checks.factsCheckedAt !== null
+              : meta.photos.length > 0 || p.checks.detailsCheckedAt !== null)
         )
           continue;
         out.push({
@@ -1727,9 +1819,9 @@ export function createMemoryRepository(
     },
 
     async markCountsChecked(posting) {
-      const meta = postingMeta.get(posting.id);
-      if (!meta) throw new Error(`unknown posting ${posting.id}`);
-      meta.raw = withMarker(posting.raw, COUNTS_CHECKED_KEY, { at: now().toISOString() });
+      const p = postings.get(posting.id);
+      if (!p) throw new Error(`unknown posting ${posting.id}`);
+      p.checks.countsCheckedAt = now();
     },
 
     async correctPostingCounts(postingId, counts, source) {
@@ -1748,15 +1840,16 @@ export function createMemoryRepository(
     },
 
     async markFactsChecked(posting) {
-      const meta = postingMeta.get(posting.id);
-      if (!meta) throw new Error(`unknown posting ${posting.id}`);
-      meta.raw = withMarker(posting.raw, FACTS_CHECKED_KEY, { at: now().toISOString() });
+      const p = postings.get(posting.id);
+      if (!p) throw new Error(`unknown posting ${posting.id}`);
+      p.checks.factsCheckedAt = now();
     },
 
     async markDetailsChecked(posting, outcome) {
-      const meta = postingMeta.get(posting.id);
-      if (!meta) throw new Error(`unknown posting ${posting.id}`);
-      meta.raw = withDetailsChecked(posting.raw, outcome, now());
+      const p = postings.get(posting.id);
+      if (!p) throw new Error(`unknown posting ${posting.id}`);
+      if (outcome === "gone") p.checks.goneAt = now();
+      else p.checks.detailsCheckedAt = now();
     },
 
     async fillUnit(unitId, f) {
@@ -1792,6 +1885,7 @@ export function createMemoryRepository(
         "photo_hash",
         f.photoHash == null ? null : BigInt.asUintN(64, f.photoHash),
       );
+      if (filled.some((c) => ["beds", "baths", "street", "unit"].includes(c))) refreshFingerprint(u);
       return filled;
     },
 
@@ -1801,6 +1895,7 @@ export function createMemoryRepository(
       u.lastSeenAt = now().getTime();
       u.status = "active";
       if (p.priceCents !== null) u.priceCents = p.priceCents;
+      const before = fpFields(u);
       u.street ??= p.street;
       u.unit ??= p.unit;
       u.city ??= p.city;
@@ -1810,6 +1905,7 @@ export function createMemoryRepository(
       u.baths ??= p.baths;
       u.sqft ??= p.sqft;
       u.primaryPhoto ??= p.photos[0] ?? null;
+      if (fpFields(u) !== before) refreshFingerprint(u);
     },
 
     async recordMatch(searchId, unitId, distanceMiles) {
@@ -1980,6 +2076,7 @@ export function createMemoryRepository(
       if (!u) throw new Error(`unknown unit ${unitId}`);
       if (c.beds !== null) u.beds = c.beds;
       if (c.baths !== null) u.baths = c.baths;
+      refreshFingerprint(u);
     },
 
     async setUnitLead(unitId, lead) {
@@ -2033,6 +2130,7 @@ export function createMemoryRepository(
 
       units.delete(dropId);
       fixtureUnits.delete(dropId);
+      const before = fpFields(k);
       // Fill, never overwrite. A unit number belongs with its street; a hash with its photo.
       const streetsAgree =
         k.street === null || d.street === null || k.street === d.street;
@@ -2057,6 +2155,7 @@ export function createMemoryRepository(
       k.firstSeenAt = Math.min(k.firstSeenAt, d.firstSeenAt);
       k.lastSeenAt = Math.max(k.lastSeenAt, d.lastSeenAt);
       if (d.status === "active") k.status = "active";
+      if (fpFields(k) !== before) refreshFingerprint(k);
       return counts;
     },
   };

@@ -691,9 +691,14 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
     // Reads no listing site and only fills null cities: no source lock (AGE-26).
     const cities = await fillCities(
       { repo: deps.repo, reverseGeocodeCity: deps.reverseGeocodeCity },
-      { dryRun: cmd.dryRun, ...(cmd.limit === undefined ? {} : { limit: cmd.limit }) },
+      {
+        dryRun: cmd.dryRun,
+        ...(cmd.limit === undefined ? {} : { limit: cmd.limit }),
+        deadlineAt: (deps.clock ?? Date.now)() + cmd.deadlineMinutes * 60_000,
+        ...(deps.clock ? { clock: deps.clock } : {}),
+      },
     );
-    return { rows: [], exitCode: 0, cities };
+    return { rows: [], exitCode: cities.stopped ? 1 : 0, cities };
   }
   if (cmd.kind === "dedupe") return dedupeLocked(cmd, deps);
   if (cmd.kind === "split") return splitLocked(cmd, deps);
