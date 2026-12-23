@@ -67,10 +67,10 @@ describe("fingerprint", () => {
     const b = fingerprint(posting({ street: "100 Main St", city: "San Jose" }));
     expect(a).not.toBe(b);
   });
-  it("uses the zip when city is missing, and geo/null when both are missing", () => {
+  it("uses the zip when city is missing, and null when both are missing (no geo keys, AGE-23)", () => {
     expect(fingerprint(posting({ street: "100 Main St", postal: "95035-1234" }))).toBe("addr:zip:95035|100 main st||b2|ba1");
     const loc = { lat: 37.5, lon: -121.9 };
-    expect(fingerprint(posting({ street: "100 Main St", location: loc }))).toBe("geo:37.5000,-121.9000|b2|ba1");
+    expect(fingerprint(posting({ street: "100 Main St", location: loc }))).toBeNull();
     expect(fingerprint(posting({ street: "100 Main St" }))).toBeNull();
   });
   it("separates unit-less listings by beds/baths but not unit listings", () => {
@@ -84,16 +84,9 @@ describe("fingerprint", () => {
   it("uses an empty unit for a building with no unit", () => {
     expect(fingerprint(posting({ street: "1 Main St", city: "Fremont" }))).toBe("addr:fremont|1 main st||b2|ba1");
   });
-  it("falls back to geo with 4dp rounding when there is no street", () => {
-    const p = posting({ location: { lat: 37.548512, lon: -121.988649 } });
-    expect(fingerprint(p)).toBe("geo:37.5485,-121.9886|b2|ba1");
-    expect(fingerprint(posting({ location: { lat: 37.5485, lon: -121.9886 }, beds: null, baths: null }))).toBe(
-      "geo:37.5485,-121.9886|b?|ba?",
-    );
-  });
-  it("falls back to geo when the street has no house number", () => {
-    const p = posting({ street: "Main St", city: "Fremont", location: { lat: 37.5, lon: -121.9 } });
-    expect(fingerprint(p)).toBe("geo:37.5000,-121.9000|b2|ba1");
+  it("never keys on a map pin: a city-level pin is shared by unrelated ads (AGE-23)", () => {
+    expect(fingerprint(posting({ location: { lat: 37.548512, lon: -121.988649 } }))).toBeNull();
+    expect(fingerprint(posting({ street: "Olive Avenue", city: "Fremont", location: { lat: 37.5, lon: -121.9 } }))).toBeNull();
   });
   it("is null with no street and no location", () => {
     expect(fingerprint(posting())).toBeNull();

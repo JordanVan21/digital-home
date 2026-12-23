@@ -43,24 +43,18 @@ function locality(p: NormalizedPosting): string | null {
 }
 
 /**
- * Cross-source identity key. Prefers locality + street address + unit; falls back to a
- * rounded map pin plus beds/baths; null when neither is known.
+ * Cross-source identity key: locality + street address + unit; null when the street has
+ * no house number or no locality is known. Never a map pin (AGE-23): ads without an
+ * address share a city-level pin, so a pin key merged unrelated apartments unscored.
+ * Pin-only postings go through the near-match candidates and matchScore instead.
  */
 export function fingerprint(p: NormalizedPosting): string | null {
-  if (p.street) {
-    const street = normalizeStreet(p.street);
-    const where = locality(p);
-    if (where && /\d/.test(street)) {
-      const unit = p.unit ?? splitUnit(p.street).unit ?? "";
-      const key = `addr:${where}|${street}|${normalizeUnit(unit)}`;
-      // Without a unit, a building holds many apartments: tell them apart by size.
-      return unit ? key : `${key}|b${p.beds ?? "?"}|ba${p.baths ?? "?"}`;
-    }
-  }
-  if (p.location) {
-    const lat = p.location.lat.toFixed(4);
-    const lon = p.location.lon.toFixed(4);
-    return `geo:${lat},${lon}|b${p.beds ?? "?"}|ba${p.baths ?? "?"}`;
-  }
-  return null;
+  if (!p.street) return null;
+  const street = normalizeStreet(p.street);
+  const where = locality(p);
+  if (!where || !/\d/.test(street)) return null;
+  const unit = p.unit ?? splitUnit(p.street).unit ?? "";
+  const key = `addr:${where}|${street}|${normalizeUnit(unit)}`;
+  // Without a unit, a building holds many apartments: tell them apart by size.
+  return unit ? key : `${key}|b${p.beds ?? "?"}|ba${p.baths ?? "?"}`;
 }

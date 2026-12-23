@@ -3,6 +3,10 @@ import { haversineMiles } from "./filter";
 import { normalizeStreet, normalizeUnit, STREET_SUFFIXES } from "./fingerprint";
 
 export const SAME_UNIT_THRESHOLD = 0.75;
+/** Photos this close (bits of 64) are the same picture; it is where the photo term reaches 1. */
+export const PHOTO_MATCH_MAX_HAMMING = 10;
+/** Most a pair scores without the same street or a matching photo: below the threshold. */
+const NO_EVIDENCE_CAP = 0.5;
 
 export type UnitCandidate = {
   id: string;
@@ -60,6 +64,9 @@ export function sameStreet(a: string, b: string): boolean {
  *   price:    1 at <= 5% apart, falling linearly to 0 at 15% (unknown: 0.5)
  * With both photo hashes: 0.35 * (that) + 0.65 * photo, so photos can override either way.
  *   photo: 1 at Hamming <= 10, falling linearly to 0 at 24 (> 24 is clearly a different unit)
+ * Without positive identity evidence (both streets known and the same, or photos within
+ * Hamming 10) the result is capped at 0.5, below the threshold, however close the pin and
+ * price (AGE-23).
  * Known, differing beds, baths, streets or units cap the result at 0.3 whatever else agrees,
  * as do known sizes more than 10% apart (relative to the larger): different floor plans in
  * one building often share a building photo, a pin and a near price (AGE-22).
@@ -82,8 +89,10 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
       : 0.5;
 
   let score = 0.6 * distance + 0.4 * price;
-  if (photoHash !== null && c.photoHash !== null) {
-    const photo = clamp01((24 - hammingDistance(photoHash, c.photoHash)) / 14);
+  const hamming =
+    photoHash !== null && c.photoHash !== null ? hammingDistance(photoHash, c.photoHash) : null;
+  if (hamming !== null) {
+    const photo = clamp01((24 - hamming) / 14);
     score = 0.35 * score + 0.65 * photo;
   }
 
@@ -92,6 +101,11 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
   const unit = (u: string | null) => (u ? normalizeUnit(u) || null : null);
   const ps = street(p.street);
   const cs = street(c.street);
+  // Positive identity evidence (AGE-23): the same street, or a matching photo. A pin and a
+  // price alone prove nothing: ads without an address share a city-level pin.
+  const sameAddress = ps !== null && cs !== null && sameStreet(ps, cs);
+  const samePhoto = hamming !== null && hamming <= PHOTO_MATCH_MAX_HAMMING;
+  if (!sameAddress && !samePhoto) score = Math.min(score, NO_EVIDENCE_CAP);
   if (
     differs(p.beds, c.beds) ||
     differs(p.baths, c.baths) ||

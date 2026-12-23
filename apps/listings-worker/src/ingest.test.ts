@@ -92,14 +92,24 @@ describe("ingestListing", () => {
     expect(ctx.repo.inspect().units).toHaveLength(2);
   });
 
-  it("a jittered geo-only repost 60 m away with the same beds/baths merges", async () => {
-    const ctx = makeCtx();
+  it("a jittered geo-only repost 60 m away with the same beds/baths and photo merges", async () => {
+    const ctx = makeCtx({ hashPhoto: vi.fn(async () => 0xabcdn) });
     expect(await ingestListing(geoOnly(), ctx)).toBe("new");
     const moved = geoOnly({ lat: HOME.lat + 60 * DLAT_PER_M });
     expect(await ingestListing(moved, ctx)).toBe("merged");
     const s = ctx.repo.inspect();
     expect(s.units).toHaveLength(1);
     expect(s.postings).toHaveLength(2);
+  });
+
+  it("unrelated address-less ads at the same city pin stay apart without a photo match (AGE-23)", async () => {
+    const ctx = makeCtx(); // photos never hash
+    expect(await ingestListing(geoOnly({ title: "ESTUDIO DE RENTA" }), ctx)).toBe("new");
+    // Same pin, same beds/baths, same price: no longer fingerprint-merged, and no proof otherwise.
+    expect(await ingestListing(geoOnly({ title: "SENIORS 55+" }), ctx)).toBe("new");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(2);
+    expect(s.units.every((u) => u.fingerprint === null)).toBe(true);
   });
 
   it("a geo-only listing nearby with different beds is a separate unit", async () => {

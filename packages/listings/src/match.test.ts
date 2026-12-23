@@ -60,8 +60,61 @@ describe("hammingDistance", () => {
 });
 
 describe("matchScore", () => {
-  it("is above threshold for a nearby, same beds/baths, similar-price candidate", () => {
-    expect(matchScore(posting(), null, cand())).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+  it("is above threshold for a nearby, same beds/baths, similar-price candidate on the same street", () => {
+    const street = "123 Main St";
+    expect(matchScore(posting({ street }), null, cand({ street }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+  });
+  it("pin and price alone are no proof: without the same street or a matching photo it stays below (AGE-23)", () => {
+    const here = { lat: P0.lat, lon: P0.lon, priceCents: 300000 };
+    expect(matchScore(posting(), null, cand(here))).toBeLessThanOrEqual(0.5);
+    expect(matchScore(posting({ street: "123 Main St" }), null, cand(here))).toBeLessThanOrEqual(0.5);
+    // A photo that is similar but not a match (Hamming 11..) is no proof either.
+    expect(matchScore(posting(), H, cand({ ...here, photoHash: flip(H, 11) }))).toBeLessThanOrEqual(0.5);
+    expect(matchScore(posting(), H, cand({ ...here, photoHash: flip(H, 10) }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+  });
+  it("the real bad pairs from the AGE-22 dry runs stay apart (AGE-23)", () => {
+    const pin = { lat: P0.lat, lon: P0.lon };
+    // San Bruno: "ESTUDIO DE RENTA" (no street, no photo) vs "SENIORS 55+" at 1101 National Ave.
+    expect(
+      matchScore(
+        posting({ beds: 1, baths: null, sqft: 632, priceCents: 247500, street: "1101 National Avenue" }),
+        0x1234n,
+        cand({ ...pin, beds: null, baths: 1, sqft: null, priceCents: 230000, photoHash: null }),
+      ),
+    ).toBeLessThan(SAME_UNIT_THRESHOLD);
+    // Oakland: 2 BR ads at a shared pin vs "Studio - up to $3000 Incentive" on brooklyn basin way, no photos.
+    expect(
+      matchScore(
+        posting({ beds: null, baths: 1, sqft: 559, priceCents: 253300, street: "brooklyn basin way" }),
+        null,
+        cand({ ...pin, beds: 2, baths: 1, sqft: 600, priceCents: 270000 }),
+      ),
+    ).toBeLessThan(SAME_UNIT_THRESHOLD);
+    // Hayward: 605 Orchard Ave gated complex vs a street-less "Classic 2x1"; different photos.
+    expect(
+      matchScore(
+        posting({ beds: 2, baths: 1, sqft: 850, priceCents: 270000 }),
+        H,
+        cand({ ...pin, beds: 2, baths: 1, sqft: 900, priceCents: 277900, street: "605 Orchard Avenue", photoHash: flip(H, 30) }),
+      ),
+    ).toBeLessThan(SAME_UNIT_THRESHOLD);
+    // Fremont: "Helping You Fill Your Rental Vacancies" (no price) vs an ad on "barton", no photo on one side.
+    expect(
+      matchScore(
+        posting({ beds: 1, baths: 1, sqft: 730, priceCents: 130000, street: "barton" }),
+        null,
+        cand({ ...pin, beds: null, baths: 1, priceCents: null, photoHash: H }),
+      ),
+    ).toBeLessThan(SAME_UNIT_THRESHOLD);
+  });
+  it("a genuine same-street repost still merges without photos", () => {
+    expect(
+      matchScore(
+        posting({ beds: 1, baths: null, street: "39438 Stratton Common", priceCents: 225000, sqft: 585 }),
+        null,
+        cand({ lat: P0.lat, lon: P0.lon, beds: 1, baths: 1, street: "39438 Stratton Common", priceCents: 225000, sqft: 585 }),
+      ),
+    ).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
   });
   it("is below threshold when bedrooms differ, whatever else agrees", () => {
     expect(matchScore(posting({ beds: 2 }), null, cand())).toBeLessThan(SAME_UNIT_THRESHOLD);
@@ -94,10 +147,11 @@ describe("matchScore", () => {
       matchScore(posting({ street: "123 N First Street" }), null, cand({ street: "123 north 1st st." })),
     ).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
   });
-  it("an unknown street on either side does not affect the score", () => {
-    const base = matchScore(posting(), null, cand());
-    expect(matchScore(posting({ street: "123 Main St" }), null, cand())).toBe(base);
-    expect(matchScore(posting(), null, cand({ street: "123 Main St" }))).toBe(base);
+  it("an unknown street on either side does not affect a photo-confirmed score", () => {
+    const base = matchScore(posting(), H, cand({ photoHash: H }));
+    expect(base).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore(posting({ street: "123 Main St" }), H, cand({ photoHash: H }))).toBe(base);
+    expect(matchScore(posting(), H, cand({ street: "123 Main St", photoHash: H }))).toBe(base);
   });
   it("different known units on the same street are different apartments", () => {
     const p = posting({ street: "123 Main St", unit: "4" });
@@ -157,13 +211,15 @@ describe("matchScore", () => {
     expect(matchScore(posting({ sqft: 1000 }), H, cand({ ...here, sqft: 899 }))).toBeLessThanOrEqual(0.3);
   });
   it("bestMatch picks the highest score at or above threshold, else null", () => {
-    const close = cand({ id: "close", lat: P0.lat, lon: P0.lon, priceCents: 300000 });
-    const ok = cand({ id: "ok", lat: north(100).lat }); // above threshold, below `close`
-    expect(matchScore(posting(), null, ok)).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
-    const bad = cand({ id: "bad", beds: 3 });
-    expect(bestMatch(posting(), null, [ok, bad, close])).toEqual({ candidate: close, score: 1 });
-    expect(bestMatch(posting(), null, [bad])).toBeNull();
-    expect(bestMatch(posting(), null, [])).toBeNull();
+    const street = "1 Oak St";
+    const p = posting({ street });
+    const close = cand({ id: "close", lat: P0.lat, lon: P0.lon, priceCents: 300000, street });
+    const ok = cand({ id: "ok", lat: north(100).lat, street }); // above threshold, below `close`
+    expect(matchScore(p, null, ok)).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    const bad = cand({ id: "bad", beds: 3, street });
+    expect(bestMatch(p, null, [ok, bad, close])).toEqual({ candidate: close, score: 1 });
+    expect(bestMatch(p, null, [bad])).toBeNull();
+    expect(bestMatch(p, null, [])).toBeNull();
   });
   it("does not confirm on unknowns alone and stays within 0..1", () => {
     const s = matchScore(posting({ location: null, priceCents: null }), null, cand({ lat: null, lon: null, priceCents: null }));
