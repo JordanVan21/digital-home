@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NormalizedPosting } from "@house/contracts";
-import { hammingDistance, matchScore, SAME_UNIT_THRESHOLD, type UnitCandidate } from "./match";
+import { bestMatch, hammingDistance, matchScore, sameStreet, SAME_UNIT_THRESHOLD, type UnitCandidate } from "./match";
 
 const P0 = { lat: 37.5485, lon: -121.9886 };
 /** Offset north by `m` metres. */
@@ -106,6 +106,41 @@ describe("matchScore", () => {
     );
     expect(matchScore(p, null, cand({ street: "123 Main St" }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
   });
+  it("a repost missing beds or baths at the same pin, price and photo is the same apartment (AGE-22)", () => {
+    const here = { lat: north(20).lat, lon: north(20).lon, priceCents: 300000, photoHash: H };
+    expect(matchScore(posting({ beds: null }), H, cand(here))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore(posting({ baths: null }), H, cand(here))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore(posting(), H, cand({ ...here, beds: null }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    // beds known only on one side, baths only on the other
+    expect(matchScore(posting({ beds: null, baths: 1 }), H, cand({ ...here, beds: 0, baths: null }))).toBeGreaterThanOrEqual(
+      SAME_UNIT_THRESHOLD,
+    );
+  });
+  it("a different floor plan sharing the building photo stays separate (AGE-22)", () => {
+    const here = { lat: north(20).lat, lon: north(20).lon, priceCents: 300000, photoHash: H };
+    expect(matchScore(posting({ beds: 2 }), H, cand(here))).toBeLessThan(SAME_UNIT_THRESHOLD);
+    expect(matchScore(posting({ baths: 2 }), H, cand({ ...here, beds: null }))).toBeLessThan(SAME_UNIT_THRESHOLD);
+  });
+  it("a street missing its suffix is the same street (AGE-22)", () => {
+    const at = { lat: P0.lat, lon: P0.lon, priceCents: 300000 };
+    expect(matchScore(posting({ street: "42000 Osgood" }), null, cand({ ...at, street: "42000 Osgood Rd" }))).toBeGreaterThanOrEqual(
+      SAME_UNIT_THRESHOLD,
+    );
+    expect(matchScore(posting({ street: "694 S 2nd Street" }), null, cand({ ...at, street: "694 s 2nd" }))).toBeGreaterThanOrEqual(
+      SAME_UNIT_THRESHOLD,
+    );
+    // A different suffix is still a different street.
+    expect(matchScore(posting({ street: "123 Main St" }), null, cand({ ...at, street: "123 Main Ave" }))).toBeLessThanOrEqual(0.3);
+  });
+  it("bestMatch picks the highest score at or above threshold, else null", () => {
+    const close = cand({ id: "close", lat: P0.lat, lon: P0.lon, priceCents: 300000 });
+    const ok = cand({ id: "ok", lat: north(100).lat }); // above threshold, below `close`
+    expect(matchScore(posting(), null, ok)).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    const bad = cand({ id: "bad", beds: 3 });
+    expect(bestMatch(posting(), null, [ok, bad, close])).toEqual({ candidate: close, score: 1 });
+    expect(bestMatch(posting(), null, [bad])).toBeNull();
+    expect(bestMatch(posting(), null, [])).toBeNull();
+  });
   it("does not confirm on unknowns alone and stays within 0..1", () => {
     const s = matchScore(posting({ location: null, priceCents: null }), null, cand({ lat: null, lon: null, priceCents: null }));
     expect(s).toBeLessThan(SAME_UNIT_THRESHOLD);
@@ -113,5 +148,16 @@ describe("matchScore", () => {
       expect(v).toBeGreaterThanOrEqual(0);
       expect(v).toBeLessThanOrEqual(1);
     }
+  });
+});
+
+describe("sameStreet", () => {
+  it("is equal canonical streets, or one with its trailing suffix dropped", () => {
+    expect(sameStreet("42000 osgood", "42000 osgood rd")).toBe(true);
+    expect(sameStreet("42000 osgood rd", "42000 osgood")).toBe(true);
+    expect(sameStreet("694 s 2nd st", "694 s 2nd st")).toBe(true);
+    expect(sameStreet("123 main st", "123 main ave")).toBe(false);
+    expect(sameStreet("123 main", "123 main oak")).toBe(false);
+    expect(sameStreet("123", "123 st")).toBe(false); // a bare number is not a street
   });
 });

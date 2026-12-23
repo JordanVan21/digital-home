@@ -1,6 +1,6 @@
 import type { NormalizedPosting } from "@house/contracts";
 import { haversineMiles } from "./filter";
-import { normalizeStreet, normalizeUnit } from "./fingerprint";
+import { normalizeStreet, normalizeUnit, STREET_SUFFIXES } from "./fingerprint";
 
 export const SAME_UNIT_THRESHOLD = 0.75;
 
@@ -31,6 +31,20 @@ export function hammingDistance(a: bigint, b: bigint): number {
 }
 
 /**
+ * Whether two canonical (`normalizeStreet`) street lines name the same street: equal, or
+ * equal once the longer one's trailing suffix is dropped ("42000 osgood" vs "42000 osgood rd").
+ * Ads often leave the suffix off. Only the scorer is this lenient; the fingerprint is not.
+ */
+export function sameStreet(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  const words = long.split(" ");
+  const last = words.pop()!;
+  // The rest must still name a street, not just a house number.
+  return STREET_SUFFIXES.has(last) && words.join(" ") === short && /[a-z]/.test(short);
+}
+
+/**
  * Likelihood (0..1) that a posting is the same apartment as a known unit.
  *
  * Without photos: 0.6 * distance + 0.4 * price.
@@ -39,7 +53,9 @@ export function hammingDistance(a: bigint, b: bigint): number {
  * With both photo hashes: 0.35 * (that) + 0.65 * photo, so photos can override either way.
  *   photo: 1 at Hamming <= 10, falling linearly to 0 at 24 (> 24 is clearly a different unit)
  * Known, differing beds, baths, streets or units cap the result at 0.3 whatever else agrees.
- * Streets and units are compared in canonical form, so "N First Street" matches "north 1st st".
+ * Streets and units are compared in canonical form, so "N First Street" matches "north 1st st",
+ * and a missing suffix is not a difference ("Osgood" matches "Osgood Rd"; see `sameStreet`).
+ * Unknown beds or baths on either side are compatible with any value.
  */
 export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: UnitCandidate): number {
   const meters =
@@ -64,12 +80,28 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
   const differs = <T>(a: T | null, b: T | null) => a !== null && b !== null && a !== b;
   const street = (s: string | null) => (s ? normalizeStreet(s) || null : null);
   const unit = (u: string | null) => (u ? normalizeUnit(u) || null : null);
+  const ps = street(p.street);
+  const cs = street(c.street);
   if (
     differs(p.beds, c.beds) ||
     differs(p.baths, c.baths) ||
-    differs(street(p.street), street(c.street)) ||
+    (ps !== null && cs !== null && !sameStreet(ps, cs)) ||
     differs(unit(p.unit), unit(c.unit))
   )
     score = Math.min(score, 0.3);
   return clamp01(score);
+}
+
+/** The candidate scoring highest at or above SAME_UNIT_THRESHOLD (first wins a tie), or null. */
+export function bestMatch(
+  p: NormalizedPosting,
+  photoHash: bigint | null,
+  candidates: UnitCandidate[],
+): { candidate: UnitCandidate; score: number } | null {
+  let best: { candidate: UnitCandidate; score: number } | null = null;
+  for (const candidate of candidates) {
+    const score = matchScore(p, photoHash, candidate);
+    if (score >= SAME_UNIT_THRESHOLD && score > (best?.score ?? -1)) best = { candidate, score };
+  }
+  return best;
 }

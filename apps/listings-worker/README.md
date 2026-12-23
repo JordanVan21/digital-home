@@ -13,6 +13,7 @@ pnpm listings:once --force         # ... even if that source already ran ok toda
 pnpm listings ingest results.json --source zillow [--complete]
 pnpm listings ingest --skip zillow --reason "blocked by captcha"
 pnpm listings backfill-details [--limit 100] [--source craigslist]
+pnpm listings dedupe [--dry-run] [--limit 50]
 pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 ```
 
@@ -44,6 +45,16 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   pass. Three failures in a row stop the pass (exit 1) as a likely block. No
   `scrape_runs` row is written. Background (AGE-21): until the fix, a later run's
   search-page sighting of a known posting replaced its stored photos with `[]`.
+- **dedupe** folds duplicate units into the units they duplicate (AGE-22: reposts
+  missing beds or baths, or a street without its suffix, used to become new units).
+  Every non-fixture unit, newest first, is compared with the older units exactly as
+  ingest compares a new posting (near-match lookup, then `matchScore`); the best match
+  at or above the threshold is kept and the newer unit merged into it by the
+  `merge_listing_units` SQL function (one transaction: postings with their price
+  history, search matches, reviews with each user's latest decision, missing fields
+  filled, then the unit deleted). It prints one line per pair, `score  kept <= merged`,
+  and the totals. `--dry-run` only prints; `--limit` caps the pairs. A real pass holds
+  every source's lock (it refuses while a scrape runs); a dry run takes none.
 - **One Craigslist job at a time.** `once` (per search, for the Craigslist source) and
   `backfill-details` take a cross-process lock, `~/Library/Caches/digital-home/craigslist.lock`
   (`{pid, command, startedAt}`, created exclusively, removed on exit, error, SIGINT or

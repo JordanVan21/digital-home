@@ -1,12 +1,10 @@
 import type { NormalizedPosting, RawListing } from "@house/contracts";
 import {
-  SAME_UNIT_THRESHOLD,
+  bestMatch,
   evaluateCriteria,
   fingerprint,
-  matchScore,
   normalizeRaw,
   type FilterReason,
-  type UnitCandidate,
 } from "@house/listings";
 import type { geocode as geocodeFn } from "./geocode";
 import {
@@ -99,7 +97,7 @@ async function ingestWithKnown(
 
   // Hashed once: compared against candidates, and stored if this becomes a new unit.
   const photoHash = p.photos[0] ? await ctx.hashPhoto(p.photos[0]) : null;
-  const best = bestCandidate(p, photoHash, await repo.unitCandidates(p));
+  const best = bestMatch(p, photoHash, await repo.unitCandidates(p))?.candidate;
   if (best) {
     await attach(best.id);
     await repo.recordMatch(search.id, best.id, verdict.distanceMiles);
@@ -110,23 +108,6 @@ async function ingestWithKnown(
   await repo.upsertPosting(unitId, p);
   await repo.recordMatch(search.id, unitId, verdict.distanceMiles);
   return "new";
-}
-
-function bestCandidate(
-  p: NormalizedPosting,
-  photoHash: bigint | null,
-  candidates: UnitCandidate[],
-): UnitCandidate | null {
-  let best: UnitCandidate | null = null;
-  let bestScore = -1;
-  for (const c of candidates) {
-    const score = matchScore(p, photoHash, c);
-    if (score >= SAME_UNIT_THRESHOLD && score > bestScore) {
-      best = c;
-      bestScore = score;
-    }
-  }
-  return best;
 }
 
 /**

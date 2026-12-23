@@ -9,6 +9,7 @@ import {
   emptyBackfillCounts,
   type BackfillResult,
 } from "./backfill";
+import { dedupeUnits, type DedupeCounts, type DedupeResult } from "./dedupe";
 import { SourceBusyError, type SourceLock } from "./lock";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
 import {
@@ -40,6 +41,14 @@ export type Command =
       limit: number;
       source?: ListingSource;
       deadlineMinutes: number;
+    }
+  | {
+      kind: "dedupe";
+      /** Only report the pairs that would merge. */
+      dryRun: boolean;
+      /** Most pairs to merge (or report) in this pass. */
+      limit?: number;
+      deadlineMinutes: number;
     };
 
 /** Postings a `backfill-details` pass looks at unless `--limit` says otherwise. */
@@ -50,6 +59,7 @@ export const USAGE = `Usage:
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
   listings backfill-details [--limit <n>] [--source <source>] [--deadline-minutes <n>]
+  listings dedupe [--dry-run] [--limit <n>]
 Sources: ${LISTING_SOURCES.join(", ")}`;
 
 export class UsageError extends Error {
@@ -74,6 +84,7 @@ export function parseArgs(argv: string[]): Command {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === "--force") flags.set("force", true);
+    else if (a === "--dry-run") flags.set("dry-run", true);
     else if (a === "--complete") flags.set("complete", true);
     else if (
       a === "--source" ||
@@ -102,6 +113,27 @@ export function parseArgs(argv: string[]): Command {
     throw new UsageError("--complete is only for ingest <file>");
   flags.delete("complete");
 
+  const dryRun = flags.has("dry-run");
+  if (dryRun && name !== "dedupe")
+    throw new UsageError("--dry-run is only for dedupe");
+  flags.delete("dry-run");
+
+  if (name === "dedupe") {
+    const rawLimit = flags.get("limit");
+    const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0))
+      throw new UsageError("--limit needs a positive whole number");
+    flags.delete("limit");
+    if (positional.length > 0 || flags.size > 0)
+      throw new UsageError("dedupe takes only --dry-run and --limit");
+    return {
+      kind: "dedupe",
+      dryRun,
+      ...(limit === undefined ? {} : { limit }),
+      deadlineMinutes,
+    };
+  }
+
   if (name === "backfill-details") {
     const rawLimit = flags.get("limit");
     const limit =
@@ -125,7 +157,7 @@ export function parseArgs(argv: string[]): Command {
     };
   }
   if (flags.has("limit"))
-    throw new UsageError("--limit is only for backfill-details");
+    throw new UsageError("--limit is only for backfill-details and dedupe");
 
   if (name === "once") {
     if (positional.length > 0 || flags.size > (force ? 1 : 0))
@@ -189,6 +221,8 @@ export type RunResult = {
   exitCode: number;
   /** Only for `backfill-details`. */
   backfill?: BackfillResult;
+  /** Only for `dedupe`. */
+  dedupe?: DedupeResult;
 };
 
 const sum = (o: Record<string, number | undefined>) =>
@@ -396,8 +430,57 @@ async function runOneLocked(
   }
 }
 
+const emptyDedupeCounts = (): DedupeCounts => ({
+  examined: 0,
+  proposed: 0,
+  merged: 0,
+  failed: 0,
+  postings: 0,
+  matches: 0,
+  reviews: 0,
+});
+
+/**
+ * `dedupe` reads no source site, but a real pass rewrites units, so it holds every
+ * source's lock: no scrape or backfill can attach a posting to a unit mid-merge, and
+ * it refuses to start while one runs. A dry run changes nothing and takes no lock.
+ */
+async function dedupeLocked(
+  cmd: Extract<Command, { kind: "dedupe" }>,
+  deps: RunDeps,
+): Promise<RunResult> {
+  const sources = cmd.dryRun
+    ? []
+    : [...new Set(deps.adapters.map((a) => a.source))];
+  const held: SourceLock[] = [];
+  try {
+    for (const source of sources) {
+      try {
+        if (deps.lock) held.push(await deps.lock(source, "dedupe"));
+      } catch (err) {
+        if (!(err instanceof SourceBusyError)) throw err;
+        const dedupe: DedupeResult = {
+          dryRun: false,
+          pairs: [],
+          counts: emptyDedupeCounts(),
+          stopped: err.message,
+        };
+        return { rows: [], exitCode: 1, dedupe };
+      }
+    }
+    const dedupe = await dedupeUnits(deps.repo, {
+      dryRun: cmd.dryRun,
+      ...(cmd.limit === undefined ? {} : { limit: cmd.limit }),
+    });
+    return { rows: [], exitCode: dedupe.stopped ? 1 : 0, dedupe };
+  } finally {
+    for (const l of held) await l.release();
+  }
+}
+
 export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
   if (cmd.kind === "backfill") return backfillLocked(cmd, deps);
+  if (cmd.kind === "dedupe") return dedupeLocked(cmd, deps);
   const searches = await deps.repo.activeSearches();
   const clock = deps.clock ?? Date.now;
   const rows: RunRow[] = [];

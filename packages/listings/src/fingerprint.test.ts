@@ -24,6 +24,15 @@ const posting = (over: Partial<NormalizedPosting> = {}): NormalizedPosting => ({
   ...over,
 });
 
+describe("fingerprint street suffixes (AGE-22)", () => {
+  it("keeps a missing suffix distinct: only matchScore is lenient", () => {
+    const at = { city: "Fremont", beds: 1, baths: 1 };
+    expect(fingerprint(posting({ ...at, street: "42000 Osgood" }))).not.toBe(
+      fingerprint(posting({ ...at, street: "42000 Osgood Rd" })),
+    );
+  });
+});
+
 describe("normalizeStreet", () => {
   it("canonicalises directionals, ordinals, suffixes and strips the unit", () => {
     expect(normalizeStreet("1234 N. First Street, Apt 5")).toBe(normalizeStreet("1234 north 1st st #5"));

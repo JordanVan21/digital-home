@@ -68,6 +68,30 @@ describe("ingestListing", () => {
     expect(s.reviews).toMatchObject([{ userId: "user-1", unitId, decision: "pass" }]);
   });
 
+  it("a repost missing beds, with a zip instead of a city, merges into the ad missing baths (AGE-22)", async () => {
+    const ctx = makeCtx({ hashPhoto: vi.fn(async () => 0x0123456789abcdefn) });
+    const street = "39438 Stratton Common";
+    const first = rawListing({ beds: null, baths: 1, address: { street, city: "Fremont" } });
+    expect(await ingestListing(first, ctx)).toBe("new");
+    const repost = rawListing({
+      beds: 0,
+      baths: null,
+      address: { street, postal: "94538" },
+      lat: HOME.lat + 20 * DLAT_PER_M,
+    });
+    expect(await ingestListing(repost, ctx)).toBe("merged");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(1);
+    expect(s.units[0]).toMatchObject({ beds: 0, baths: 1 });
+  });
+
+  it("a different floor plan sharing the building photo stays a separate unit", async () => {
+    const ctx = makeCtx({ hashPhoto: vi.fn(async () => 0x0123456789abcdefn) });
+    expect(await ingestListing(rawListing({ beds: 1 }), ctx)).toBe("new");
+    expect(await ingestListing(rawListing({ beds: 2 }), ctx)).toBe("new");
+    expect(ctx.repo.inspect().units).toHaveLength(2);
+  });
+
   it("a jittered geo-only repost 60 m away with the same beds/baths merges", async () => {
     const ctx = makeCtx();
     expect(await ingestListing(geoOnly(), ctx)).toBe("new");

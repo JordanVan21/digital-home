@@ -89,6 +89,27 @@ describe("parseArgs", () => {
     ])
       expect(() => parseArgs(bad)).toThrow(UsageError);
   });
+  it("parses dedupe with --dry-run and --limit", () => {
+    expect(parseArgs(["dedupe"])).toEqual({
+      kind: "dedupe",
+      dryRun: false,
+      deadlineMinutes: 360,
+    });
+    expect(parseArgs(["dedupe", "--dry-run", "--limit", "15"])).toEqual({
+      kind: "dedupe",
+      dryRun: true,
+      limit: 15,
+      deadlineMinutes: 360,
+    });
+    for (const bad of [
+      ["dedupe", "--limit", "0"],
+      ["dedupe", "--force"],
+      ["dedupe", "--source", "craigslist"],
+      ["dedupe", "x"],
+      ["once", "--dry-run"],
+    ])
+      expect(() => parseArgs(bad)).toThrow(UsageError);
+  });
   it("parses ingest and --skip", () => {
     expect(parseArgs(["ingest", "f.json", "--source", "zillow"])).toEqual({
       kind: "ingest",
@@ -204,6 +225,42 @@ describe("source lock in execute", () => {
       /^Craigslist is busy: once --force pid 42/,
     );
     expect(detail).not.toHaveBeenCalled();
+  });
+});
+
+describe("execute dedupe", () => {
+  it("a real pass holds every source's lock; a dry run takes none", async () => {
+    const { lock, events } = fakeLock();
+    const r = await execute(
+      { kind: "dedupe", dryRun: false, deadlineMinutes: 360 },
+      deps({ lock }).d,
+    );
+    expect(r).toMatchObject({
+      rows: [],
+      exitCode: 0,
+      dedupe: { dryRun: false, counts: { merged: 0 } },
+    });
+    expect(events).toEqual(["acquire craigslist dedupe", "release craigslist"]);
+
+    const dry = fakeLock();
+    const d2 = await execute(
+      { kind: "dedupe", dryRun: true, deadlineMinutes: 360 },
+      deps({ lock: dry.lock }).d,
+    );
+    expect(d2).toMatchObject({ exitCode: 0, dedupe: { dryRun: true } });
+    expect(dry.events).toEqual([]);
+  });
+
+  it("a real pass stops without merging while a scrape holds a source", async () => {
+    const { d, repo } = deps({ lock: fakeLock(["craigslist"]).lock });
+    const merge = vi.spyOn(repo, "mergeUnits");
+    const r = await execute(
+      { kind: "dedupe", dryRun: false, deadlineMinutes: 360 },
+      d,
+    );
+    expect(r.exitCode).toBe(1);
+    expect(r.dedupe?.stopped).toMatch(/^Craigslist is busy/);
+    expect(merge).not.toHaveBeenCalled();
   });
 });
 

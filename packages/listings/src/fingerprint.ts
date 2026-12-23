@@ -11,6 +11,11 @@ const WORDS: Record<string, string> = {
   expressway: "expy",
 };
 
+/** Canonical street-type suffixes (after `normalizeStreet`). */
+export const STREET_SUFFIXES: ReadonlySet<string> = new Set([
+  "st", "ave", "blvd", "dr", "rd", "ln", "ct", "pl", "cir", "pkwy", "expy", "way", "ter",
+]);
+
 /** Canonical street line (no unit): lowercase, no punctuation, abbreviated directionals/ordinals/suffixes. */
 export function normalizeStreet(street: string): string {
   return splitUnit(street)
@@ -49,7 +54,7 @@ export function fingerprint(p: NormalizedPosting): string | null {
       const unit = p.unit ?? splitUnit(p.street).unit ?? "";
       const key = `addr:${where}|${street}|${normalizeUnit(unit)}`;
       // Without a unit, a building holds many apartments: tell them apart by size.
-      return unit ? key : `${key}|b${p.beds ?? "?"}|ba${p.baths ?? "?"}`;;
+      return unit ? key : `${key}|b${p.beds ?? "?"}|ba${p.baths ?? "?"}`;
     }
   }
   if (p.location) {
