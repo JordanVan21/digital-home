@@ -181,7 +181,7 @@ export function schedulePromised(runs: Run[] | null, now: Date): boolean {
  */
 export function scheduleNote(runs: Run[] | null, now: Date): string {
   const ended = lastFinished(runs);
-  if (!ended) return "Not run yet.";
+  if (!ended) return neverRan();
   if (schedulePromised(runs, now)) return "Runs every morning at 8 AM.";
   const part = new Map(
     new Intl.DateTimeFormat("en-US", {

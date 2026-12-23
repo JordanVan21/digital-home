@@ -190,6 +190,17 @@ describe("ListingsView", () => {
     const last = h.listUnits.mock.calls.filter((c) => c[1].decision === "unreviewed").at(-1)!;
     expect(last[2].cursor).toBeUndefined();
   });
+  it("shows the error panel, not an 'updated' toast, when the reload after a search save fails", async () => {
+    h.saveSearch.mockResolvedValue("s1");
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    fireEvent.click(screen.getByRole("button", { name: /^Edit search/ }));
+    h.listMySearches.mockRejectedValue(new Error("boom"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/boom/)).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(/Your apartments are updated/)).toBeNull();
+  });
   it("waits for pending decision saves before reloading after a search save (AGE-36)", async () => {
     h.saveSearch.mockResolvedValue("s1");
     let release!: () => void;

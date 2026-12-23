@@ -254,7 +254,7 @@ A skeleton of the review layout: the photo panel with a flat `--glass-inset` fil
 A centred panel with the Search editor inline, prefilled from `DEFAULT_SEARCH` (Fremont, CA · 37.5485, -121.9886 · 25 mi · $3,000):
 
 > **Set up your apartment search**
-> Pick where you're moving and your budget. The scraper checks for new apartments every morning at 8.
+> Pick where you're moving and your budget. We'll look for apartments that fit.
 > *(editor)* [ Save search ]
 
 After Save: `saveSearch({ ...criteria, label })`. The label is generated as `"{center before comma} {radius} mi under ${rent}"`, e.g. "Fremont 25 mi under $3,000" (the same format as the seeded search). Then go to 6.5.
@@ -265,8 +265,8 @@ If there are several searches (not expected in M1): use the first one, and the s
 The deck is empty (`listUnits(…, {decision:"unreviewed"})` total 0). A follow-up `listUnits(searchId, {decision:"all"}, {limit:1})` also has total 0.
 
 > **No apartments yet**
-> The scraper checks Craigslist every morning at 8 and new apartments will show up here.
-> *(Run summary, inline)*
+> New apartments will show up here as they are found. 
+> *(Run summary, inline: it promises a daily check only if a run finished in the last 26 hours.)*
 
 If there are no runs at all, the inline summary reads: "Not run yet." It makes no schedule promise.
 
@@ -430,7 +430,7 @@ After a decision made with a button, focus stays on that button (now for the nex
   - The popover closes.
   - Toast: "Search saved. Your apartments are updated; new ones arrive with the next daily check."
   - The header pill updates.
-  - The deck isn't reloaded, so the queue isn't lost. The server re-checks every criterion (rent, distance from the current center, bedrooms, bathrooms) at read time (AGE-31), so the next load shows only apartments that fit; widening brings earlier matches back with their Like/Pass. Apartments only a wider search covers arrive with the next daily check.
+  - Once pending Like/Pass saves have settled, the deck and Shortlist reload from the server with a fresh position, so the queue and the undo stack start over. The server re-checks every criterion (rent, distance from the current center, bedrooms, bathrooms) at read time (AGE-31), so the reload shows only apartments that fit; widening brings earlier matches back with their Like/Pass. Apartments only a wider search covers arrive with the next daily check. If the reload fails, the screen shows the error panel with Retry and no "updated" toast.
 
 ### 7.8 Run summary
 - Load `latestRuns(searchId)` once on entering the view and again when the popover opens (if the last load is more than 60 s old). It's read-only.

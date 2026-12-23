@@ -729,7 +729,7 @@ export function ReviewDeck({
       return (
         <EmptyPanel title="No apartments yet">
           <p>
-            New apartments will show up here after each daily check.
+            New apartments will show up here as they are found.
           </p>
           <RunList runs={runs} failed={runsFailed} onRetry={reloadRuns} now={now} />
         </EmptyPanel>

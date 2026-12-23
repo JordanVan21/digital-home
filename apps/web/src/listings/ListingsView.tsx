@@ -41,12 +41,14 @@ function SignedIn() {
   const [message, setMessage] = useState("");
   // Bumped when the saved search changes: the deck and shortlist start over from the server.
   const [reloadKey, setReloadKey] = useState(0);
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     setError(null);
     try {
       setSearches(await listMySearches());
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     }
   }, []);
   useEffect(() => {
@@ -88,8 +90,8 @@ function SignedIn() {
           <div className="listings-panel glass setup-panel">
             <h2>Set up your apartment search</h2>
             <p>
-              Pick where you're moving and your budget. The scraper checks for
-              new apartments every morning.
+              Pick where you're moving and your budget. We'll look for apartments
+              that fit.
             </p>
             <SearchForm
               search={null}
@@ -106,9 +108,11 @@ function SignedIn() {
       search={searches[0]}
       header={header}
       onSearchSaved={async () => {
-        await load();
+        const ok = await load();
         // Decisions still being saved finish first, so the reload sees them.
         await settled();
+        // A failed reload shows the error panel (with Retry); no "updated" toast.
+        if (!ok) return;
         setReloadKey((k) => k + 1);
         setToast("Search saved. Your apartments are updated; new ones arrive with the next daily check.");
       }}
