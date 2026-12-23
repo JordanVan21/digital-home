@@ -160,6 +160,33 @@ type UnitRow = {
   total_count: number | string;
 };
 
+/** "Not listed" flags each say a fact is unknown; the card shows the unit's facts. */
+const UNKNOWN_FLAGS: ReadonlySet<ListingFlag> = new Set([
+  "beds_unknown",
+  "baths_unknown",
+  "price_unknown",
+  "location_unknown",
+]);
+
+/**
+ * A card's flags (AGE-26). Ad flags say what one ad left out; a unit merges several ads,
+ * so its facts can be known though one ad's flag says otherwise. The "unknown" flags are
+ * therefore derived from the unit's own facts (beds, baths, price, and its distance, which
+ * exists only with a pin); the others (price_from, not_monthly) still come from the ads.
+ */
+function cardFlags(
+  adFlags: ListingFlag[],
+  unit: { beds: number | null; baths: number | null; price: number | null; distanceMiles: number | null },
+): ListingFlag[] {
+  const flags = new Set(adFlags.filter((f) => !UNKNOWN_FLAGS.has(f)));
+  if (unit.beds === null) flags.add("beds_unknown");
+  if (unit.baths === null) flags.add("baths_unknown");
+  if (unit.price === null) flags.add("price_unknown");
+  // A pinless unit has no distance; an ad's location_unknown only matters then.
+  if (unit.distanceMiles === null && adFlags.includes("location_unknown")) flags.add("location_unknown");
+  return [...flags];
+}
+
 function toCard(r: UnitRow): UnitCard {
   const postings = r.postings ?? [];
   const photos: string[] = [];
@@ -169,7 +196,15 @@ function toCard(r: UnitRow): UnitCard {
   ]) {
     if (!photos.includes(p)) photos.push(p);
   }
-  const flags = [...new Set(postings.flatMap((p) => p.flags ?? []))];
+  const beds = num(r.beds);
+  const baths = num(r.baths);
+  const distanceMiles = num(r.distance_miles);
+  const flags = cardFlags(postings.flatMap((p) => p.flags ?? []), {
+    beds,
+    baths,
+    price: r.price_min_cents ?? r.price_cents,
+    distanceMiles,
+  });
   const address = [r.street, r.unit].filter(Boolean).join(" ");
   return {
     id: r.id,
@@ -177,12 +212,12 @@ function toCard(r: UnitRow): UnitCard {
     priceCents: r.price_cents,
     priceMinCents: r.price_min_cents,
     priceMaxCents: r.price_max_cents,
-    beds: num(r.beds),
-    baths: num(r.baths),
+    beds,
+    baths,
     sqft: r.sqft,
     city: r.city,
     street: r.street,
-    distanceMiles: num(r.distance_miles),
+    distanceMiles,
     photos,
     status: r.status,
     postings: postings.map((p) => ({

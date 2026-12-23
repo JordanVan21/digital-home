@@ -118,6 +118,22 @@ describe("listUnits", () => {
     expect(out).toEqual({ units: [], total: 0, nextCursor: null });
   });
 
+  it("card flags follow the unit's facts, not stale ad flags (AGE-26)", async () => {
+    const ad = (flags: string[]) => ({ source: "craigslist", url: "https://x/9", title: "T", price_cents: null, photos: [], flags });
+    h.rpc.mockResolvedValue({
+      data: [
+        // Known beds/baths/price/distance: no "not listed" chips, though one ad lacked them.
+        row({ id: "known", beds: "0", baths: "1.5", postings: [ad(["beds_unknown", "baths_unknown", "price_unknown", "location_unknown", "price_from"])] }),
+        // Unknown on the unit: the chip shows, whatever the ads' flags say.
+        row({ id: "unknown", beds: null, baths: null, price_cents: null, price_min_cents: null, price_max_cents: null, distance_miles: null, postings: [ad([])] }),
+      ],
+      error: null,
+    });
+    const { units } = await listUnits("s1", { decision: "all" });
+    expect(units[0]).toMatchObject({ beds: 0, baths: 1.5, flags: ["price_from"] });
+    expect(units[1]!.flags.sort()).toEqual(["baths_unknown", "beds_unknown", "price_unknown"]);
+  });
+
   it("maps rows: price range, deduped photos, flag union, total", async () => {
     h.rpc.mockResolvedValue({ data: [row()], error: null });
     const { units, total } = await listUnits("s1", { decision: "all" });
@@ -132,7 +148,8 @@ describe("listUnits", () => {
       baths: 1,
       distanceMiles: 3.5,
       photos: ["a.jpg", "b.jpg", "c.jpg"],
-      flags: ["price_from", "beds_unknown"],
+      // beds_unknown from one ad is dropped: the unit knows its beds (AGE-26).
+      flags: ["price_from"],
       decision: null,
     });
     expect(units[0].postings).toEqual([

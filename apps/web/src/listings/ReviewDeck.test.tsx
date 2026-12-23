@@ -74,6 +74,21 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe("facts (AGE-26)", () => {
+  it("shows a studio with a half bath, and no 'not listed' chip for known facts", async () => {
+    data.listUnits.mockImplementation(async (_s: string, f: { decision: string }) =>
+      f.decision === "unreviewed"
+        ? { units: [makeCard({ id: "s", street: "1518 Clement Ave", beds: 0, baths: 1.5, sqft: 540, flags: [] })], total: 1, nextCursor: null }
+        : { units: [], total: 0, nextCursor: null },
+    );
+    setup();
+    await screen.findByText("1518 Clement Ave");
+    expect(screen.getByText("Studio · 1.5 ba · 540 sq ft")).toBeTruthy();
+    expect(screen.queryByText("Bedrooms not listed")).toBeNull();
+    expect(screen.queryByText("Bathrooms not listed")).toBeNull();
+  });
+});
+
 describe("Like / Pass / Undo", () => {
   it("L likes the shown apartment and advances to the next", async () => {
     const p = setup();
