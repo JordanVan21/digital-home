@@ -5,8 +5,9 @@ import {
   type SearchCriteria,
 } from "@house/contracts";
 import { politeFetch } from "../http.js";
-import type { SourceAdapter, SourceGap } from "./types.js";
+import { DetailError, type SourceAdapter, type SourceGap } from "./types.js";
 
+export { DetailError } from "./types.js";
 export type { GapKind, SourceAdapter, SourceGap } from "./types.js";
 
 /**
@@ -420,12 +421,21 @@ export const craigslistAdapter: SourceAdapter = {
   },
 
   async detail(r) {
+    // A failure rejects so the run counts it in skippedDetails (AGE-21); it used to
+    // return the search-page listing as if the detail page had been read.
+    let res;
     try {
-      const res = await politeFetch(r.url);
-      if (res.status !== 200) return r;
-      return parseDetailPage(res.text, r);
-    } catch {
-      return r;
+      res = await politeFetch(r.url);
+    } catch (err) {
+      throw new DetailError(`craigslist detail failed: ${String(err)}`, null, {
+        cause: err,
+      });
     }
+    if (res.status !== 200)
+      throw new DetailError(
+        `craigslist detail failed: HTTP ${res.status} for ${r.url}`,
+        res.status,
+      );
+    return parseDetailPage(res.text, r);
   },
 };

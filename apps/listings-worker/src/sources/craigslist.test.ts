@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SEARCH, type RawListing } from "@house/contracts";
 import * as http from "../http.js";
-import type { SourceGap } from "./types.js";
+import { DetailError, type SourceGap } from "./types.js";
 import {
   craigslistAdapter,
   apiUrl,
@@ -439,16 +439,33 @@ describe("craigslistAdapter", () => {
     await expect(collect()).rejects.toThrow(/403/);
   });
 
-  it("detail() returns the base when the fetch fails", async () => {
+  const detailBase: RawListing = {
+    source: "craigslist",
+    sourceListingId: "x",
+    url: "https://www.craigslist.org/view/d/x/x",
+    title: "t",
+    photos: [],
+  };
+
+  it("detail() rejects with a DetailError when the fetch fails, so the run counts it", async () => {
     vi.mocked(http.politeFetch).mockRejectedValue(new Error("down"));
-    const base: RawListing = {
-      source: "craigslist",
-      sourceListingId: "x",
-      url: "https://www.craigslist.org/view/d/x/x",
-      title: "t",
-      photos: [],
-    };
-    expect(await craigslistAdapter.detail!(base)).toEqual(base);
+    const err = await craigslistAdapter.detail!(detailBase).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DetailError);
+    expect(err).toMatchObject({ status: null, gone: false });
+  });
+
+  it("detail() rejects on a non-200; 404 and 410 mean the post is gone", async () => {
+    for (const [status, gone] of [
+      [404, true],
+      [410, true],
+      [403, false],
+      [503, false],
+    ] as const) {
+      vi.mocked(http.politeFetch).mockResolvedValue({ status, text: "", url: "" });
+      const err = await craigslistAdapter.detail!(detailBase).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(DetailError);
+      expect(err).toMatchObject({ status, gone });
+    }
   });
 
   it("detail() merges the parsed post page", async () => {

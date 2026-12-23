@@ -41,6 +41,7 @@ export interface ListingRepository {
     fp: string | null,
     photoHash: bigint | null,
   ): Promise<string>;
+  /** Insert or refresh a posting. An empty `photos` never replaces stored photos. */
   upsertPosting(
     unitId: string,
     p: NormalizedPosting,
@@ -414,7 +415,9 @@ export function createSupabaseRepository(
                 url: p.url,
                 title: p.title,
                 price_cents: p.priceCents,
-                photos: p.photos,
+                // A search-page sighting has no photos: omitting the column keeps the
+                // stored ones on update (AGE-21); a new row gets the '[]' default.
+                ...(p.photos.length > 0 ? { photos: p.photos } : {}),
                 flags: p.flags,
                 raw: p.raw ?? null,
                 last_seen_at: new Date().toISOString(),
@@ -602,7 +605,12 @@ const METERS_PER_MILE = 1609.344;
 
 export type MemoryState = {
   units: (MemUnit & { isFixture: boolean })[];
-  postings: (MemPosting & { url: string; title: string; flags: string[] })[];
+  postings: (MemPosting & {
+    url: string;
+    title: string;
+    flags: string[];
+    photos: string[];
+  })[];
   priceHistory: { postingId: string; priceCents: number; observedAt: Date }[];
   matches: { searchId: string; unitId: string; distanceMiles: number | null }[];
   runs: {
@@ -639,7 +647,7 @@ export function createMemoryRepository(
   const staleCalls: MemoryState["staleCalls"] = [];
   const postingMeta = new Map<
     string,
-    { url: string; title: string; flags: string[] }
+    { url: string; title: string; flags: string[]; photos: string[] }
   >();
   const fixtureUnits = new Set<string>();
   const cache = new Map<string, GeocodeHit | null>();
@@ -669,6 +677,7 @@ export function createMemoryRepository(
           ...p,
           ...postingMeta.get(p.id)!,
           flags: [...postingMeta.get(p.id)!.flags],
+          photos: [...postingMeta.get(p.id)!.photos],
         })),
         priceHistory: priceHistory.map((h) => ({ ...h })),
         matches: [...matches.values()].map((m) => ({ ...m })),
@@ -774,7 +783,16 @@ export function createMemoryRepository(
           existing = x;
       const priceChanged = !existing || existing.priceCents !== p.priceCents;
       const id = existing?.id ?? nextId("posting");
-      postingMeta.set(id, { url: p.url, title: p.title, flags: [...p.flags] });
+      postingMeta.set(id, {
+        url: p.url,
+        title: p.title,
+        flags: [...p.flags],
+        // As in Supabase: an empty list never replaces stored photos.
+        photos:
+          p.photos.length > 0
+            ? [...p.photos]
+            : (postingMeta.get(id)?.photos ?? []),
+      });
       if (priceChanged && p.priceCents !== null)
         priceHistory.push({
           postingId: id,

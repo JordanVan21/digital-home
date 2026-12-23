@@ -26,6 +26,24 @@ describe("ingestListing", () => {
     expect(s.postings).toHaveLength(1);
   });
 
+  it("a known posting re-seen on a search page (no photos) keeps its stored photos (AGE-21)", async () => {
+    const ctx = makeCtx();
+    const detailed = rawListing({ photos: ["https://images.craigslist.org/a_1200x900.jpg"] });
+    await ingestListing(detailed, ctx);
+    expect(await ingestListing({ ...detailed, photos: [] }, ctx)).toBe("updated");
+    const s = ctx.repo.inspect();
+    expect(s.postings[0]!.photos).toEqual(["https://images.craigslist.org/a_1200x900.jpg"]);
+    expect(s.units[0]!.primaryPhoto).toBe("https://images.craigslist.org/a_1200x900.jpg");
+  });
+
+  it("a known posting re-seen with new photos takes the new photos", async () => {
+    const ctx = makeCtx();
+    const raw = rawListing({ photos: ["https://images.craigslist.org/a_1200x900.jpg"] });
+    await ingestListing(raw, ctx);
+    await ingestListing({ ...raw, photos: ["https://images.craigslist.org/b_1200x900.jpg"] }, ctx);
+    expect(ctx.repo.inspect().postings[0]!.photos).toEqual(["https://images.craigslist.org/b_1200x900.jpg"]);
+  });
+
   it("a price change on a known posting is recorded in price history", async () => {
     const ctx = makeCtx();
     const raw = rawListing();

@@ -59,6 +59,16 @@ describe.skipIf(!LIVE)("live Supabase", () => {
               distanceMiles: r.distance_miles as number | null,
             }));
           },
+          async postingPhotos(source, id) {
+            const { data: r, error: e } = await client
+              .from("listing_postings")
+              .select("photos")
+              .eq("source", source)
+              .eq("source_listing_id", id)
+              .maybeSingle();
+            if (e) throw e;
+            return r ? (r.photos as string[]) : null;
+          },
           async run(runId) {
             const { data: r, error: e } = await client
               .from("scrape_runs")

@@ -1,4 +1,4 @@
-import type { NormalizedPosting, SearchCriteria } from "@house/contracts";
+import type { ListingSource, NormalizedPosting, SearchCriteria } from "@house/contracts";
 import { afterAll, describe, expect, it } from "vitest";
 import { emptyRunCounts, type ListingRepository } from "./repository";
 
@@ -13,6 +13,8 @@ export type ContractHarness = {
 };
 
 export type ContractInspect = {
+  /** The stored photo list of a posting, or null when there is no such posting. */
+  postingPhotos(source: ListingSource, id: string): Promise<string[] | null>;
   matches(
     searchId: string,
     unitId: string,
@@ -147,6 +149,24 @@ export function runRepositoryContract(
         unitId,
         priceCents: 240000,
       });
+    });
+
+    it("upsertPosting never overwrites stored photos with an empty list (AGE-21)", async () => {
+      await setup();
+      const p = posting({ photos: ["https://fixture.test/keep.jpg"] });
+      const unitId = await h.repo.createUnit(p, fp("photos"), null);
+      await h.repo.upsertPosting(unitId, p);
+      await h.repo.upsertPosting(unitId, { ...p, photos: [] });
+      expect(await h.inspect.postingPhotos(p.source, p.sourceListingId)).toEqual([
+        "https://fixture.test/keep.jpg",
+      ]);
+      await h.repo.upsertPosting(unitId, { ...p, photos: ["https://fixture.test/new.jpg"] });
+      expect(await h.inspect.postingPhotos(p.source, p.sourceListingId)).toEqual([
+        "https://fixture.test/new.jpg",
+      ]);
+      const fresh = posting({ photos: [] });
+      await h.repo.upsertPosting(unitId, fresh);
+      expect(await h.inspect.postingPhotos(fresh.source, fresh.sourceListingId)).toEqual([]);
     });
 
     it("unitCandidates applies the 100 m, beds/baths and price rules", async () => {
