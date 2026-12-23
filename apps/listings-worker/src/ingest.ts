@@ -89,7 +89,8 @@ async function ingestWithKnown(
   if (!verdict.keep) return { filtered: verdict.reason! };
 
   const fp = fingerprint(p);
-  const byFingerprint = fp === null ? null : await repo.unitByFingerprint(fp);
+  const byFingerprint =
+    fp === null ? null : await repo.unitByFingerprint(fp, p.source);
   if (byFingerprint) {
     await attach(byFingerprint.id);
     await repo.recordMatch(search.id, byFingerprint.id, verdict.distanceMiles);

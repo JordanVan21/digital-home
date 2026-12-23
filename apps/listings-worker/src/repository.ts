@@ -29,7 +29,11 @@ export interface ListingRepository {
     source: ListingSource,
     id: string,
   ): Promise<{ id: string; unitId: string; priceCents: number | null } | null>;
-  unitByFingerprint(fp: string): Promise<UnitCandidate | null>;
+  /** Test-fixture units are only visible to fixture postings (`source === "fixture"`). */
+  unitByFingerprint(
+    fp: string,
+    source: ListingSource,
+  ): Promise<UnitCandidate | null>;
   /** Existing units within 100 m with the same beds/baths and a compatible price. */
   unitCandidates(p: NormalizedPosting): Promise<UnitCandidate[]>;
   createUnit(
@@ -306,15 +310,18 @@ export function createSupabaseRepository(
         : null;
     },
 
-    async unitByFingerprint(fp) {
+    async unitByFingerprint(fp, source) {
       const row = ok(
-        await retry("unitByFingerprint", () =>
-          db
+        await retry("unitByFingerprint", () => {
+          const q = db
             .from("listing_units")
             .select(CANDIDATE_COLS)
-            .eq("fingerprint", fp)
-            .maybeSingle(),
-        ),
+            .eq("fingerprint", fp);
+          // Real ads never merge into test fixtures (wiping them would delete the ad).
+          return (
+            source === "fixture" ? q : q.eq("is_fixture", false)
+          ).maybeSingle();
+        }),
       ) as CandidateRow | null;
       return row ? toCandidate(row) : null;
     },
@@ -331,6 +338,7 @@ export function createSupabaseRepository(
               p_beds: p.beds,
               p_baths: p.baths,
               p_price_cents: p.priceCents,
+              p_include_fixtures: p.source === "fixture",
             })
             .select(CANDIDATE_COLS),
         ),
@@ -700,9 +708,13 @@ export function createMemoryRepository(
       return null;
     },
 
-    async unitByFingerprint(fp) {
+    async unitByFingerprint(fp, source) {
       for (const u of units.values())
-        if (u.fingerprint === fp) return candidate(u);
+        if (
+          u.fingerprint === fp &&
+          (source === "fixture" || !fixtureUnits.has(u.id))
+        )
+          return candidate(u);
       return null;
     },
 
@@ -712,6 +724,7 @@ export function createMemoryRepository(
       const out: UnitCandidate[] = [];
       for (const u of units.values()) {
         if (u.lat === null || u.lon === null) continue;
+        if (p.source !== "fixture" && fixtureUnits.has(u.id)) continue;
         const meters =
           haversineMiles(loc, { lat: u.lat, lon: u.lon }) * METERS_PER_MILE;
         if (meters > 100) continue;

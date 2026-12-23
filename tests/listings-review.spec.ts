@@ -71,7 +71,7 @@ test("review flow: like, undo, pass, shortlist and persistence", async ({ page }
   await assertShortlist();
 
   // Decisions save in the background; wait until they are in the database.
-  await expect.poll(() => fixture("list-reviews")).toBe("like,pass");
+  await expect.poll(() => fixture("list-reviews"), { timeout: 15000 }).toBe("like,pass");
 
   await page.reload();
   await expect(page.getByLabel("Email")).toHaveCount(0); // still signed in

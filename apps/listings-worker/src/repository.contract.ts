@@ -92,7 +92,7 @@ export function runRepositoryContract(
       await setup();
       const p = posting();
       const id = await h.repo.createUnit(p, fp("a"), TOP_BIT_HASH);
-      const found = await h.repo.unitByFingerprint(fp("a"));
+      const found = await h.repo.unitByFingerprint(fp("a"), "fixture");
       expect(found).toEqual({
         id,
         lat: BASE.lat,
@@ -104,7 +104,7 @@ export function runRepositoryContract(
         street: "1 Fixture Way",
         unit: null,
       });
-      expect(await h.repo.unitByFingerprint(fp("nope"))).toBeNull();
+      expect(await h.repo.unitByFingerprint(fp("nope"), "fixture")).toBeNull();
     });
 
     it("createUnit on a duplicate fingerprint returns the existing id", async () => {
@@ -219,6 +219,31 @@ export function runRepositoryContract(
       expect(nullIds).not.toContain(near);
     });
 
+    it("keeps test fixtures out of real postings' lookups", async () => {
+      await setup();
+      const at = { lat: BASE.lat + 2, lon: BASE.lon };
+      const unit = await h.repo.createUnit(
+        posting({ location: at }),
+        fp("fx-only"),
+        null,
+      );
+      const near = { lat: at.lat + 0.00018, lon: at.lon }; // ~20 m
+      const real = posting({ source: "craigslist", location: near });
+      expect(
+        (await h.repo.unitCandidates(real)).map((c) => c.id),
+      ).not.toContain(unit);
+      expect(
+        await h.repo.unitByFingerprint(fp("fx-only"), "craigslist"),
+      ).toBeNull();
+      const fx = posting({ location: near });
+      expect((await h.repo.unitCandidates(fx)).map((c) => c.id)).toContain(
+        unit,
+      );
+      expect(
+        (await h.repo.unitByFingerprint(fp("fx-only"), "fixture"))?.id,
+      ).toBe(unit);
+    });
+
     it("unitCandidates returns [] for a posting without a location", async () => {
       await setup();
       expect(await h.repo.unitCandidates(posting({ location: null }))).toEqual(
@@ -261,7 +286,7 @@ export function runRepositoryContract(
         }),
       );
 
-      const found = await h.repo.unitByFingerprint(fp("touch"));
+      const found = await h.repo.unitByFingerprint(fp("touch"), "fixture");
       expect(found).toMatchObject({
         id,
         lat: BASE.lat + 2,
