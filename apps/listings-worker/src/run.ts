@@ -45,6 +45,8 @@ export type Command =
       source?: ListingSource;
       /** Only postings on units first seen at or after this time (e.g. those `split` made). */
       unitsSince?: Date;
+      /** Read the pages of postings with no sourced beds, photos or not (AGE-24). */
+      missingFacts?: boolean;
       deadlineMinutes: number;
     }
   | {
@@ -93,7 +95,7 @@ export const USAGE = `Usage:
   listings once [--force] [--deadline-minutes <n>]
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
-  listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--deadline-minutes <n>]
+  listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--missing-facts] [--deadline-minutes <n>]
   listings backfill-facts [--limit <n>]
   listings dedupe [--dry-run] [--limit <n>] [--exclude <unitId,unitId>]
   listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]
@@ -123,6 +125,7 @@ export function parseArgs(argv: string[]): Command {
     if (a === "--force") flags.set("force", true);
     else if (a === "--dry-run") flags.set("dry-run", true);
     else if (a === "--complete") flags.set("complete", true);
+    else if (a === "--missing-facts") flags.set("missing-facts", true);
     else if (
       a === "--source" ||
       a === "--skip" ||
@@ -168,6 +171,10 @@ export function parseArgs(argv: string[]): Command {
     typeof rawExclude === "string"
       ? rawExclude.split(",").map((x) => x.trim()).filter(Boolean)
       : undefined;
+  const missingFacts = flags.has("missing-facts");
+  if (missingFacts && name !== "backfill-details")
+    throw new UsageError("--missing-facts is only for backfill-details");
+  flags.delete("missing-facts");
   const rawExcludeFile = flags.get("exclude-file");
   if (rawExcludeFile !== undefined && name !== "split")
     throw new UsageError("--exclude-file is only for split");
@@ -240,6 +247,7 @@ export function parseArgs(argv: string[]): Command {
         ? {}
         : { source: asSource(source as string, "--source") }),
       ...(unitsSince ? { unitsSince } : {}),
+      ...(missingFacts ? { missingFacts } : {}),
       deadlineMinutes,
     };
   }
@@ -480,6 +488,7 @@ async function runBackfill(
       limit: cmd.limit,
       ...(cmd.source ? { source: cmd.source } : {}),
       ...(cmd.unitsSince ? { unitsSince: cmd.unitsSince } : {}),
+      ...(cmd.missingFacts ? { missingFacts: true } : {}),
       deadlineMinutes: cmd.deadlineMinutes,
     },
   );

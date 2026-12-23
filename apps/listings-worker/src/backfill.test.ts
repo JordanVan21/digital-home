@@ -195,6 +195,27 @@ describe("backfillDetails", () => {
     expect(d.hashPhoto).toHaveBeenCalledTimes(1); // the unit has a photo: only the posting's own is hashed
   });
 
+  it("--missing-facts reads postings with no sourced beds, photos or not, once (AGE-24)", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, posting("nophoto", { beds: null }));
+    await seed(repo, posting("photo", { beds: null, photos: ["https://x.test/p.jpg"] }));
+    const sourced = await seed(repo, posting("sourced", { beds: null, photos: ["https://x.test/s.jpg"] }));
+    const sid = repo.inspect().postings.find((p) => p.unitId === sourced)!.id;
+    await repo.fillPostingFacts(sid, { beds: 2 }, "detail");
+    await seed(repo, posting("checked", { beds: null, raw: { detailsChecked: { outcome: "no_photos" } } }));
+    pages = { nophoto: detailHtml, photo: detailHtml, checked: detailHtml };
+    const r = await backfillDetails(deps(repo), { limit: 10, missingFacts: true });
+    // The details-checked marker is ignored in this mode; the sourced posting is not read.
+    expect(r.counts).toMatchObject({ selected: 3, fetched: 3 });
+    const stored = repo.inspect().postings;
+    expect(stored.find((p) => p.sourceListingId === "photo")!.factsSource.beds).toBe("detail");
+    expect(stored.find((p) => p.sourceListingId === "sourced")!.factsSource.beds).toBe("detail");
+    expect(vi.mocked(http.politeFetch).mock.calls.map((c) => c[0].split("/").pop()).sort()).toEqual(["checked", "nophoto", "photo"]);
+    // Resumable: read once, then skipped even where the page gave no beds.
+    const again = await backfillDetails(deps(repo), { limit: 10, missingFacts: true });
+    expect(again.counts.selected).toBe(0);
+  });
+
   it("takes the oldest postings first, honours --limit and skips fixtures, postings with photos and other sources", async () => {
     const repo = createMemoryRepository();
     await seed(repo, posting("old"));

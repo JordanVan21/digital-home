@@ -58,6 +58,8 @@ export async function backfillDetails(
     limit: number;
     source?: ListingSource;
     unitsSince?: Date;
+    /** Read the pages of postings with no sourced beds (photos or not), not only those without photos (AGE-24). */
+    missingFacts?: boolean;
     deadlineMinutes?: number;
   },
 ): Promise<BackfillResult> {
@@ -71,6 +73,7 @@ export async function backfillDetails(
     limit: opts.limit,
     ...(opts.source ? { source: opts.source } : {}),
     ...(opts.unitsSince ? { unitsSince: opts.unitsSince } : {}),
+    ...(opts.missingFacts ? { missingFacts: true } : {}),
   });
   counts.selected = postings.length;
 
@@ -95,6 +98,7 @@ export async function backfillDetails(
     } catch (err) {
       if (err instanceof DetailError && err.gone) {
         await deps.repo.markDetailsChecked(posting, "gone");
+        if (opts.missingFacts) await deps.repo.markFactsChecked(posting);
         counts.gone++;
         failuresInARow = 0;
         continue;
@@ -113,12 +117,13 @@ export async function backfillDetails(
     if (detail.photos.length > 0) {
       await deps.repo.setPostingPhotos(posting.id, detail.photos);
       counts.updated++;
-    } else {
+    } else if (!opts.missingFacts) {
       await deps.repo.markDetailsChecked(posting, "no_photos");
       counts.noPhotos++;
     }
     if ((await fillUnit(deps, posting, detail)).length > 0)
       counts.unitsFilled++;
+    if (opts.missingFacts) await deps.repo.markFactsChecked(posting);
   }
   return { counts };
 }

@@ -39,6 +39,8 @@ export type DetailsCheckOutcome = "no_photos" | "gone";
 
 /** The `raw` key under which a backfill records a check that found nothing to add. */
 export const DETAILS_CHECKED_KEY = "detailsChecked";
+/** The `raw` key under which `backfill-details --missing-facts` records that it read the page (found facts or not). */
+export const FACTS_CHECKED_KEY = "factsChecked";
 
 /** Unit fields a detail page can supply; null/undefined means "nothing to fill". */
 export type UnitFill = {
@@ -67,13 +69,17 @@ function withDetailsChecked(
   outcome: DetailsCheckOutcome,
   at: Date,
 ): Record<string, unknown> {
+  return withMarker(raw, DETAILS_CHECKED_KEY, { at: at.toISOString(), outcome });
+}
+
+function withMarker(raw: unknown, key: string, value: unknown): Record<string, unknown> {
   const base =
     raw && typeof raw === "object" && !Array.isArray(raw)
       ? (raw as Record<string, unknown>)
       : raw === null || raw === undefined
         ? {}
         : { value: raw };
-  return { ...base, [DETAILS_CHECKED_KEY]: { at: at.toISOString(), outcome } };
+  return { ...base, [key]: value };
 }
 
 /** A unit as the dedupe pass sees it: what matchScore needs, plus what a person needs to judge a pair. */
@@ -151,6 +157,11 @@ export interface ListingRepository {
    */
   postingsWithoutPhotos(opts: {
     limit: number;
+    /**
+     * Instead: real postings (with or without photos) with no sourced beds and not yet
+     * read for facts (`markFactsChecked`), ignoring the details-checked marker.
+     */
+    missingFacts?: boolean;
     source?: ListingSource;
     /** Only postings on units first seen at or after this time. */
     unitsSince?: Date;
@@ -166,6 +177,8 @@ export interface ListingRepository {
     posting: PostingWithoutPhotos,
     outcome: DetailsCheckOutcome,
   ): Promise<void>;
+  /** Note in the posting's `raw` that `--missing-facts` read its page, so a rerun skips it. */
+  markFactsChecked(posting: PostingWithoutPhotos): Promise<void>;
   /** Fill (never overwrite) a unit's missing fields from a detail page; returns the columns filled. */
   fillUnit(unitId: string, fields: UnitFill): Promise<string[]>;
   /** Mark seen now, reactivate, refresh price, and fill (never overwrite) missing fields. */
@@ -656,7 +669,7 @@ export function createSupabaseRepository(
         await retry("upsertPosting", () =>
           db
             .from("listing_postings")
-            .select("price_cents, facts_source")
+            .select("price_cents")
             .eq("source", p.source)
             .eq("source_listing_id", p.sourceListingId)
             .maybeSingle(),
@@ -683,10 +696,9 @@ export function createSupabaseRepository(
                 flags: keptPriceFlags(p, price),
                 raw: p.raw ?? null,
                 last_seen_at: new Date().toISOString(),
+                // facts_source is left to a trigger that marks the changed columns in the
+                // same statement, so a concurrent fill cannot lose its keys (AGE-24).
                 ...facts.columns,
-                ...(facts.sourceKeys.length > 0
-                  ? { facts_source: withSources(prev?.facts_source as Record<string, string> | null, facts.sourceKeys) }
-                  : {}),
               },
               { onConflict: "source,source_listing_id" },
             )
@@ -709,7 +721,7 @@ export function createSupabaseRepository(
       return { postingId: row.id as string, priceChanged };
     },
 
-    async postingsWithoutPhotos({ limit, source, unitsSince }) {
+    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts }) {
       // PostgREST caps a response at 1,000 rows, so larger passes are read in pages.
       const PAGE = 1000;
       const page = async (from: number, to: number) =>
@@ -720,10 +732,11 @@ export function createSupabaseRepository(
               .select(
                 "id, unit_id, source, source_listing_id, url, title, raw, listing_units!inner(primary_photo, is_fixture)",
               )
-              .eq("photos", "[]")
               .neq("source", "fixture")
-              .eq("listing_units.is_fixture", false)
-              .is(`raw->${DETAILS_CHECKED_KEY}`, null);
+              .eq("listing_units.is_fixture", false);
+            q = missingFacts
+              ? q.is("facts_source->beds", null).is(`raw->${FACTS_CHECKED_KEY}`, null)
+              : q.eq("photos", "[]").is(`raw->${DETAILS_CHECKED_KEY}`, null);
             if (source) q = q.eq("source", source);
             if (unitsSince)
               q = q.gte("listing_units.first_seen_at", unitsSince.toISOString());
@@ -776,6 +789,17 @@ export function createSupabaseRepository(
       ok(
         await retry("setPostingPhotos", () =>
           db.from("listing_postings").update({ photos }).eq("id", postingId),
+        ),
+      );
+    },
+
+    async markFactsChecked(posting) {
+      ok(
+        await retry("markFactsChecked", () =>
+          db
+            .from("listing_postings")
+            .update({ raw: withMarker(posting.raw, FACTS_CHECKED_KEY, { at: new Date().toISOString() }) })
+            .eq("id", posting.id),
         ),
       );
     },
@@ -1525,7 +1549,7 @@ export function createMemoryRepository(
       return { postingId: id, priceChanged };
     },
 
-    async postingsWithoutPhotos({ limit, source, unitsSince }) {
+    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts }) {
       // Map order is insertion order, i.e. first seen first.
       const out: PostingWithoutPhotos[] = [];
       for (const p of postings.values()) {
@@ -1538,8 +1562,10 @@ export function createMemoryRepository(
           (source && p.source !== source) ||
           (unitsSince &&
             (units.get(p.unitId)?.firstSeenAt ?? 0) < unitsSince.getTime()) ||
-          meta.photos.length > 0 ||
-          (raw && typeof raw === "object" && DETAILS_CHECKED_KEY in raw)
+          (missingFacts
+            ? p.factsSource.beds !== undefined || (raw && typeof raw === "object" && FACTS_CHECKED_KEY in raw)
+            : meta.photos.length > 0 ||
+              (raw && typeof raw === "object" && DETAILS_CHECKED_KEY in raw))
         )
           continue;
         out.push({
@@ -1560,6 +1586,12 @@ export function createMemoryRepository(
       const meta = postingMeta.get(postingId);
       if (!meta) throw new Error(`unknown posting ${postingId}`);
       if (photos.length > 0) meta.photos = [...photos];
+    },
+
+    async markFactsChecked(posting) {
+      const meta = postingMeta.get(posting.id);
+      if (!meta) throw new Error(`unknown posting ${posting.id}`);
+      meta.raw = withMarker(posting.raw, FACTS_CHECKED_KEY, { at: now().toISOString() });
     },
 
     async markDetailsChecked(posting, outcome) {

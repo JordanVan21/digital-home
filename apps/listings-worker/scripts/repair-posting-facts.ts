@@ -1,52 +1,58 @@
-// AGE-24 fix round 1 repair: clear every real posting's own facts (the eight fact columns
-// and facts_source). `backfill-facts` wrote them from titles and unit copies; they are
-// rewritten from structured data by the next ingest and `backfill-details`.
+// AGE-24 repair: clear the posting facts that have no recorded source. Those were written
+// by the old `backfill-facts` (titles, unit copies) or by code from before `facts_source`;
+// facts with a source (ingest, detail pages, raw data) stay. Dry by default.
 //   pnpm --filter @house/listings-worker exec tsx --env-file=../../.env scripts/repair-posting-facts.ts          (counts only)
 //   pnpm --filter @house/listings-worker exec tsx --env-file=../../.env scripts/repair-posting-facts.ts --apply  (clear)
-// Run when no scrape/backfill is running (the old code would refill them).
+// Run when no scrape/backfill runs on the old code (it would write unsourced facts again).
 import { createClient } from "@supabase/supabase-js";
 
 const db = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
   auth: { persistSession: false },
 });
-const COLS = ["beds", "baths", "sqft", "street", "unit", "lat", "lon", "photo_hash"] as const;
+/** Fact column -> the facts_source key that vouches for it. */
+const KEY: Record<string, string> = {
+  beds: "beds", baths: "baths", sqft: "sqft", street: "street", unit: "unit",
+  lat: "pin", lon: "pin", photo_hash: "photo_hash",
+};
+const COLS = Object.keys(KEY);
+type Row = Record<string, unknown> & { id: string; unit_id: string; facts_source: Record<string, string> | null };
 
-async function counts(label: string) {
-  const out: Record<string, number | null> = {};
-  const total = await db.from("listing_postings").select("id", { count: "exact", head: true });
-  out.postings = total.count;
-  for (const c of COLS) {
-    const r = await db.from("listing_postings").select("id", { count: "exact", head: true }).not(c, "is", null);
-    if (r.error) throw new Error(r.error.message);
-    out[c] = r.count;
-  }
-  console.log(label, JSON.stringify(out));
-}
+const apply = process.argv.includes("--apply");
+const { data: fixtureUnits, error: fe } = await db.from("listing_units").select("id").eq("is_fixture", true);
+if (fe) throw new Error(fe.message);
+const fixtures = new Set((fixtureUnits ?? []).map((u) => u.id as string));
 
-await counts("before");
-if (process.argv.includes("--apply")) {
-  // Real postings only: fixture postings are the contract tests' and removed by them.
-  const { data: fixtureUnits, error } = await db.from("listing_units").select("id").eq("is_fixture", true);
+const have: Record<string, number> = {};
+const unsourced: Record<string, number> = {};
+const cleared: Record<string, number> = {};
+let postings = 0;
+for (let from = 0; ; from += 1000) {
+  const { data, error } = await db
+    .from("listing_postings")
+    .select(`id, unit_id, ${COLS.join(", ")}, facts_source`)
+    .neq("source", "fixture")
+    .order("id")
+    .range(from, from + 999);
   if (error) throw new Error(error.message);
-  const skip = new Set((fixtureUnits ?? []).map((u) => u.id as string));
-  let cleared = 0;
-  for (let from = 0; ; from += 1000) {
-    const { data, error: e } = await db
-      .from("listing_postings")
-      .select("id, unit_id")
-      .neq("source", "fixture")
-      .order("id")
-      .range(from, from + 999);
-    if (e) throw new Error(e.message);
-    const ids = (data ?? []).filter((r) => !skip.has(r.unit_id as string)).map((r) => r.id as string);
-    for (let i = 0; i < ids.length; i += 100) {
-      const patch = { ...Object.fromEntries(COLS.map((c) => [c, null])), facts_source: {} };
-      const u = await db.from("listing_postings").update(patch).in("id", ids.slice(i, i + 100)).select("id");
-      if (u.error) throw new Error(u.error.message);
-      cleared += u.data.length;
+  for (const r of (data ?? []) as unknown as Row[]) {
+    if (fixtures.has(r.unit_id)) continue;
+    postings++;
+    const src = r.facts_source ?? {};
+    const patch: Record<string, null> = {};
+    for (const c of COLS) {
+      if (r[c] === null) continue;
+      have[c] = (have[c] ?? 0) + 1;
+      if (src[KEY[c]!] === undefined) {
+        unsourced[c] = (unsourced[c] ?? 0) + 1;
+        patch[c] = null;
+      }
     }
-    if ((data ?? []).length < 1000) break;
+    if (apply && Object.keys(patch).length > 0) {
+      const u = await db.from("listing_postings").update(patch).eq("id", r.id);
+      if (u.error) throw new Error(u.error.message);
+      for (const c of Object.keys(patch)) cleared[c] = (cleared[c] ?? 0) + 1;
+    }
   }
-  console.log("cleared", cleared);
-  await counts("after");
+  if ((data ?? []).length < 1000) break;
 }
+console.log(JSON.stringify({ mode: apply ? "apply" : "dry", postings, withValue: have, unsourced, cleared }, null, 1));

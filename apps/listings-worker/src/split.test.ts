@@ -199,6 +199,16 @@ describe("splitUnits", () => {
     expect(moved.unitId).not.toBe(unit);
   });
 
+  it("the unit's beds fallback never makes a fact-less posting contradict (AGE-24)", async () => {
+    const { repo, hashPhoto } = setup();
+    const unit = await repo.createUnit(posting({ street: "1 Oak St", beds: 2 }), "addr:x", null);
+    // The anchor says 1 bed itself; the unit's own beds are 2; the third posting says nothing.
+    await repo.upsertPosting(unit, posting({ street: "1 Oak St", beds: 1, baths: 1, photos: [photo("q")] }));
+    await repo.upsertPosting(unit, posting({ title: "Oak St" }));
+    const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(r.counts).toMatchObject({ split: 0, created: 0 });
+  });
+
   it("fills the kept unit's unknown facts from its postings and logs a value they all contradict", async () => {
     const log = vi.fn();
     const { repo, hashPhoto } = setup();

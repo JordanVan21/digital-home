@@ -142,6 +142,15 @@ describe("parseArgs", () => {
     for (const bad of [["split", "--limit", "3"], ["split", "x"], ["split", "--force"]])
       expect(() => parseArgs(bad)).toThrow(UsageError);
   });
+  it("parses backfill-details --missing-facts", () => {
+    expect(parseArgs(["backfill-details", "--missing-facts", "--limit", "50"])).toEqual({
+      kind: "backfill",
+      limit: 50,
+      missingFacts: true,
+      deadlineMinutes: 360,
+    });
+    expect(() => parseArgs(["dedupe", "--missing-facts"])).toThrow(UsageError);
+  });
   it("parses split --exclude-file and backfill-facts", () => {
     expect(parseArgs(["split", "--dry-run", "--exclude-file", "keep.txt"])).toEqual({
       kind: "split",

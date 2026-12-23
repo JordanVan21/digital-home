@@ -259,17 +259,21 @@ export async function splitUnits(
     ];
     // Beds/baths: the posting's own, else its title's, else the unit's own (one of its
     // postings' listing data gave them). A title naming other counts still clashes.
-    const rooms = (p: StoredPosting) => {
+    const ownRooms = (p: StoredPosting) => {
       const t = bedsBathsFromTitle(p.title);
-      return { beds: p.beds ?? t.beds ?? unit.beds, baths: p.baths ?? t.baths ?? unit.baths };
+      return { beds: p.beds ?? t.beds, baths: p.baths ?? t.baths };
     };
-    const asCandidate = (a: StoredPosting, i: number): UnitCandidate => {
+    const rooms = (p: StoredPosting) => {
+      const own = ownRooms(p);
+      return { beds: own.beds ?? unit.beds, baths: own.baths ?? unit.baths };
+    };
+    const asCandidate = (a: StoredPosting, i: number, own = false): UnitCandidate => {
       const pin = pinOf(a, unit);
       return {
         id: String(i),
         lat: pin?.lat ?? null,
         lon: pin?.lon ?? null,
-        ...rooms(a),
+        ...(own ? ownRooms(a) : rooms(a)),
         priceCents: a.priceCents,
         sqft: a.sqft,
         photoHash: hashes.get(a.id) ?? null,
@@ -285,7 +289,10 @@ export async function splitUnits(
       if (best) groups[Number(best.candidate.id)]!.members.push(p);
       // No proof it belongs is not proof it does not (AGE-24): a posting with no facts of
       // its own stays on the unit unless what it does say contradicts the unit's anchor.
-      else if (!contradicts(asp, hash, asCandidate(groups[0]!.anchor, 0))) groups[0]!.members.push(p);
+      // Only the postings' own facts count here: the unit's beds/baths fallback is for
+      // grouping identical reposts, never a reason to call one different.
+      else if (!contradicts({ ...asp, ...ownRooms(p) }, hash, asCandidate(groups[0]!.anchor, 0, true)))
+        groups[0]!.members.push(p);
       else groups.push({ anchor: p, members: [p] });
     }
     if (excluded.has(unit.id)) {
