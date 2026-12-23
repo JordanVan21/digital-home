@@ -443,11 +443,14 @@ function factColumns(p: NormalizedPosting, photoHash: bigint | null | undefined)
   const keys = Object.keys(known).map((k) => (k === "lat" || k === "lon" ? "pin" : k));
   return { columns: known, sourceKeys: [...new Set(keys)] };
 }
-/** `prev` sources with every key just written marked as structured. */
-const withSources = (prev: Record<string, string> | null | undefined, keys: string[]) => ({
-  ...(prev ?? {}),
-  ...Object.fromEntries(keys.map((k) => [k, "structured"])),
-});
+/** Fact source precedence, as `posting_fact_rank` in Postgres (AGE-26). */
+export function factRank(source: string | undefined | null): number {
+  if (source === undefined || source === null) return 0;
+  if (source === "exact") return 4;
+  if (source === "detail") return 3;
+  if (source === "structured" || source === "raw") return 2;
+  return 1;
+}
 
 function ok<T>(res: {
   data: T;
@@ -972,32 +975,17 @@ export function createSupabaseRepository(
     },
 
     async correctPostingCounts(postingId, counts, source) {
-      const cur = ok(
+      // One SQL function: row lock, labels and fact precedence in one statement (AGE-26).
+      return ok(
         await retry("correctPostingCounts", () =>
-          db.from("listing_postings").select("beds, baths, facts_source").eq("id", postingId).single(),
+          db.rpc("correct_posting_counts", {
+            p_id: postingId,
+            p_beds: counts.beds,
+            p_baths: counts.baths,
+            p_source: source,
+          }),
         ),
-      ) as { beds: number | string | null; baths: number | string | null; facts_source: Record<string, string> | null };
-      const patch: Record<string, number> = {};
-      if (counts.beds !== null && num(cur.beds) !== counts.beds) patch.beds = counts.beds;
-      if (counts.baths !== null && num(cur.baths) !== counts.baths) patch.baths = counts.baths;
-      const cols = Object.keys(patch);
-      // Every count the page gave is relabelled `source`, changed or not: the label says
-      // the value was confirmed by the page (AGE-26).
-      const given = (["beds", "baths"] as const).filter((k) => counts[k] !== null);
-      const relabel = given.filter((k) => cur.facts_source?.[k] !== source);
-      if (cols.length === 0 && relabel.length === 0) return [];
-      const facts_source = { ...(cur.facts_source ?? {}), ...Object.fromEntries(given.map((c) => [c, source])) };
-      // Compare-and-set on the values read, so a concurrent writer's change is not lost:
-      // setting facts_source explicitly also keeps the trigger from relabelling them 'structured'.
-      const rows = ok(
-        await retry("correctPostingCounts", () => {
-          let q = db.from("listing_postings").update({ ...patch, facts_source }).eq("id", postingId);
-          q = cur.beds === null ? q.is("beds", null) : q.eq("beds", cur.beds);
-          q = cur.baths === null ? q.is("baths", null) : q.eq("baths", cur.baths);
-          return q.select("id");
-        }),
-      ) as { id: string }[];
-      return rows.length > 0 ? cols : [];
+      ) as string[];
     },
 
     async markFactsChecked(posting) {
@@ -1510,6 +1498,8 @@ export type MemoryState = {
 export type MemoryRepository = ListingRepository & {
   /** Snapshot of everything written (copies, not live references). */
   inspect(): MemoryState;
+  /** Test helper: a fact value with no source label, as rows from before facts_source have. */
+  writeUnsourcedFact(postingId: string, col: "beds" | "baths", value: number): void;
   /** Test helper: a user's Like/Pass on a unit, so ingest tests can check reviews survive merges. */
   addReview(
     userId: string,
@@ -1634,6 +1624,13 @@ export function createMemoryRepository(
         })),
       };
     },
+    writeUnsourcedFact(postingId, col, value) {
+      const p = postings.get(postingId);
+      if (!p) throw new Error(`unknown posting ${postingId}`);
+      p[col] = value;
+      delete p.factsSource[col];
+    },
+
     addReview(userId, unitId, decision, decidedAt = now()) {
       const r = reviews.find((x) => x.userId === userId && x.unitId === unitId);
       if (r) Object.assign(r, { decision, decidedAt: new Date(decidedAt) });
@@ -1763,20 +1760,46 @@ export function createMemoryRepository(
         checks: existing?.checks ?? noChecks(),
         // Structured facts only; a null never replaces a known one (AGE-24).
         ...(() => {
-          const f = factColumns(p, photoHash);
-          const c = f.columns;
+          // As the Postgres trigger does (AGE-26): a sighting ('structured') replaces a
+          // fact only if it changes it and the stored label does not outrank it; only
+          // the columns it changes are relabelled.
+          const c = factColumns(p, photoHash).columns;
           const old = existing;
+          const src: Record<string, string> = { ...(old?.factsSource ?? {}) };
+          const take = <T>(key: string, cur: T | null, v: T | undefined, same = (a: T, b: T) => a === b): T | null => {
+            if (v === undefined || v === null) return cur;
+            if (cur !== null && same(cur, v)) return cur;
+            if (cur !== null && factRank("structured") < factRank(src[key])) return cur;
+            src[key] = "structured";
+            return v;
+          };
+          const beds = take("beds", old?.beds ?? null, c.beds as number | undefined);
+          const baths = take("baths", old?.baths ?? null, c.baths as number | undefined);
+          const sqft = take("sqft", old?.sqft ?? null, c.sqft as number | undefined);
+          const street = take("street", old?.street ?? null, c.street as string | undefined);
+          const unit = take("unit", old?.unit ?? null, c.unit as string | undefined);
+          const oldPin = old && (old.lat !== null || old.lon !== null) ? { lat: old.lat, lon: old.lon } : null;
+          const pin = take(
+            "pin",
+            oldPin,
+            c.lat === undefined ? undefined : { lat: c.lat as number | null, lon: c.lon as number | null },
+            (a, b) => a.lat === b.lat && a.lon === b.lon,
+          );
+          const hash = take(
+            "photo_hash",
+            old?.photoHash ?? null,
+            photoHash == null ? undefined : BigInt.asUintN(64, photoHash),
+          );
           return {
-            beds: (c.beds as number | undefined) ?? old?.beds ?? null,
-            baths: (c.baths as number | undefined) ?? old?.baths ?? null,
-            sqft: (c.sqft as number | undefined) ?? old?.sqft ?? null,
-            street: (c.street as string | undefined) ?? old?.street ?? null,
-            unit: (c.unit as string | undefined) ?? old?.unit ?? null,
-            lat: (c.lat as number | undefined) ?? old?.lat ?? null,
-            lon: (c.lon as number | undefined) ?? old?.lon ?? null,
-            photoHash:
-              photoHash == null ? (old?.photoHash ?? null) : BigInt.asUintN(64, photoHash),
-            factsSource: withSources(old?.factsSource, f.sourceKeys),
+            beds,
+            baths,
+            sqft,
+            street,
+            unit,
+            lat: pin?.lat ?? null,
+            lon: pin?.lon ?? null,
+            photoHash: hash,
+            factsSource: src,
           };
         })(),
       });

@@ -32,6 +32,11 @@ export type ContractInspect = {
     decidedAt: Date,
   ): Promise<void>;
   reviews(unitId: string): Promise<{ decision: string; decidedAt: Date }[]>;
+  /**
+   * Give a posting's fact a value of unknown source (no facts_source key), as rows written
+   * before facts_source existed have. Test-only, for the precedence rules (AGE-26).
+   */
+  writeUnsourcedFact(postingId: string, col: "beds" | "baths", value: number): Promise<void>;
   /** A posting's price history, oldest first. */
   priceHistory(source: ListingSource, id: string): Promise<number[]>;
   run(runId: string): Promise<{
@@ -675,6 +680,40 @@ export function runRepositoryContract(
       // An unchanged value the page confirms is relabelled, though no column changed.
       expect(await h.repo.correctPostingCounts(id, { beds: 2, baths: 1.5 }, "exact")).toEqual([]);
       expect((await h.repo.postingsOfUnit(u))[0]!.factsSource).toMatchObject({ beds: "exact", baths: "exact" });
+    });
+
+    it("fact precedence: a rounded sighting never replaces an exact value; structured beats unsourced (AGE-26)", async () => {
+      await setup();
+      const p = posting({ location: { lat: BASE.lat + 17, lon: BASE.lon }, beds: 2, baths: 2 });
+      const u = await h.repo.createUnit(p, null, null);
+      await h.repo.upsertPosting(u, p);
+      const read = async () => (await h.repo.postingsOfUnit(u))[0]!;
+      const id = (await read()).id;
+      expect(await h.repo.correctPostingCounts(id, { beds: null, baths: 1.5 }, "exact")).toEqual(["baths"]);
+      // The next day's search-page sighting carries JSON-LD's rounded 2 again.
+      await h.repo.upsertPosting(u, { ...p, baths: 2, sqft: 950 });
+      expect(await read()).toMatchObject({
+        baths: 1.5,
+        sqft: 950,
+        factsSource: { baths: "exact", beds: "structured", sqft: "structured" },
+      });
+      // An exact value corrected to another exact value keeps its label.
+      expect(await h.repo.correctPostingCounts(id, { beds: null, baths: 2.5 }, "exact")).toEqual(["baths"]);
+      expect(await read()).toMatchObject({ baths: 2.5, factsSource: { baths: "exact" } });
+      // A sighting over an unsourced value replaces it and labels it structured.
+      const q = posting({ location: { lat: BASE.lat + 18, lon: BASE.lon }, beds: null, baths: null, sqft: null });
+      const u2 = await h.repo.createUnit(q, null, null);
+      await h.repo.upsertPosting(u2, q);
+      const qid = (await h.repo.postingsOfUnit(u2))[0]!.id;
+      await h.inspect.writeUnsourcedFact(qid, "baths", 3);
+      expect((await h.repo.postingsOfUnit(u2))[0]!).toMatchObject({ baths: 3 });
+      expect((await h.repo.postingsOfUnit(u2))[0]!.factsSource.baths).toBeUndefined();
+      await h.repo.upsertPosting(u2, { ...q, baths: 1 });
+      expect((await h.repo.postingsOfUnit(u2))[0]!).toMatchObject({ baths: 1, factsSource: { baths: "structured" } });
+      // A sighting that repeats a value leaves its label alone.
+      await h.repo.fillPostingFacts(qid, { sqft: 600 }, "detail");
+      await h.repo.upsertPosting(u2, { ...q, baths: 1, sqft: 600 });
+      expect((await h.repo.postingsOfUnit(u2))[0]!.factsSource).toMatchObject({ sqft: "detail" });
     });
 
     it("check markers are columns: each mark sets its own, and a sighting keeps them (AGE-26)", async () => {

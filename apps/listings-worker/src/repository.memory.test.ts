@@ -36,6 +36,9 @@ runRepositoryContract(
             );
           return p ? p.flags : null;
         },
+        async writeUnsourcedFact(postingId, col, value) {
+          repo.writeUnsourcedFact(postingId, col, value);
+        },
         async addReview(unitId, decision, decidedAt) {
           repo.addReview("test-user", unitId, decision, decidedAt);
         },

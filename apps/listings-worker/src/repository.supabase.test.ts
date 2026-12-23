@@ -70,6 +70,21 @@ describe.skipIf(!LIVE)("live Supabase", () => {
             if (e) throw e;
             return r ? (r.photos as string[]) : null;
           },
+          async writeUnsourcedFact(postingId, col, value) {
+            const { data: cur, error: e1 } = await client
+              .from("listing_postings")
+              .select("facts_source")
+              .eq("id", postingId)
+              .single();
+            if (e1) throw e1;
+            // An explicit facts_source change without the column's key: the trigger stores
+            // the value unlabelled (it may, as the posting has no value of its own yet).
+            const { error: e2 } = await client
+              .from("listing_postings")
+              .update({ [col]: value, facts_source: { ...(cur.facts_source ?? {}), __test_unsourced: true } })
+              .eq("id", postingId);
+            if (e2) throw e2;
+          },
           async postingFlags(source, id) {
             const { data: r, error: e } = await client
               .from("listing_postings")
