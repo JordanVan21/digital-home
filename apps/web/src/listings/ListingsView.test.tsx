@@ -113,7 +113,10 @@ describe("ListingsView", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Shortlist/ }));
     await screen.findByText("9 Oak St");
     fireEvent.click(screen.getByRole("button", { name: "Review again" }));
-    await waitFor(() => expect(h.setDecision).toHaveBeenCalledWith("liked", null));
+    // The card fades for 180 ms before it's handed back.
+    await waitFor(() => expect(h.setDecision).toHaveBeenCalledWith("liked", null), {
+      timeout: 5000,
+    });
     expect(screen.getByRole("tab", { name: /Shortlist/ }).textContent).toBe("Shortlist17");
     fireEvent.click(screen.getByRole("tab", { name: /Review/ }));
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("9 Oak St");

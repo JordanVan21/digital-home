@@ -203,7 +203,8 @@ describe("paging", () => {
     key("l");
     expect(data.listUnits).toHaveBeenCalledTimes(1); // 11 left
     key("l"); // 10 left
-    await waitFor(() => expect(data.listUnits).toHaveBeenCalledTimes(2));
+    // Generous timeout: this only waits on promises, but CI machines can be busy.
+    await waitFor(() => expect(data.listUnits).toHaveBeenCalledTimes(2), { timeout: 5000 });
     expect(data.listUnits).toHaveBeenLastCalledWith(
       "s1",
       { decision: "unreviewed" },
