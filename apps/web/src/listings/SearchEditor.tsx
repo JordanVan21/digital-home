@@ -205,7 +205,7 @@ export function SearchForm({
         </select>,
       )}
       <p className="muted search-note">
-        Price changes apply right away. Location and distance changes apply at the next daily check.
+        Changes apply to apartments already found the next time this page loads. A wider search finds new apartments at the next daily check.
       </p>
       <div className="search-actions">
         {onCancel && (

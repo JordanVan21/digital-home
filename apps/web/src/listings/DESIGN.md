@@ -201,8 +201,9 @@ Desktop: a `.glass` popover (380px wide, radius 18px) anchored under the search 
 │ Bedrooms      ( Any ▾ )               │  Any · Studio or more · 1+ · 2+ · 3+
 │ Bathrooms     ( Any ▾ )               │  Any · 1+ · 1.5+ · 2+
 │                                       │
-│ Price changes apply right away.       │
-│ Location and distance changes apply   │
+│ Changes apply to apartments already   │
+│ found the next time this page loads.  │
+│ A wider search finds new apartments   │
 │ at the next daily check.              │
 │               [ Cancel ] [ Save ]     │  ← Save is the warm button here (only primary action)
 └───────────────────────────────────────┘
@@ -425,9 +426,9 @@ After a decision made with a button, focus stays on that button (now for the nex
 - Save calls `saveSearch({ id, label, center:{label, lat, lon}, radiusMiles, maxRentCents, minBeds?, minBaths? })`. The label is regenerated (§6.4).
 - After saving:
   - The popover closes.
-  - Toast: "Search saved. Price changes apply now; location and distance from the next daily check."
+  - Toast: "Search saved. Reload to apply it to apartments already found; new ones arrive with the next daily check."
   - The header pill updates.
-  - The deck isn't reloaded: location and distance matches are recomputed by the next daily check, so reloading now would change nothing and lose the queue. (A lower max rent hides over-budget apartments on the next load, since the server filters by price at read time.)
+  - The deck isn't reloaded, so the queue isn't lost. The server re-checks every criterion (rent, distance from the current center, bedrooms, bathrooms) at read time (AGE-31), so the next load shows only apartments that fit; widening brings earlier matches back with their Like/Pass. Apartments only a wider search covers arrive with the next daily check.
 
 ### 7.8 Run summary
 - Load `latestRuns(searchId)` once on entering the view and again when the popover opens (if the last load is more than 60 s old). It's read-only.

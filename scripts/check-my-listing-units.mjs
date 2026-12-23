@@ -108,6 +108,60 @@ try {
   check('skip: page 2 after liking both is k3,k4 (none skipped)', names(p2).join() === 'k3,k4', names(p2).join())
   check('skip: total shrinks to 3', Number(p2.data?.[0]?.total_count) === 3)
 
+  // Live criteria (AGE-31): editing a search narrows and widens what it shows, matches and
+  // reviews untouched. Center 47.6,-122.3; 0.1 deg of latitude is about 6.9 mi.
+  const { data: s3, error: s3e } = await a.c.from('listing_searches').insert({
+    label: tag + '-3', center_lat: 47.6, center_lon: -122.3, radius_miles: 10, max_rent_cents: 300000, active: false,
+  }).select('id').single()
+  if (s3e) throw new Error(s3e.message)
+  const mkr = (n, lat, beds, baths, ago) => ({
+    fingerprint: `${tag}-${n}`, street: `${n} Fixture St`, lat, lon: lat === null ? null : -122.3,
+    beds, baths, price_cents: 100000, is_fixture: true, first_seen_at: new Date(Date.now() - ago * 3600e3).toISOString(),
+  })
+  const { data: us3, error: e6 } = await admin.from('listing_units').insert([
+    mkr('r1', 47.6, 1, 1, 1), // at the center, 1 bed
+    mkr('r2', 47.7, 2, 2, 2), // ~6.9 mi out
+    mkr('r3', null, null, null, 3), // no pin, no counts: always visible
+    mkr('r4', 47.64, null, null, 4), // ~2.8 mi, counts unknown
+    mkr('r5', 47.6, 3, 1, 5), // at the center, 3 beds, 1 bath
+  ]).select('id, fingerprint')
+  if (e6) throw new Error(e6.message)
+  unitIds.push(...us3.map((u) => u.id))
+  // A stale stored distance: what is returned must be computed from the current center.
+  await admin.from('search_matches').insert(us3.map((u) => ({ search_id: s3.id, unit_id: u.id, distance_miles: 99 })))
+  const rid = (n) => us3.find((u) => u.fingerprint === `${tag}-${n}`).id
+  await a.c.from('listing_reviews').insert([{ unit_id: rid('r1'), decision: 'like' }])
+  const call3 = (args = {}) => a.c.rpc('my_listing_units', { p_search_id: s3.id, p_decision: 'all', ...args })
+  const edit3 = (patch) => a.c.from('listing_searches').update(patch).eq('id', s3.id)
+  const distOf = (res, n) => Number((res.data ?? []).find((x) => x.street.startsWith(n))?.distance_miles)
+  r = await call3()
+  check('live: all five within the first criteria', names(r).join() === 'r1,r2,r3,r4,r5', names(r).join())
+  check('live: distance computed from the center, not the stored one', distOf(r, 'r1') < 0.01 && Math.abs(distOf(r, 'r2') - 6.91) < 0.05, `${distOf(r, 'r1')} ${distOf(r, 'r2')}`)
+  check('live: unpinned unit falls back to the stored distance', distOf(r, 'r3') === 99, String(distOf(r, 'r3')))
+  // r3's fallback (stored) 99 mi is over 5; r1/r5's stored 99 is not what is compared.
+  r = await call3({ p_max_miles: 5 })
+  check('live: max miles uses the live distance', names(r).join() === 'r1,r4,r5', names(r).join())
+  const narrow = await edit3({ radius_miles: 5, min_beds: 2, min_baths: 2 })
+  check('live: narrow the search', !narrow.error, narrow.error?.message)
+  r = await call3()
+  check('live: narrowed hides out-of-radius and too-few beds/baths; unknowns stay', names(r).join() === 'r3,r4', names(r).join())
+  check('live: total_count follows the narrowing', Number(r.data?.[0]?.total_count) === 2)
+  r = await call3({ p_decision: 'like' })
+  check('live: a hidden Like is hidden from the Like list too', names(r).length === 0, names(r).join())
+  const moved = await edit3({ center_lat: 47.7, min_beds: null, min_baths: null })
+  check('live: move the center', !moved.error, moved.error?.message)
+  r = await call3()
+  check('live: moved center: r2 in, r1/r5 now ~6.9 mi out', names(r).join() === 'r2,r3,r4', names(r).join())
+  check('live: moved center distance is fresh', distOf(r, 'r2') < 0.01, String(distOf(r, 'r2')))
+  const widen = await edit3({ center_lat: 47.6, radius_miles: 25 })
+  check('live: widen the search', !widen.error, widen.error?.message)
+  r = await call3()
+  check('live: widening brings every unit back', names(r).join() === 'r1,r2,r3,r4,r5', names(r).join())
+  r = await call3({ p_decision: 'like' })
+  check('live: the Like survived narrowing', names(r).join() === 'r1' && r.data[0].decision === 'like', names(r).join())
+  const { count: mc } = await admin.from('search_matches').select('*', { count: 'exact', head: true }).eq('search_id', s3.id)
+  check('live: no search_matches deleted', mc === 5, String(mc))
+
   r = await call(b, {})
   check("another user's search returns nothing", !r.error && r.data.length === 0, r.error?.message)
   r = await call(b, { p_decision: 'like' })

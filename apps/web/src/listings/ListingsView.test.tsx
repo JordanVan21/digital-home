@@ -156,15 +156,15 @@ describe("ListingsView", () => {
       ),
     );
     await waitFor(() => expect(dialog.isConnected).toBe(false));
-    expect(await screen.findByText("Search saved. Price changes apply now; location and distance from the next daily check.")).toBeTruthy();
+    expect(await screen.findByText("Search saved. Reload to apply it to apartments already found; new ones arrive with the next daily check.")).toBeTruthy();
   });
-  it("tells the truth about when search changes apply (AGE-28)", async () => {
+  it("tells the truth about when search changes apply (AGE-28, AGE-31)", async () => {
     render(<ListingsView />);
     await screen.findByText("1234 N 1st St");
     fireEvent.click(screen.getByRole("button", { name: /^Edit search/ }));
     expect(
       screen.getByText(
-        "Price changes apply right away. Location and distance changes apply at the next daily check.",
+        "Changes apply to apartments already found the next time this page loads. A wider search finds new apartments at the next daily check.",
       ),
     ).toBeTruthy();
   });

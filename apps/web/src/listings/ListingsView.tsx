@@ -105,7 +105,7 @@ function SignedIn() {
       header={header}
       onSearchSaved={async () => {
         await load();
-        setToast("Search saved. Price changes apply now; location and distance from the next daily check.");
+        setToast("Search saved. Reload to apply it to apartments already found; new ones arrive with the next daily check.");
       }}
       toast={toast}
       setToast={setToast}
