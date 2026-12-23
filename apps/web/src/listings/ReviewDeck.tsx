@@ -16,7 +16,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { saveDecision } from "./saveQueue";
+import { saveDecision, seedDecision } from "./saveQueue";
 import {
   listUnits,
   type Cursor,
@@ -42,13 +42,14 @@ export const PAGE = 50;
 export const REFILL_AT = 10;
 
 type Decision = "like" | "pass";
-/** `token` is the action that made this decision (see `bump`). */
-type UndoEntry = { card: UnitCard; decision: Decision; token: number };
+type UndoEntry = { card: UnitCard; decision: Decision };
 export type DeckHandle = {
   /** Puts an apartment back at the front (Shortlist "Review again"). */
   requeue: (card: UnitCard) => void;
-  /** Takes it out again if that save failed; true if it was still waiting. */
-  unqueue: (id: string) => boolean;
+  /** Makes an apartment match the server after a save failed for good. */
+  reconcile: (card: UnitCard, server: Decision | null, message: string) => void;
+  /** The decision the deck shows for an apartment (null: waiting to be reviewed). */
+  decisionOf: (id: string) => Decision | null;
 };
 
 const PHONE = "(max-width: 760px)";
@@ -356,15 +357,8 @@ export function ReviewDeck({
   useEffect(() => () => {
     if (retryTimer.current) clearTimeout(retryTimer.current);
   }, []);
-  // The latest action per apartment; a failed save only rolls back if it's still the latest.
-  const actions = useRef(new Map<string, number>());
-  const actionSeq = useRef(0);
-  const bump = (id: string) => {
-    const t = ++actionSeq.current;
-    actions.current.set(id, t);
-    return t;
-  };
-  const isLatest = (id: string, t: number) => actions.current.get(id) === t;
+  // What the deck shows for each apartment it has touched (null: in the deck).
+  const shown = useRef(new Map<string, Decision | null>());
   const phone = usePhone();
   const [moreFailed, setMoreFailed] = useState(false);
   const [probe, setProbe] = useState<"pending" | "none" | "some" | null>(null);
@@ -377,6 +371,7 @@ export function ReviewDeck({
     fetching.current = true;
     try {
       const page = await listUnits(searchId, { decision: "unreviewed" }, { limit: PAGE });
+      for (const c of page.units) seedDecision(c.id, null);
       setQueue(page.units);
       setCursor(page.nextCursor);
       setPageTotal(page.total);
@@ -395,7 +390,8 @@ export function ReviewDeck({
 
   const more = useCallback(
     async (retry: boolean) => {
-      if (fetching.current || !cursor) return;
+      // One fetch at a time, and none while the quiet retry is waiting.
+      if (fetching.current || retryTimer.current || !cursor) return;
       fetching.current = true;
       setLoadingMore(true);
       try {
@@ -404,6 +400,7 @@ export function ReviewDeck({
           { decision: "unreviewed" },
           { limit: PAGE, cursor },
         );
+        for (const c of page.units) seedDecision(c.id, null);
         const have = new Set(queueRef.current.map((c) => c.id));
         setQueue([
           ...queueRef.current,
@@ -466,14 +463,64 @@ export function ReviewDeck({
     return () => clearTimeout(t);
   }, [leaving]);
 
+  /**
+   * After a save fails for good, make this apartment match what the server has:
+   * its place (unreviewed in the deck, decided out of it), undo entry and liked count.
+   */
+  const reconcile = useCallback(
+    (card: UnitCard, server: Decision | null, message: string) => {
+      const ui = shown.current.get(card.id) ?? null;
+      if (ui === server) return;
+      shown.current.set(card.id, server);
+      const likes = (server === "like" ? 1 : 0) - (ui === "like" ? 1 : 0);
+      if (likes) onLikedDelta(likes);
+      const inQueue = queueRef.current.some((c) => c.id === card.id);
+      if (server === null) {
+        decided.current.delete(card.id);
+        setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
+        if (!inQueue) {
+          setQueue([{ ...card, decision: null }, ...queueRef.current]);
+          setDelta((d) => d - 1);
+          setPhoto(0);
+        }
+      } else {
+        decided.current.add(card.id);
+        const has = undoRef.current.some((u) => u.card.id === card.id);
+        setUndo(
+          has
+            ? undoRef.current.map((u) =>
+                u.card.id === card.id ? { ...u, decision: server } : u,
+              )
+            : [...undoRef.current, { card, decision: server }],
+        );
+        if (inQueue) {
+          setQueue(queueRef.current.filter((c) => c.id !== card.id));
+          setDelta((d) => d + 1);
+        }
+      }
+      onToast(message);
+    },
+    [onLikedDelta, onToast],
+  );
+  /** Saves in order; only the last queued save's failure reconciles (earlier ones are settled by it). */
+  const save = useCallback(
+    (card: UnitCard, decision: Decision | null, message: (server: Decision | null) => string) => {
+      void saveDecision(card.id, decision).then((r) => {
+        if (r.outcome === "failed" && r.final)
+          reconcile(card, r.confirmed, message(r.confirmed));
+      });
+    },
+    [reconcile],
+  );
+
   const decide = useCallback(
     (decision: Decision) => {
       const [card, ...rest] = queueRef.current;
       if (!card) return;
       setQueue(rest);
       decided.current.add(card.id);
-      const token = bump(card.id);
-      setUndo([...undoRef.current, { card, decision, token }]);
+      shown.current.set(card.id, decision);
+      setUndo([...undoRef.current, { card, decision }]);
       setDelta((d) => d + 1);
       if (decision === "like") onLikedDelta(1);
       setPhoto(0);
@@ -486,54 +533,37 @@ export function ReviewDeck({
           ? `${verb} ${heading(card)}. Next: ${heading(next)}, ${formatPrice(next).text}.`
           : `${verb} ${heading(card)}. You're all caught up.`,
       );
-      saveDecision(card.id, decision).catch(() => {
-        // A newer action on this apartment (undo, another decision) supersedes this one.
-        if (!isLatest(card.id, token)) return;
-        decided.current.delete(card.id);
-        setUndo(undoRef.current.filter((u) => u.token !== token));
-        if (!queueRef.current.some((c) => c.id === card.id))
-          setQueue([card, ...queueRef.current]);
-        setDelta((d) => d - 1);
-        if (decision === "like") onLikedDelta(-1);
-        setPhoto(0);
-        onToast("Couldn't save that. The apartment is back. Try again.");
-      });
+      save(card, decision, (server) =>
+        server === null
+          ? "Couldn't save that. The apartment is back. Try again."
+          : "Couldn't save that. Try again.",
+      );
     },
-    [announce, onLikedDelta, onToast],
+    [announce, onLikedDelta, save],
   );
 
   const undoLast = useCallback(() => {
     const entry = undoRef.current.at(-1);
     if (!entry) return;
     const { card, decision } = entry;
-    const token = bump(card.id);
     setUndo(undoRef.current.slice(0, -1));
     decided.current.delete(card.id);
+    shown.current.set(card.id, null);
     setQueue([card, ...queueRef.current.filter((c) => c.id !== card.id)]);
     setDelta((d) => d - 1);
     if (decision === "like") onLikedDelta(-1);
     setPhoto(0);
     setEnter(decision === "like" ? "from-right" : "from-left");
     announce(`Undid ${decision === "like" ? "Like" : "Pass"} on ${heading(card)}.`);
-    saveDecision(card.id, null).catch(() => {
-      if (!isLatest(card.id, token)) return;
-      // Back to the decision that was saved; the undo entry is kept.
-      actions.current.set(card.id, entry.token);
-      decided.current.add(card.id);
-      setQueue(queueRef.current.filter((c) => c.id !== card.id));
-      setUndo([...undoRef.current, entry]);
-      setDelta((d) => d + 1);
-      if (decision === "like") onLikedDelta(1);
-      onToast("Couldn't undo. Try again.");
-    });
-  }, [announce, onLikedDelta, onToast]);
+    save(card, null, () => "Couldn't undo. Try again.");
+  }, [announce, onLikedDelta, save]);
 
   useImperativeHandle(
     ref,
     () => ({
       requeue: (card) => {
-        bump(card.id);
         decided.current.delete(card.id);
+        shown.current.set(card.id, null);
         // A deck decision on it is no longer undoable here; undoing it would count it twice.
         setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
         if (queueRef.current.some((c) => c.id === card.id)) return;
@@ -541,15 +571,10 @@ export function ReviewDeck({
         setDelta((d) => d - 1);
         setPhoto(0);
       },
-      unqueue: (id) => {
-        if (!queueRef.current.some((c) => c.id === id)) return false;
-        decided.current.add(id);
-        setQueue(queueRef.current.filter((c) => c.id !== id));
-        setDelta((d) => d + 1);
-        return true;
-      },
+      reconcile,
+      decisionOf: (id) => shown.current.get(id) ?? null,
     }),
-    [],
+    [reconcile],
   );
 
   const current = queue[0];

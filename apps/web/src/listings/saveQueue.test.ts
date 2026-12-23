@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const data = vi.hoisted(() => ({ setDecision: vi.fn() }));
 vi.mock("./data", () => data);
 
-import { saveDecision, settled } from "./saveQueue";
+import { confirmedDecision, resetSaveQueue, saveDecision, seedDecision, settled } from "./saveQueue";
 
 function deferred() {
   let resolve!: () => void;
@@ -16,44 +16,65 @@ function deferred() {
 }
 
 afterEach(() => {
+  resetSaveQueue();
   vi.clearAllMocks();
 });
 
 describe("saveDecision", () => {
-  it("L → U → X: writes in order, skips the superseded undo, ends on pass", async () => {
+  it("L → U → X: writes like, skips the replaced undo, then writes pass", async () => {
     const like = deferred();
     data.setDecision.mockImplementationOnce(() => like.promise).mockResolvedValue(undefined);
+    seedDecision("a", null);
     const l = saveDecision("a", "like");
     const u = saveDecision("a", null);
     const x = saveDecision("a", "pass");
-    await Promise.resolve();
     // Only the first write is in flight; the others wait for it.
     expect(data.setDecision.mock.calls).toEqual([["a", "like"]]);
     like.resolve();
-    await Promise.all([l, u, x]);
-    await settled();
+    expect(await l).toEqual({ outcome: "written", confirmed: "like", final: false });
+    expect(await u).toEqual({ outcome: "skipped", confirmed: "like", final: false });
+    expect(await x).toEqual({ outcome: "written", confirmed: "pass", final: true });
     expect(data.setDecision.mock.calls).toEqual([
       ["a", "like"],
       ["a", "pass"],
     ]);
-    expect(data.setDecision.mock.calls.filter((c) => c[1] === "pass")).toHaveLength(1);
   });
-  it("a failed earlier write doesn't stop the latest one", async () => {
+  it("a failure reports the last decision the server accepted", async () => {
+    data.setDecision.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
+    seedDecision("b", "like");
+    expect(await saveDecision("b", "pass")).toEqual({
+      outcome: "written",
+      confirmed: "pass",
+      final: true,
+    });
+    expect(await saveDecision("b", "like")).toEqual({
+      outcome: "failed",
+      confirmed: "pass",
+      final: true,
+    });
+    expect(confirmedDecision("b")).toBe("pass");
+  });
+  it("an earlier failure isn't final while a newer save is queued", async () => {
     const like = deferred();
     data.setDecision.mockImplementationOnce(() => like.promise).mockResolvedValue(undefined);
-    const l = saveDecision("b", "like");
-    const x = saveDecision("b", "pass");
+    seedDecision("c", null);
+    const l = saveDecision("c", "like");
+    const x = saveDecision("c", "pass");
     like.reject(new Error("offline"));
-    await expect(l).rejects.toThrow("offline");
-    await x;
-    expect(data.setDecision).toHaveBeenLastCalledWith("b", "pass");
+    expect(await l).toEqual({ outcome: "failed", confirmed: null, final: false });
+    expect(await x).toEqual({ outcome: "written", confirmed: "pass", final: true });
+  });
+  it("seeds only the first time an apartment is seen", () => {
+    seedDecision("d", "like");
+    seedDecision("d", null);
+    expect(confirmedDecision("d")).toBe("like");
   });
   it("different apartments don't wait for each other", async () => {
     const slow = deferred();
     data.setDecision.mockImplementationOnce(() => slow.promise).mockResolvedValue(undefined);
-    void saveDecision("c", "like");
-    await saveDecision("d", "pass");
-    expect(data.setDecision).toHaveBeenCalledWith("d", "pass");
+    void saveDecision("e", "like");
+    await saveDecision("f", "pass");
+    expect(data.setDecision).toHaveBeenCalledWith("f", "pass");
     slow.resolve();
     await settled();
   });

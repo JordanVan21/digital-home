@@ -7,7 +7,7 @@ const data = vi.hoisted(() => ({ listUnits: vi.fn(), setDecision: vi.fn() }));
 vi.mock("./data", () => data);
 
 import { Shortlist } from "./Shortlist";
-import { settled } from "./saveQueue";
+import { resetSaveQueue, settled } from "./saveQueue";
 
 function setup() {
   const props = {
@@ -32,6 +32,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  resetSaveQueue();
   vi.useRealTimers();
   cleanup();
   vi.clearAllMocks();
@@ -56,6 +57,48 @@ describe("Shortlist decisions", () => {
     ]);
     expect(p.onLikedDelta.mock.calls).toEqual([[-1], [1]]);
     expect(screen.getByRole("button", { name: /Liked/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+  it("(A) Pass saves, then Like fails: the card shows pass, as the server has", async () => {
+    data.setDecision.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("offline"));
+    const p = setup();
+    await screen.findByText("9 Oak St");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Pass$/ }));
+      await settled();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^Like$/ }));
+      await settled();
+    });
+    expect(data.setDecision.mock.calls).toEqual([
+      ["a", "pass"],
+      ["a", "like"],
+    ]);
+    expect(screen.getByRole("button", { name: /Passed/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(p.onToast).toHaveBeenCalledWith("Couldn't change that. Try again.");
+    // −1 (to pass), +1 (to like), −1 (back to the server's pass): one fewer like overall.
+    expect(p.onLikedDelta.mock.calls).toEqual([[-1], [1], [-1]]);
+  });
+  it("an earlier flip failing while a newer one is queued changes nothing", async () => {
+    let fail!: (e: Error) => void;
+    data.setDecision
+      .mockImplementationOnce(() => new Promise<void>((_r, rej) => (fail = rej)))
+      .mockResolvedValue(undefined);
+    const p = setup();
+    await screen.findByText("9 Oak St");
+    fireEvent.click(screen.getByRole("button", { name: /^Pass$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Like$/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pass$/ }));
+    await act(async () => {
+      fail(new Error("offline"));
+      await settled();
+    });
+    expect(data.setDecision.mock.calls).toEqual([
+      ["a", "pass"],
+      ["a", "pass"],
+    ]);
+    expect(p.onToast).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Passed/ }).getAttribute("aria-pressed")).toBe("true");
   });
   it("a failed change goes back to the saved decision and the count follows", async () => {
     data.setDecision.mockRejectedValueOnce(new Error("offline"));

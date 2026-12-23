@@ -162,12 +162,13 @@ function Main({
       const wasLiked = card.decision === "like";
       deck.current?.requeue(card);
       if (wasLiked) likedDelta(-1);
-      saveDecision(card.id, null).catch(() => {
-        if (deck.current?.unqueue(card.id) && wasLiked) likedDelta(1);
-        setToast("Couldn't change that. Try again.");
+      void saveDecision(card.id, null).then((r) => {
+        // Only the last save for it decides; the deck then matches the server.
+        if (r.outcome === "failed" && r.final)
+          deck.current?.reconcile(card, r.confirmed, "Couldn't change that. Try again.");
       });
     },
-    [likedDelta, setToast],
+    [likedDelta],
   );
 
   return (

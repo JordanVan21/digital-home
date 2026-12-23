@@ -13,7 +13,7 @@ vi.mock("./data", () => data);
 
 import { createRef } from "react";
 import { ReviewDeck, type DeckHandle } from "./ReviewDeck";
-import { settled } from "./saveQueue";
+import { resetSaveQueue, settled } from "./saveQueue";
 
 function deferred() {
   let resolve!: () => void;
@@ -68,6 +68,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  resetSaveQueue();
   vi.useRealTimers();
   cleanup();
   vi.clearAllMocks();
@@ -380,13 +381,89 @@ describe("ordered saves and late failures", () => {
     expect(showing()).toBe("1 Elm Ave");
     expect(screen.getByText("3 left to review")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
-    let removed = false;
-    act(() => {
-      removed = p.ref.current!.unqueue("u1");
-    });
-    expect(removed).toBe(true);
+    // If that save fails for good, the deck goes back to what the server has (like).
+    act(() =>
+      p.ref.current!.reconcile(makeCard({ id: "u1", street: "1 Elm Ave" }), "like", "Couldn't change that. Try again."),
+    );
     expect(showing()).toBe("2 Elm Ave");
+    expect(p.ref.current!.decisionOf("u1")).toBe("like");
+    expect(p.onToast).toHaveBeenLastCalledWith("Couldn't change that. Try again.");
   });
+  it("(B) L in flight → U → X; L saves, X fails: shows the saved like, count matches", async () => {
+    const like = deferred();
+    data.setDecision
+      .mockImplementationOnce(() => like.promise)
+      .mockImplementationOnce(() => Promise.reject(new Error("offline")));
+    const p = setup();
+    await screen.findByText("1 Elm Ave");
+    key("l");
+    key("u");
+    key("x");
+    expect(showing()).toBe("2 Elm Ave");
+    await act(async () => {
+      like.resolve();
+      await settled();
+    });
+    // The undo was skipped; the server has "like", so the deck shows like (not unreviewed).
+    expect(data.setDecision.mock.calls).toEqual([
+      ["u1", "like"],
+      ["u1", "pass"],
+    ]);
+    expect(p.ref.current!.decisionOf("u1")).toBe("like");
+    expect(showing()).toBe("2 Elm Ave");
+    expect(screen.getByText("2 left to review")).toBeTruthy();
+    const likes = vi.mocked(p.onLikedDelta).mock.calls.reduce((a, [d]) => a + d, 0);
+    expect(likes).toBe(1);
+    expect(p.onToast).toHaveBeenCalledWith("Couldn't save that. Try again.");
+    // Undo now undoes the like the server has.
+    key("u");
+    expect(showing()).toBe("1 Elm Ave");
+  });
+});
+
+/** Small seeded generator so a failing sequence can be replayed. */
+function rng(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t >>> 0) % 4294967296) / 4294967296;
+  };
+}
+
+describe("property: the deck ends where the server is", () => {
+  it("random L/U/X with random save failures always settles to the last written decision", async () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const random = rng(seed);
+      const server = new Map<string, "like" | "pass" | null>();
+      data.setDecision.mockImplementation(async (id: string, d: "like" | "pass" | null) => {
+        // Settle after a few ticks so writes overlap with later key presses.
+        for (let i = Math.floor(random() * 3); i > 0; i--) await Promise.resolve();
+        if (random() < 0.35) throw new Error("offline");
+        server.set(id, d);
+      });
+      const p = setup();
+      await screen.findByText("1 Elm Ave");
+      for (let step = 0; step < 14; step++) {
+        const r = random();
+        key(r < 0.4 ? "l" : r < 0.7 ? "x" : "u");
+        if (random() < 0.5) await act(async () => Promise.resolve());
+      }
+      await act(() => settled());
+      const ids = ["u1", "u2", "u3"];
+      for (const id of ids)
+        expect([seed, id, p.ref.current!.decisionOf(id)]).toEqual([seed, id, server.get(id) ?? null]);
+      const likes = vi.mocked(p.onLikedDelta).mock.calls.reduce((a, [d]) => a + d, 0);
+      expect([seed, likes]).toEqual([seed, ids.filter((id) => server.get(id) === "like").length]);
+      const unreviewed = ids.filter((id) => !server.get(id)).length;
+      if (unreviewed)
+        expect(screen.getByText(unreviewed === 1 ? "1 left to review" : `${unreviewed} left to review`)).toBeTruthy();
+      cleanup();
+      resetSaveQueue();
+      vi.clearAllMocks();
+    }
+  });
+
 });
 
 describe("load more failures", () => {
@@ -420,6 +497,30 @@ describe("load more failures", () => {
     expect(data.listUnits).toHaveBeenCalledTimes(4);
     expect(data.listUnits).toHaveBeenLastCalledWith("s1", { decision: "unreviewed" }, { limit: 50, cursor });
     expect(showing()).toBe("3 Elm Ave");
+  });
+  it("doesn't stack retries when the deck changes during the 3 s wait", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    data.listUnits
+      .mockResolvedValueOnce({ units: cards(3), total: 6, nextCursor: { sort: "k", id: "u3" } })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("offline"));
+    setup();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(data.listUnits).toHaveBeenCalledTimes(2);
+    // Each decision re-runs the refill check while the retry is waiting.
+    key("x");
+    key("x");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(data.listUnits).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(data.listUnits).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
   });
   it("clears the pending retry when it unmounts", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

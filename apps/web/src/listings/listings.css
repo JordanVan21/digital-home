@@ -1046,21 +1046,21 @@
     border-radius: 22px 22px 0 0;
     padding: 20px 20px calc(20px + env(safe-area-inset-bottom));
   }
+  /* Sticky so it stays in reach while the sheet's content scrolls. */
   .sheet-close {
     display: flex;
-    position: absolute;
-    top: 12px;
-    right: 12px;
+    position: sticky;
+    top: 0;
+    float: right;
+    z-index: 1;
+    margin: -4px -4px 0 8px;
     width: 40px;
     height: 40px;
     border-radius: 50%;
     align-items: center;
     justify-content: center;
-    background: var(--glass-inset);
+    background: var(--glass-fill-strong);
     border: 1px solid var(--line);
-  }
-  .listings-popover h2 {
-    padding-right: 48px;
   }
   .sheet-scrim {
     display: block;

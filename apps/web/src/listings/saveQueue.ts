@@ -1,41 +1,72 @@
 import { setDecision } from "./data";
 
-type Decision = "like" | "pass" | null;
+export type Decision = "like" | "pass" | null;
+export type SaveResult = {
+  /** written: saved. skipped: replaced by a newer decision before its turn. failed: not saved. */
+  outcome: "written" | "skipped" | "failed";
+  /** The decision the server has now (the last one written successfully). */
+  confirmed: Decision;
+  /** False when a newer save for this apartment is still queued; its result settles things. */
+  final: boolean;
+};
 
-const chains = new Map<string, Promise<void>>();
+const chains = new Map<string, Promise<SaveResult>>();
 const latest = new Map<string, number>();
+const confirmed = new Map<string, Decision>();
 let seq = 0;
+
+/** Records what the server says about an apartment the first time it's seen. */
+export function seedDecision(unitId: string, decision: Decision): void {
+  if (!confirmed.has(unitId)) confirmed.set(unitId, decision);
+}
+
+/** The server-confirmed decision we know of (null if never seen or unreviewed). */
+export const confirmedDecision = (unitId: string): Decision =>
+  confirmed.get(unitId) ?? null;
 
 /**
  * Saves a decision for one apartment, after any earlier save for it has settled.
- * Writes for the same apartment never overlap, and a queued write that has
- * already been replaced by a newer intent is skipped, so the last decision the
- * user made is always the last one written. Shared by the deck and the shortlist.
+ * Writes for the same apartment never overlap, and a queued write already replaced
+ * by a newer intent is skipped, so the last decision the user made is the last one
+ * written. Never rejects: callers reconcile to `confirmed` when a final save fails.
+ * Shared by the deck, the shortlist and "Review again".
  */
-export function saveDecision(unitId: string, decision: Decision): Promise<void> {
+export function saveDecision(unitId: string, decision: Decision): Promise<SaveResult> {
   const mine = ++seq;
   latest.set(unitId, mine);
-  const before = chains.get(unitId);
-  // Nothing in flight for this apartment: write now. Otherwise wait for it.
-  const run = before
-    ? before
-        .catch(() => undefined)
-        .then(() =>
-          latest.get(unitId) === mine ? setDecision(unitId, decision) : undefined,
-        )
-    : Promise.resolve(setDecision(unitId, decision));
-  chains.set(unitId, run);
-  const done = () => {
-    if (chains.get(unitId) === run) {
-      chains.delete(unitId);
-      latest.delete(unitId);
+  const result = (outcome: SaveResult["outcome"]): SaveResult => ({
+    outcome,
+    confirmed: confirmedDecision(unitId),
+    final: latest.get(unitId) === mine,
+  });
+  const write = async (): Promise<SaveResult> => {
+    if (latest.get(unitId) !== mine) return result("skipped");
+    try {
+      await setDecision(unitId, decision);
+      confirmed.set(unitId, decision);
+      return result("written");
+    } catch {
+      return result("failed");
     }
   };
-  run.then(done, done);
+  const before = chains.get(unitId);
+  // Nothing in flight for this apartment: write now. Otherwise wait for it.
+  const run = before ? before.then(write) : write();
+  chains.set(unitId, run);
+  void run.then(() => {
+    if (chains.get(unitId) === run) chains.delete(unitId);
+  });
   return run;
 }
 
 /** Resolves once every queued save has settled (for tests). */
 export async function settled(): Promise<void> {
-  while (chains.size) await Promise.allSettled([...chains.values()]);
+  while (chains.size) await Promise.all([...chains.values()]);
+}
+
+/** Forgets everything (for tests). */
+export function resetSaveQueue(): void {
+  chains.clear();
+  latest.clear();
+  confirmed.clear();
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Heart, ImageOff, X } from "lucide-react";
 import { listUnits, type Cursor, type UnitCard } from "./data";
-import { saveDecision } from "./saveQueue";
+import { saveDecision, seedDecision, type SaveResult } from "./saveQueue";
 import { ANY_CITY, FIRST_CITY, OTHER_CITIES } from "./cities";
 import {
   centerName,
@@ -49,6 +49,7 @@ function useSection(
     setS({ units: [], total: 0, cursor: null, status: "loading" });
     try {
       const p = await listUnits(searchId, JSON.parse(key), { limit: 50 });
+      for (const u of p.units) seedDecision(u.id, u.decision);
       if (g !== gen.current) return;
       setS({ units: p.units, total: p.total, cursor: p.nextCursor, status: "ready" });
     } catch {
@@ -66,6 +67,7 @@ function useSection(
     busy.current = true;
     try {
       const p = await listUnits(searchId, JSON.parse(key), { limit: 50, cursor: s.cursor });
+      for (const u of p.units) seedDecision(u.id, u.decision);
       if (g !== gen.current) return;
       setS((x) => {
         const have = new Set(x.units.map((u) => u.id));
@@ -111,14 +113,11 @@ function Card({
 }: {
   card: UnitCard;
   centerLabel: string;
-  onChange: (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => Promise<boolean>;
+  onChange: (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => Promise<SaveResult>;
   onRevert: (card: UnitCard, from: "like" | "pass", to: "like" | "pass") => void;
   onReviewAgain: (card: UnitCard) => void;
 }) {
   const [decision, setLocal] = useState(card.decision ?? "like");
-  // The last decision the server confirmed, and the latest flip (only it may roll back).
-  const confirmed = useRef(decision);
-  const flips = useRef(0);
   const [note, setNote] = useState<string | null>(null);
   const [photo, setPhoto] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -130,17 +129,17 @@ function Card({
   }, [note]);
   const choose = async (next: "like" | "pass") => {
     if (next === decision) return;
-    const mine = ++flips.current;
     setLocal(next);
     setNote(next === "like" ? "Moved to Liked" : "Moved to Passed");
-    const ok = await onChange(card, next, decision);
-    if (mine !== flips.current) return;
-    if (ok) confirmed.current = next;
-    else {
-      onRevert(card, next, confirmed.current);
-      setLocal(confirmed.current);
-      setNote(null);
-    }
+    const r = await onChange(card, next, decision);
+    // Only the last queued save decides; then the card shows what the server has.
+    if (r.outcome !== "failed" || !r.final) return;
+    const server = r.confirmed;
+    // Unreviewed on the server (e.g. after "Review again"): nothing to show here.
+    if (server === null || server === next) return;
+    onRevert(card, next, server);
+    setLocal(server);
+    setNote(null);
   };
   const price = formatPrice(card);
   const ads = sortedAds(card);
@@ -264,7 +263,7 @@ function Grid({
 }: {
   section: ReturnType<typeof useSection>;
   centerLabel: string;
-  onChange: (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => Promise<boolean>;
+  onChange: (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => Promise<SaveResult>;
   onRevert: (card: UnitCard, from: "like" | "pass", to: "like" | "pass") => void;
   onReviewAgain: (card: UnitCard) => void;
   endText: string;
@@ -352,13 +351,10 @@ export function Shortlist({
     async (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => {
       // The header's liked count follows the flip; the sections update on reload.
       if (prev !== next) onLikedDelta(next === "like" ? 1 : -1);
-      try {
-        await saveDecision(card.id, next);
-        return true;
-      } catch {
+      const r = await saveDecision(card.id, next);
+      if (r.outcome === "failed" && r.final && r.confirmed !== null && r.confirmed !== next)
         onToast("Couldn't change that. Try again.");
-        return false;
-      }
+      return r;
     },
     [onToast, onLikedDelta],
   );
