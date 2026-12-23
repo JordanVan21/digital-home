@@ -110,6 +110,12 @@ describe("parseArgs", () => {
     ])
       expect(() => parseArgs(bad)).toThrow(UsageError);
   });
+  it("parses split with --dry-run", () => {
+    expect(parseArgs(["split"])).toEqual({ kind: "split", dryRun: false, deadlineMinutes: 360 });
+    expect(parseArgs(["split", "--dry-run"])).toEqual({ kind: "split", dryRun: true, deadlineMinutes: 360 });
+    for (const bad of [["split", "--limit", "3"], ["split", "x"], ["split", "--force"]])
+      expect(() => parseArgs(bad)).toThrow(UsageError);
+  });
   it("parses ingest and --skip", () => {
     expect(parseArgs(["ingest", "f.json", "--source", "zillow"])).toEqual({
       kind: "ingest",
@@ -261,6 +267,26 @@ describe("execute dedupe", () => {
     expect(r.exitCode).toBe(1);
     expect(r.dedupe?.stopped).toMatch(/^Craigslist is busy/);
     expect(merge).not.toHaveBeenCalled();
+  });
+});
+
+describe("execute split", () => {
+  it("a real pass holds every source's lock and refuses while one is busy; a dry run takes none", async () => {
+    const { lock, events } = fakeLock();
+    const r = await execute({ kind: "split", dryRun: false, deadlineMinutes: 360 }, deps({ lock, photoGapMs: 0 }).d);
+    expect(r).toMatchObject({ exitCode: 0, split: { dryRun: false, counts: { checked: 0 } } });
+    expect(events).toEqual(["acquire craigslist split", "release craigslist"]);
+
+    const dry = fakeLock();
+    await execute({ kind: "split", dryRun: true, deadlineMinutes: 360 }, deps({ lock: dry.lock, photoGapMs: 0 }).d);
+    expect(dry.events).toEqual([]);
+
+    const busy = await execute(
+      { kind: "split", dryRun: false, deadlineMinutes: 360 },
+      deps({ lock: fakeLock(["craigslist"]).lock }).d,
+    );
+    expect(busy.exitCode).toBe(1);
+    expect(busy.split?.stopped).toMatch(/^Craigslist is busy/);
   });
 });
 

@@ -10,6 +10,7 @@ import {
   type BackfillResult,
 } from "./backfill";
 import { dedupeUnits, type DedupeCounts, type DedupeResult } from "./dedupe";
+import { spaced, splitUnits, type SplitResult } from "./split";
 import { SourceBusyError, type SourceLock } from "./lock";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
 import {
@@ -49,6 +50,12 @@ export type Command =
       /** Most pairs to merge (or report) in this pass. */
       limit?: number;
       deadlineMinutes: number;
+    }
+  | {
+      kind: "split";
+      /** Only report how units would split. */
+      dryRun: boolean;
+      deadlineMinutes: number;
     };
 
 /** Postings a `backfill-details` pass looks at unless `--limit` says otherwise. */
@@ -60,6 +67,7 @@ export const USAGE = `Usage:
   listings ingest --skip <source> --reason "<text>"
   listings backfill-details [--limit <n>] [--source <source>] [--deadline-minutes <n>]
   listings dedupe [--dry-run] [--limit <n>]
+  listings split [--dry-run]
 Sources: ${LISTING_SOURCES.join(", ")}`;
 
 export class UsageError extends Error {
@@ -114,9 +122,15 @@ export function parseArgs(argv: string[]): Command {
   flags.delete("complete");
 
   const dryRun = flags.has("dry-run");
-  if (dryRun && name !== "dedupe")
-    throw new UsageError("--dry-run is only for dedupe");
+  if (dryRun && name !== "dedupe" && name !== "split")
+    throw new UsageError("--dry-run is only for dedupe and split");
   flags.delete("dry-run");
+
+  if (name === "split") {
+    if (positional.length > 0 || flags.size > 0)
+      throw new UsageError("split takes only --dry-run");
+    return { kind: "split", dryRun, deadlineMinutes };
+  }
 
   if (name === "dedupe") {
     const rawLimit = flags.get("limit");
@@ -214,6 +228,8 @@ export type RunDeps = {
    * rejects with SourceBusyError when another job holds it. Omitted: no locking.
    */
   lock?: (source: ListingSource, command: string) => Promise<SourceLock>;
+  /** Gap between photo fetches in `split`; tests set 0. */
+  photoGapMs?: number;
 };
 
 export type RunResult = {
@@ -223,6 +239,8 @@ export type RunResult = {
   backfill?: BackfillResult;
   /** Only for `dedupe`. */
   dedupe?: DedupeResult;
+  /** Only for `split`. */
+  split?: SplitResult;
 };
 
 const sum = (o: Record<string, number | undefined>) =>
@@ -441,46 +459,89 @@ const emptyDedupeCounts = (): DedupeCounts => ({
 });
 
 /**
- * `dedupe` reads no source site, but a real pass rewrites units, so it holds every
- * source's lock: no scrape or backfill can attach a posting to a unit mid-merge, and
- * it refuses to start while one runs. A dry run changes nothing and takes no lock.
+ * `dedupe` and `split` read no source site, but a real pass rewrites units, so it holds
+ * every source's lock: no scrape or backfill can attach a posting to a unit mid-change,
+ * and it refuses to start while one runs (`busy` gets the holder's message). A dry run
+ * changes nothing and takes no lock.
  */
-async function dedupeLocked(
-  cmd: Extract<Command, { kind: "dedupe" }>,
+async function withWriteLocks(
   deps: RunDeps,
+  command: string,
+  dryRun: boolean,
+  busy: (message: string) => RunResult,
+  run: () => Promise<RunResult>,
 ): Promise<RunResult> {
-  const sources = cmd.dryRun
-    ? []
-    : [...new Set(deps.adapters.map((a) => a.source))];
+  const sources = dryRun ? [] : [...new Set(deps.adapters.map((a) => a.source))];
   const held: SourceLock[] = [];
   try {
     for (const source of sources) {
       try {
-        if (deps.lock) held.push(await deps.lock(source, "dedupe"));
+        if (deps.lock) held.push(await deps.lock(source, command));
       } catch (err) {
         if (!(err instanceof SourceBusyError)) throw err;
-        const dedupe: DedupeResult = {
-          dryRun: false,
-          pairs: [],
-          counts: emptyDedupeCounts(),
-          stopped: err.message,
-        };
-        return { rows: [], exitCode: 1, dedupe };
+        return busy(err.message);
       }
     }
-    const dedupe = await dedupeUnits(deps.repo, {
-      dryRun: cmd.dryRun,
-      ...(cmd.limit === undefined ? {} : { limit: cmd.limit }),
-    });
-    return { rows: [], exitCode: dedupe.stopped ? 1 : 0, dedupe };
+    return await run();
   } finally {
     for (const l of held) await l.release();
   }
 }
 
+const dedupeLocked = (cmd: Extract<Command, { kind: "dedupe" }>, deps: RunDeps) =>
+  withWriteLocks(
+    deps,
+    "dedupe",
+    cmd.dryRun,
+    (stopped) => ({
+      rows: [],
+      exitCode: 1,
+      dedupe: { dryRun: false, pairs: [], counts: emptyDedupeCounts(), stopped },
+    }),
+    async () => {
+      const dedupe = await dedupeUnits(deps.repo, {
+        dryRun: cmd.dryRun,
+        ...(cmd.limit === undefined ? {} : { limit: cmd.limit }),
+      });
+      return { rows: [], exitCode: dedupe.stopped ? 1 : 0, dedupe };
+    },
+  );
+
+/** Photo fetches during `split` (images.craigslist.org) start at least this far apart. */
+export const SPLIT_PHOTO_GAP_MS = 1000;
+
+const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
+  withWriteLocks(
+    deps,
+    "split",
+    cmd.dryRun,
+    (stopped) => ({
+      rows: [],
+      exitCode: 1,
+      split: {
+        dryRun: false,
+        units: [],
+        counts: { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0 },
+        stopped,
+      },
+    }),
+    async () => {
+      const split = await splitUnits(
+        {
+          repo: deps.repo,
+          hashPhoto: spaced(deps.hashPhoto, deps.photoGapMs ?? SPLIT_PHOTO_GAP_MS),
+          searches: await deps.repo.activeSearches(),
+        },
+        { dryRun: cmd.dryRun },
+      );
+      return { rows: [], exitCode: 0, split };
+    },
+  );
+
 export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
   if (cmd.kind === "backfill") return backfillLocked(cmd, deps);
   if (cmd.kind === "dedupe") return dedupeLocked(cmd, deps);
+  if (cmd.kind === "split") return splitLocked(cmd, deps);
   const searches = await deps.repo.activeSearches();
   const clock = deps.clock ?? Date.now;
   const rows: RunRow[] = [];

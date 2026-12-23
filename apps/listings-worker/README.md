@@ -14,6 +14,7 @@ pnpm listings ingest results.json --source zillow [--complete]
 pnpm listings ingest --skip zillow --reason "blocked by captcha"
 pnpm listings backfill-details [--limit 100] [--source craigslist]
 pnpm listings dedupe [--dry-run] [--limit 50]
+pnpm listings split [--dry-run]
 pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 ```
 
@@ -55,6 +56,19 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   filled, then the unit deleted). It prints one line per pair, `score  kept <= merged`,
   and the totals. `--dry-run` only prints; `--limit` caps the pairs. A real pass holds
   every source's lock (it refuses while a scrape runs); a dry run takes none.
+- **split** (AGE-23) re-checks units that have no address identity (no fingerprint)
+  and hold 2+ postings: until AGE-23 a shared city-level map pin merged unrelated ads,
+  by a `geo:` fingerprint or by pin + price. The anchor is the oldest posting with the
+  most data; every other posting must match the anchor (or the anchor of a group formed
+  so far) under the current `matchScore`. A posting stores no street of its own, so only
+  a photo match keeps it; first photos are hashed (images.craigslist.org, ≥ 1 s apart;
+  the unit's own lead photo hash is reused). Each other group becomes a new unit at the
+  unit's pin, with unknown beds/baths/size, and gets search matches from
+  `evaluateCriteria`. Reviews stay on the kept unit. `--dry-run` prints the groups.
+  Locks as `dedupe` does.
+- **Merges need evidence (AGE-23).** `matchScore` caps a pair below the threshold unless
+  both streets are known and the same (suffix-tolerant) or the photos match (Hamming
+  ≤ 10). Fingerprints are address keys only; a map pin never is one.
 - **One Craigslist job at a time.** `once` (per search, for the Craigslist source) and
   `backfill-details` take a cross-process lock, `~/Library/Caches/digital-home/craigslist.lock`
   (`{pid, command, startedAt}`, created exclusively, removed on exit, error, SIGINT or

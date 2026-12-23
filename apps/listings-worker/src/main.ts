@@ -5,6 +5,7 @@
 //   pnpm listings ingest --skip <src> --reason "<text>"
 //   pnpm listings backfill-details [--limit N] [--source <src>]   re-read detail pages of postings without photos
 //   pnpm listings dedupe [--dry-run] [--limit N]                  merge duplicate units (AGE-22)
+//   pnpm listings split [--dry-run]                               split units holding unrelated ads (AGE-23)
 // Runs on the Mac with the service-role key (never in a client). See README.md.
 // Exit codes: 0 ok; 1 a run was recorded as failed; 2 usage error (nothing recorded);
 // 3 crashed or hit the hard deadline (a run may not have been recorded).
@@ -13,6 +14,7 @@ import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { formatBackfill } from "./backfill";
 import { formatDedupe } from "./dedupe";
+import { formatSplit } from "./split";
 import { geocode } from "./geocode";
 import { acquireSourceLock } from "./lock";
 import { stamp, trimLog } from "./logs";
@@ -58,7 +60,7 @@ try {
     );
   }
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { rows, exitCode, backfill, dedupe } = await execute(cmd, {
+  const { rows, exitCode, backfill, dedupe, split } = await execute(cmd, {
     repo: createSupabaseRepository(db),
     adapters: [craigslistAdapter],
     geocode,
@@ -68,6 +70,7 @@ try {
   });
   if (backfill) console.log(formatBackfill(backfill));
   else if (dedupe) console.log(formatDedupe(dedupe));
+  else if (split) console.log(formatSplit(split));
   else console.log(rows.length ? formatTable(rows) : "No active searches.");
   finish(exitCode);
 } catch (err) {

@@ -508,6 +508,65 @@ export function runRepositoryContract(
       ).toBe(id);
     });
 
+    it("unitsToSplit lists address-less units with 2+ postings; movePostings and setUnitLead (AGE-23)", async () => {
+      await setup();
+      const at = { lat: BASE.lat + 8, lon: BASE.lon };
+      const a = posting({ location: at, street: null, photos: ["https://fixture.test/a.jpg"] });
+      const u = await h.repo.createUnit(a, null, TOP_BIT_HASH);
+      await h.repo.upsertPosting(u, a);
+      const b = posting({ location: at, street: null, photos: [], priceCents: 199000 });
+      await h.repo.upsertPosting(u, b);
+      const single = await h.repo.createUnit(posting({ location: at, street: null }), null, null);
+      await h.repo.upsertPosting(single, posting({ location: at, street: null }));
+      const withFp = await h.repo.createUnit(posting({ location: at }), fp("split-fp"), null);
+      await h.repo.upsertPosting(withFp, posting({ location: at }));
+      await h.repo.upsertPosting(withFp, posting({ location: at }));
+
+      const list = await h.repo.unitsToSplit({ fixtures: true });
+      const ids = list.map((x) => x.unit.id);
+      expect(ids).toContain(u);
+      expect(ids).not.toContain(single);
+      expect(ids).not.toContain(withFp);
+      const mine = list.find((x) => x.unit.id === u)!;
+      expect(mine.unit).toMatchObject({
+        id: u,
+        lat: at.lat,
+        lon: at.lon,
+        city: "Fixtureville",
+        region: "CA",
+        postal: "00000",
+        primaryPhoto: "https://fixture.test/a.jpg",
+        photoHash: TOP_BIT_HASH,
+      });
+      expect(mine.postings.map((x) => x.sourceListingId)).toEqual([
+        a.sourceListingId,
+        b.sourceListingId,
+      ]);
+      expect(mine.postings[0]).toMatchObject({
+        unitId: u,
+        source: "fixture",
+        url: a.url,
+        title: a.title,
+        priceCents: 250000,
+        photos: ["https://fixture.test/a.jpg"],
+        flags: [],
+        raw: a.raw,
+      });
+      expect(mine.postings[1]).toMatchObject({ priceCents: 199000, photos: [] });
+      expect(mine.postings[0]!.firstSeenAt).toBeInstanceOf(Date);
+      expect((await h.repo.unitsToSplit()).map((x) => x.unit.id)).not.toContain(u);
+
+      const v = await h.repo.createUnit(b, null, null);
+      const bId = mine.postings[1]!.id;
+      expect(await h.repo.movePostings(u, v, [bId])).toBe(1);
+      expect(await h.repo.movePostings(u, v, [bId])).toBe(0); // only postings still on `u` move
+      expect((await h.repo.postingBySourceId("fixture", b.sourceListingId))?.unitId).toBe(v);
+      expect((await h.repo.postingBySourceId("fixture", a.sourceListingId))?.unitId).toBe(u);
+
+      await h.repo.setUnitLead(u, { primaryPhoto: "https://fixture.test/z.jpg", photoHash: 5n, priceCents: 123400 });
+      expect(await h.repo.unitById(u)).toMatchObject({ photoHash: 5n, priceCents: 123400 });
+    });
+
     it("recordMatch upserts per (search, unit)", async () => {
       await setup();
       const id = await h.repo.createUnit(posting(), fp("match"), null);

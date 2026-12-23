@@ -81,6 +81,27 @@ export type DedupeUnit = UnitCandidate & {
   firstSeenAt: Date;
 };
 
+/** A posting as stored. It keeps no beds, baths, size, street or pin of its own: those live on its unit. */
+export type StoredPosting = {
+  id: string;
+  unitId: string;
+  source: ListingSource;
+  sourceListingId: string;
+  url: string;
+  title: string;
+  priceCents: number | null;
+  photos: string[];
+  flags: string[];
+  raw: unknown;
+  firstSeenAt: Date;
+};
+
+/** A unit the split pass re-checks, with its postings oldest first. */
+export type UnitToSplit = {
+  unit: DedupeUnit & { region: string | null; primaryPhoto: string | null };
+  postings: StoredPosting[];
+};
+
 /** Rows `mergeUnits` moved from the dropped unit onto the kept one. */
 export type MergeCounts = { postings: number; matches: number; reviews: number };
 
@@ -166,6 +187,23 @@ export interface ListingRepository {
    * fixture paired with a real unit.
    */
   mergeUnits(keepId: string, dropId: string): Promise<MergeCounts>;
+  /**
+   * Units without an address identity (no fingerprint) holding 2+ postings: the ones a
+   * pin fingerprint or a pin+price match may have filled with unrelated ads (AGE-23).
+   * Real units only, or with `fixtures` only test fixtures (for contract tests).
+   */
+  unitsToSplit(opts?: { fixtures?: boolean }): Promise<UnitToSplit[]>;
+  /** Move those of `postingIds` still on `fromUnitId` to `toUnitId`; returns how many moved. */
+  movePostings(
+    fromUnitId: string,
+    toUnitId: string,
+    postingIds: string[],
+  ): Promise<number>;
+  /** Overwrite the unit's lead photo (with its hash) and price, e.g. after a split. */
+  setUnitLead(
+    unitId: string,
+    lead: { primaryPhoto: string | null; photoHash: bigint | null; priceCents: number | null },
+  ): Promise<void>;
   geocodeCache: GeocodeCache;
 }
 
@@ -841,6 +879,116 @@ export function createSupabaseRepository(
       return row ? toDedupeUnit(row) : null;
     },
 
+    async unitsToSplit(opts = {}) {
+      const PAGE = 1000;
+      const units: (DedupeRow & { region: string | null; primary_photo: string | null })[] = [];
+      for (;;) {
+        const from = units.length;
+        const batch = ok(
+          await retry("unitsToSplit", () =>
+            db
+              .from("listing_units")
+              .select(`${DEDUPE_COLS}, region, primary_photo`)
+              .is("fingerprint", null)
+              .eq("is_fixture", opts.fixtures ?? false)
+              .order("id", { ascending: true })
+              .range(from, from + PAGE - 1),
+          ),
+        ) as unknown as typeof units;
+        units.push(...batch);
+        if (batch.length < PAGE) break;
+      }
+      type Row = {
+        id: string;
+        unit_id: string;
+        source: ListingSource;
+        source_listing_id: string;
+        url: string | null;
+        title: string | null;
+        price_cents: number | null;
+        photos: string[] | null;
+        flags: string[] | null;
+        raw: unknown;
+        first_seen_at: string;
+      };
+      const postings: Row[] = [];
+      // Ids go in the URL, so ask in chunks.
+      for (let i = 0; i < units.length; i += 100) {
+        const ids = units.slice(i, i + 100).map((u) => u.id);
+        for (let from = 0; ; from += PAGE) {
+          const batch = ok(
+            await retry("unitsToSplit", () =>
+              db
+                .from("listing_postings")
+                .select(
+                  "id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at",
+                )
+                .in("unit_id", ids)
+                .order("first_seen_at", { ascending: true })
+                .order("id", { ascending: true })
+                .range(from, from + PAGE - 1),
+            ),
+          ) as unknown as Row[];
+          postings.push(...batch);
+          if (batch.length < PAGE) break;
+        }
+      }
+      const byUnit = new Map<string, StoredPosting[]>();
+      for (const r of postings) {
+        const list = byUnit.get(r.unit_id) ?? [];
+        list.push({
+          id: r.id,
+          unitId: r.unit_id,
+          source: r.source,
+          sourceListingId: r.source_listing_id,
+          url: r.url ?? "",
+          title: r.title ?? "",
+          priceCents: r.price_cents,
+          photos: r.photos ?? [],
+          flags: r.flags ?? [],
+          raw: r.raw,
+          firstSeenAt: new Date(r.first_seen_at),
+        });
+        byUnit.set(r.unit_id, list);
+      }
+      return units
+        .filter((u) => (byUnit.get(u.id)?.length ?? 0) > 1)
+        .map((u) => ({
+          unit: { ...toDedupeUnit(u), region: u.region, primaryPhoto: u.primary_photo },
+          postings: byUnit.get(u.id)!,
+        }));
+    },
+
+    async movePostings(fromUnitId, toUnitId, postingIds) {
+      if (postingIds.length === 0) return 0;
+      const rows = ok(
+        await retry("movePostings", () =>
+          db
+            .from("listing_postings")
+            .update({ unit_id: toUnitId })
+            .eq("unit_id", fromUnitId)
+            .in("id", postingIds)
+            .select("id"),
+        ),
+      ) as { id: string }[];
+      return rows.length;
+    },
+
+    async setUnitLead(unitId, lead) {
+      ok(
+        await retry("setUnitLead", () =>
+          db
+            .from("listing_units")
+            .update({
+              primary_photo: lead.primaryPhoto,
+              photo_hash: hashToWire(lead.photoHash),
+              price_cents: lead.priceCents,
+            })
+            .eq("id", unitId),
+        ),
+      );
+    },
+
     async mergeUnits(keepId, dropId) {
       // One transaction in Postgres; a retry after a lost response fails on the missing
       // dropped unit, which the caller sees as an error rather than a double merge.
@@ -868,6 +1016,7 @@ type MemUnit = {
   street: string | null;
   unit: string | null;
   city: string | null;
+  region: string | null;
   postal: string | null;
   lat: number | null;
   lon: number | null;
@@ -887,6 +1036,7 @@ type MemPosting = {
   source: ListingSource;
   sourceListingId: string;
   priceCents: number | null;
+  firstSeenAt: number;
   lastSeenAt: number;
 };
 
@@ -1082,6 +1232,7 @@ export function createMemoryRepository(
         street: p.street,
         unit: p.unit,
         city: p.city,
+        region: p.region,
         postal: p.postal,
         lat: p.location?.lat ?? null,
         lon: p.location?.lon ?? null,
@@ -1129,6 +1280,7 @@ export function createMemoryRepository(
         source: p.source,
         sourceListingId: p.sourceListingId,
         priceCents: price,
+        firstSeenAt: existing?.firstSeenAt ?? now().getTime(),
         lastSeenAt: now().getTime(),
       });
       return { postingId: id, priceChanged };
@@ -1303,6 +1455,59 @@ export function createMemoryRepository(
       return u ? dedupeUnit(u) : null;
     },
 
+    async unitsToSplit(opts = {}) {
+      const out: UnitToSplit[] = [];
+      for (const u of units.values()) {
+        if (u.fingerprint !== null) continue;
+        if (fixtureUnits.has(u.id) !== (opts.fixtures ?? false)) continue;
+        const own = [...postings.values()]
+          .filter((p) => p.unitId === u.id)
+          .sort((a, b) => a.firstSeenAt - b.firstSeenAt);
+        if (own.length < 2) continue;
+        out.push({
+          unit: { ...dedupeUnit(u), region: u.region, primaryPhoto: u.primaryPhoto },
+          postings: own.map((p) => {
+            const meta = postingMeta.get(p.id)!;
+            return {
+              id: p.id,
+              unitId: p.unitId,
+              source: p.source,
+              sourceListingId: p.sourceListingId,
+              url: meta.url,
+              title: meta.title,
+              priceCents: p.priceCents,
+              photos: [...meta.photos],
+              flags: [...meta.flags],
+              raw: structuredClone(meta.raw),
+              firstSeenAt: new Date(p.firstSeenAt),
+            };
+          }),
+        });
+      }
+      return out;
+    },
+
+    async movePostings(fromUnitId, toUnitId, postingIds) {
+      if (!units.has(toUnitId)) throw new Error(`unknown unit ${toUnitId}`);
+      let n = 0;
+      for (const id of postingIds) {
+        const p = postings.get(id);
+        if (p && p.unitId === fromUnitId) {
+          p.unitId = toUnitId;
+          n++;
+        }
+      }
+      return n;
+    },
+
+    async setUnitLead(unitId, lead) {
+      const u = units.get(unitId);
+      if (!u) throw new Error(`unknown unit ${unitId}`);
+      u.primaryPhoto = lead.primaryPhoto;
+      u.photoHash = lead.photoHash === null ? null : BigInt.asUintN(64, lead.photoHash);
+      u.priceCents = lead.priceCents;
+    },
+
     async mergeUnits(keepId, dropId) {
       const k = units.get(keepId);
       const d = units.get(dropId);
@@ -1352,6 +1557,7 @@ export function createMemoryRepository(
       if (k.street === null) k.street = d.street;
       if (k.unit === null && streetsAgree) k.unit = d.unit;
       k.city ??= d.city;
+      k.region ??= d.region;
       k.postal ??= d.postal;
       if (k.lat === null && k.lon === null) {
         k.lat = d.lat;
