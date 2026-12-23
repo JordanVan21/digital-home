@@ -331,10 +331,10 @@ export interface ListingRepository {
   geocodeCache: GeocodeCache;
 }
 
-/** Today's date in the user's timezone: one scrape run per search/source per local day. */
 /** Error recorded on an attempt that never recorded a finish. */
 export const INTERRUPTED_RUN_ERROR = "interrupted (no finish recorded)";
 
+/** Today's date in the user's timezone: one scrape run per search/source per local day. */
 export function localRunDate(now: Date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Los_Angeles",

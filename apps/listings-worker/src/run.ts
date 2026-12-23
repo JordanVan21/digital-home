@@ -693,21 +693,23 @@ const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
     },
   );
 
+/** A `running` row this old is dead whatever deadline its process had: nothing legitimately runs 24 h. */
+export const STALE_RUN_AFTER_MS = 24 * 60 * 60_000;
+
 /**
  * Close attempts an earlier process left `running` (killed, crashed, laptop asleep). Anything
- * older than the run deadline is dead; and when we can take a source's lock, no live runner
+ * older than STALE_RUN_AFTER_MS is dead; and when we can take a source's lock, no live runner
  * holds it, so every `running` row of that source is dead. Returns how many were closed.
  */
 export async function closeStaleRuns(
   deps: RunDeps,
   sources: ListingSource[],
-  deadlineMinutes: number,
 ): Promise<number> {
   const clock = deps.clock ?? Date.now;
   let closed = 0;
   for (const source of sources) {
     let lock: SourceLock | undefined;
-    let cutoff = new Date(clock() - deadlineMinutes * 60_000);
+    let cutoff = new Date(clock() - STALE_RUN_AFTER_MS);
     if (deps.lock) {
       try {
         lock = await deps.lock(source, "close-stale-runs");
@@ -730,8 +732,7 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
     return executeCommand(cmd, deps);
   const sources =
     cmd.kind === "once" ? [...new Set(deps.adapters.map((a) => a.source))] : [cmd.source];
-  const deadline = cmd.kind === "skip" ? DEFAULT_DEADLINE_MINUTES : cmd.deadlineMinutes;
-  const staleClosed = await closeStaleRuns(deps, sources, deadline);
+  const staleClosed = await closeStaleRuns(deps, sources);
   const result = await executeCommand(cmd, deps);
   return staleClosed > 0 ? { ...result, staleClosed } : result;
 }

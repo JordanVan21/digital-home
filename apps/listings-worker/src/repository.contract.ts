@@ -918,11 +918,12 @@ export function runRepositoryContract(
     it("failStaleRuns closes only running attempts that began before the cutoff", async () => {
       await setup();
       const src = "apartments_com" as const;
+      await h.repo.failStaleRuns(src, new Date(Date.now() + 60_000)); // flush leftovers from earlier runs
       await h.repo.startRun(h.searchId, src);
       const done = await h.repo.startRun(h.searchId, src);
       await h.repo.finishRun(done, "ok", emptyRunCounts());
       expect(await h.repo.failStaleRuns(src, new Date(Date.now() - 3_600_000))).toBe(0);
-      expect(await h.repo.failStaleRuns(src, new Date(Date.now() + 60_000))).toBeGreaterThanOrEqual(1);
+      expect(await h.repo.failStaleRuns(src, new Date(Date.now() + 60_000))).toBe(1);
       expect(await h.repo.failStaleRuns(src, new Date(Date.now() + 60_000))).toBe(0);
       expect(await h.repo.ranOkToday(h.searchId, src)).toBe(true);
     });

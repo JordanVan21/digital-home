@@ -720,13 +720,18 @@ describe("stale running attempts (AGE-28)", () => {
     expect(repo.inspect().runs[0]!.status).toBe("running");
   });
 
-  it("closes a row older than the deadline even when the lock is busy", async () => {
+  it("with the lock busy, a 7-hour-old row is kept and a 25-hour-old one is closed", async () => {
     const { lock } = fakeLock(["craigslist"]);
-    const { d, repo } = deps({ lock, clock: () => minutes(361) });
-    await repo.startRun(SEARCH.id, "craigslist");
-    const r = await execute({ kind: "once", force: true, deadlineMinutes: 360 }, d);
-    expect(r.staleClosed).toBe(1);
-    expect(repo.inspect().runs[0]!.status).toBe("failed");
+    const seven = deps({ lock, clock: () => minutes(7 * 60) });
+    await seven.repo.startRun(SEARCH.id, "craigslist");
+    const r7 = await execute({ kind: "once", force: true, deadlineMinutes: 360 }, seven.d);
+    expect(r7.staleClosed).toBeUndefined();
+    expect(seven.repo.inspect().runs[0]!.status).toBe("running");
+    const day = deps({ lock, clock: () => minutes(25 * 60) });
+    await day.repo.startRun(SEARCH.id, "craigslist");
+    const r25 = await execute({ kind: "once", force: true, deadlineMinutes: 360 }, day.d);
+    expect(r25.staleClosed).toBe(1);
+    expect(day.repo.inspect().runs[0]!.status).toBe("failed");
   });
 
   it("ingest and --skip close stale rows of their source", async () => {
