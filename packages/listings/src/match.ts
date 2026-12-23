@@ -139,16 +139,15 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
   return clamp01(score);
 }
 
-/** Photos further apart than this (bits of 64) are clearly different pictures. */
-export const PHOTO_DIFFERENT_MIN_HAMMING = 24;
-
 /**
  * Whether what is known of the posting plainly contradicts the candidate: known, different
- * beds, baths, units, house-numbered streets or sizes (more than 10% apart), or photos that
- * are clearly different pictures. Missing facts never contradict; this is the "different"
- * half of matchScore, for callers that must not treat "no evidence" as "different" (AGE-24).
+ * beds, baths, units, house-numbered streets or sizes (more than 10% apart), the facts that
+ * cap matchScore at 0.3. Missing facts never contradict; this is the "different" half of
+ * matchScore, for callers that must not treat "no evidence" as "different" (AGE-24).
+ * Photos never contradict (AGE-25): a landlord reposting one plan leads with a different
+ * shot each time, so a different picture is no evidence of a different apartment.
  */
-export function contradicts(p: NormalizedPosting, photoHash: bigint | null, c: UnitCandidate): boolean {
+export function contradicts(p: NormalizedPosting, c: UnitCandidate): boolean {
   const differs = <T>(a: T | null, b: T | null) => a !== null && b !== null && a !== b;
   const street = (s: string | null) => {
     const n = s ? normalizeStreet(s) : "";
@@ -158,8 +157,6 @@ export function contradicts(p: NormalizedPosting, photoHash: bigint | null, c: U
   const ps = street(p.street);
   const cs = street(c.street);
   if (ps !== null && cs !== null && !sameStreet(ps, cs)) return true;
-  if (photoHash !== null && c.photoHash !== null && hammingDistance(photoHash, c.photoHash) > PHOTO_DIFFERENT_MIN_HAMMING)
-    return true;
   return (
     differs(p.beds, c.beds) ||
     differs(p.baths, c.baths) ||

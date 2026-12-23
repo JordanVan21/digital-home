@@ -308,17 +308,20 @@ describe("contradicts (AGE-24)", () => {
   });
   const post = (over: Partial<NormalizedPosting> = {}) => basePosting(over);
   it("missing facts never contradict", () => {
-    expect(contradicts(post({ beds: null, street: null }), null, cand({ beds: 2, street: "1 Oak St", photoHash: 5n }))).toBe(false);
+    expect(contradicts(post({ beds: null, street: null }), cand({ beds: 2, street: "1 Oak St", photoHash: 5n }))).toBe(false);
   });
-  it("known differing beds, baths, sizes, units, streets or clearly different photos do", () => {
-    expect(contradicts(post({ beds: 1 }), null, cand({ beds: 2 }))).toBe(true);
-    expect(contradicts(post({ baths: 1 }), null, cand({ baths: 2 }))).toBe(true);
-    expect(contradicts(post({ sqft: 500 }), null, cand({ sqft: 900 }))).toBe(true);
-    expect(contradicts(post({ unit: "2" }), null, cand({ unit: "3" }))).toBe(true);
-    expect(contradicts(post({ street: "2 Elm St" }), null, cand({ street: "1 Oak St" }))).toBe(true);
-    expect(contradicts(post(), 0n, cand({ photoHash: (1n << 40n) - 1n }))).toBe(true);
+  it("known differing beds, baths, sizes, units or streets do", () => {
+    expect(contradicts(post({ beds: 1 }), cand({ beds: 2 }))).toBe(true);
+    expect(contradicts(post({ baths: 1 }), cand({ baths: 2 }))).toBe(true);
+    expect(contradicts(post({ sqft: 500 }), cand({ sqft: 900 }))).toBe(true);
+    expect(contradicts(post({ unit: "2" }), cand({ unit: "3" }))).toBe(true);
+    expect(contradicts(post({ street: "2 Elm St" }), cand({ street: "1 Oak St" }))).toBe(true);
   });
-  it("the same street, near sizes and similar photos do not", () => {
-    expect(contradicts(post({ street: "1 Oak", sqft: 880 }), 0n, cand({ street: "1 Oak St", sqft: 900, photoHash: 3n }))).toBe(false);
+  it("the same street and near sizes do not", () => {
+    expect(contradicts(post({ street: "1 Oak", sqft: 880 }), cand({ street: "1 Oak St", sqft: 900 }))).toBe(false);
+  });
+  it("a different photo is not a contradiction: a repost often leads with another shot (AGE-25)", () => {
+    const p = post({ beds: 1, street: "1520 Branham Ln" });
+    expect(contradicts(p, cand({ beds: 1, street: "1520 Branham Ln", photoHash: (1n << 40n) - 1n }))).toBe(false);
   });
 });

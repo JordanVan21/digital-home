@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   emptyFacts,
+  factRank,
   factsFromRaw,
   reconcileUnitFacts,
   structuredFacts,
@@ -75,6 +76,46 @@ describe("reconcileUnitFacts", () => {
     expect(reconcileUnitFacts(f({ beds: 3 }), [f({ beds: 1 }), f({ beds: 2 })]).conflicts).toEqual([]);
     expect(reconcileUnitFacts(f({ beds: 3 }), [f({ beds: 1 }), f({ beds: 3 })]).conflicts).toEqual([]);
     expect(reconcileUnitFacts(f({ street: "1 Oak St" }), [f({ street: "1 Oak" })]).conflicts).toEqual([]);
+  });
+
+  // AGE-25: a recheck corrects postings' counts (facts_source "exact"); the unit follows.
+  const sourced = (over: Partial<PostingFacts>, src: Record<string, string>) => ({ ...f(over), factsSource: src });
+
+  it("corrects a known beds/baths/size to the sourced value every posting gives (AGE-25)", () => {
+    const { fill, correct, conflicts } = reconcileUnitFacts(f({ beds: 1, baths: 3, sqft: 700 }), [
+      sourced({ beds: 1, baths: 2.5, sqft: 650 }, { beds: "detail", baths: "exact", sqft: "detail" }),
+      sourced({ beds: 1, baths: 2.5 }, { beds: "detail", baths: "exact" }),
+    ]);
+    expect(correct).toEqual({ baths: 2.5, sqft: 650 });
+    expect(fill).toEqual({});
+    expect(conflicts).toEqual([]);
+  });
+
+  it("the highest-ranked source decides: an exact count outranks a structured one (AGE-25)", () => {
+    const r = reconcileUnitFacts(f({ baths: 2 }), [
+      sourced({ baths: 1.5 }, { baths: "exact" }),
+      sourced({ baths: 2 }, { baths: "structured" }),
+    ]);
+    expect(r.correct).toEqual({ baths: 1.5 });
+    expect(r.conflicts).toEqual([]);
+    // Top-ranked postings that disagree among themselves decide nothing.
+    const split = reconcileUnitFacts(f({ baths: 2 }), [
+      sourced({ baths: 1.5 }, { baths: "exact" }),
+      sourced({ baths: 2.5 }, { baths: "exact" }),
+    ]);
+    expect(split).toMatchObject({ correct: {}, conflicts: [] });
+  });
+
+  it("unsourced values every posting gives are only reported, as before (AGE-25)", () => {
+    const r = reconcileUnitFacts(f({ beds: 3 }), [f({ beds: 1 }), f({ beds: 1 })]);
+    expect(r.correct).toEqual({});
+    expect(r.conflicts.map((c) => c.field)).toEqual(["beds"]);
+  });
+});
+
+describe("factRank", () => {
+  it("orders exact > detail > structured = raw > other > unknown", () => {
+    expect(["exact", "detail", "structured", "raw", "manual", undefined].map(factRank)).toEqual([4, 3, 2, 2, 1, 0]);
   });
 });
 

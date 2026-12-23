@@ -90,26 +90,56 @@ export function unitFactsFromPostings(postings: PostingFacts[]): PostingFacts {
 export type FactConflict = { field: "beds" | "baths" | "sqft" | "street"; unit: string; postings: string };
 
 /**
+ * Precedence of a posting fact's source label (`facts_source`, AGE-26): a count read
+ * exactly from the ad's page, then a detail page, then search-page structured data or a
+ * stored raw block, then anything else; no label (a row from before labels) is lowest.
+ * Matches `posting_fact_rank` in Postgres.
+ */
+export function factRank(source: string | undefined | null): number {
+  if (source === undefined || source === null) return 0;
+  if (source === "exact") return 4;
+  if (source === "detail") return 3;
+  if (source === "structured" || source === "raw") return 2;
+  return 1;
+}
+
+/** A posting's facts with where each came from (a missing key: unknown source). */
+export type SourcedFacts = PostingFacts & { factsSource?: Record<string, string> };
+
+/**
  * What to do with a unit's facts given its postings. `fill` has only fields the unit
- * does not know yet (never overwrites). Where the unit knows a value but every posting
- * that says anything unanimously gives another, that is reported in `conflicts` and
- * left as it is: a person decides.
+ * does not know yet (never overwrites). Where the unit knows beds, baths or a size and
+ * the postings with the best-ranked source for it (`factRank`) all give another value,
+ * that value goes in `correct` when it has a source label (AGE-25: a recheck corrected
+ * the postings, the unit follows); with no label at all it is only reported in
+ * `conflicts`, as is a street every posting contradicts: a person decides.
  */
 export function reconcileUnitFacts(
   unit: PostingFacts,
-  postings: PostingFacts[],
-): { fill: Partial<PostingFacts>; conflicts: FactConflict[] } {
+  postings: SourcedFacts[],
+): {
+  fill: Partial<PostingFacts>;
+  correct: Partial<Pick<PostingFacts, "beds" | "baths" | "sqft">>;
+  conflicts: FactConflict[];
+} {
   const from = unitFactsFromPostings(postings);
   const fill: Partial<PostingFacts> = {};
+  const correct: Partial<Pick<PostingFacts, "beds" | "baths" | "sqft">> = {};
   const conflicts: FactConflict[] = [];
 
   for (const f of ["beds", "baths", "sqft"] as const) {
-    const values = new Set(postings.map((p) => p[f]).filter(known));
     if (unit[f] === null) {
       if (from[f] !== null) fill[f] = from[f];
-    } else if (values.size === 1 && !values.has(unit[f]!)) {
-      conflicts.push({ field: f, unit: String(unit[f]), postings: String([...values][0]) });
+      continue;
     }
+    const stating = postings.filter((p) => known(p[f]));
+    const rank = (p: SourcedFacts) => factRank(p.factsSource?.[f]);
+    const top = Math.max(-1, ...stating.map(rank));
+    const values = new Set(stating.filter((p) => rank(p) === top).map((p) => p[f]!));
+    if (values.size !== 1 || values.has(unit[f]!)) continue;
+    const value = [...values][0]!;
+    if (top > 0) correct[f] = value;
+    else conflicts.push({ field: f, unit: String(unit[f]), postings: String(value) });
   }
 
   if (unit.street === null) {
@@ -134,7 +164,7 @@ export function reconcileUnitFacts(
     fill.lat = from.lat;
     fill.lon = from.lon;
   }
-  return { fill, conflicts };
+  return { fill, correct, conflicts };
 }
 
 const obj = (v: unknown): Record<string, unknown> | null =>

@@ -46,13 +46,15 @@ export type SplitCounts = {
   healed: number;
   /** Units that had facts (size, street, pin ...) filled from their postings' own. */
   factsFilled: number;
-  /** Known unit facts that every posting contradicts: reported, left as they are. */
+  /** Units whose known beds/baths/size every (best-sourced) posting contradicts, corrected to theirs (AGE-25). */
+  factsCorrected: number;
+  /** Known unit facts that every posting contradicts with no source label (or a street): reported, left as they are. */
   conflicts: number;
 };
 
 export const emptySplitCounts = (): SplitCounts => ({
   checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0, healed: 0,
-  factsFilled: 0, conflicts: 0,
+  factsFilled: 0, factsCorrected: 0, conflicts: 0,
 });
 
 export type SplitResult = {
@@ -138,6 +140,7 @@ function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting 
     postedAt: null,
     flags: p.flags.filter((f): f is ListingFlag => (LISTING_FLAGS as readonly string[]).includes(f)),
     raw: p.raw,
+    kind: p.kind,
   };
 }
 
@@ -145,17 +148,21 @@ function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting 
  * Re-check every unit holding 2+ postings for unrelated ads (AGE-23, AGE-24). The anchor
  * is the oldest posting with the most data; every other posting is re-checked with the
  * current matchScore against the anchor of each group so far (the unit's own group first)
- * and joins the best one it matches; one that matches none stays on the unit unless
- * something it says contradicts the unit's anchor (missing facts are not a contradiction),
- * in which case it starts a group of its own. Each posting is
+ * and joins the best one it matches; one that matches none joins the first group whose
+ * anchor nothing it says contradicts, and starts a group of its own only when it
+ * contradicts them all (AGE-25). A contradiction is what caps matchScore at 0.3 (known,
+ * different beds, baths, size, street or unit) or a different kind; missing facts, and a
+ * different photo, are not one: the missing positive evidence that keeps ingest from
+ * merging never splits an existing unit. Each posting is
  * judged on its own facts (beds, baths, size, street, unit, pin, photo hash) where it has
  * them; beds/baths fall back to its title and then to the unit's, the pin to the unit's,
  * and a missing photo hash is fetched. Each group after the first becomes a new unit built
  * from its postings' facts, with search matches recomputed; the kept unit takes its
  * anchor's photo and price. Reviews stay on the kept unit. Units in `exclude` are never
  * regrouped (a person kept them whole). Afterwards the kept unit's unknown facts are
- * filled from its remaining postings; a known value every posting contradicts is only
- * reported.
+ * filled from its remaining postings, and a known beds/baths/size the best-sourced
+ * postings all contradict is corrected to theirs; one only unlabelled postings contradict
+ * (or a street) is only reported.
  *
  * Not one transaction: a unit is created, then the postings are moved onto it, then its
  * matches are recorded. Interrupted, the worst left behind is an empty unit with no
@@ -172,15 +179,23 @@ export async function splitUnits(
   const reports: SplitUnitReport[] = [];
 
   /**
-   * Fill the unit's unknown facts from what its postings say: their own facts (never
-   * overwriting a known value; a value every posting contradicts is logged) and, for
-   * beds/baths, what their titles agree on. A title never overrides listing data.
+   * Fill the unit's unknown facts from what its postings say: their own facts and, for
+   * beds/baths, what their titles agree on. A title never overrides listing data. A known
+   * beds/baths/size that the best-sourced postings all contradict follows them (AGE-25:
+   * `--recheck-counts` corrected the postings); one only unlabelled postings contradict,
+   * or a contradicted street, is logged and left.
    */
   const fillFacts = async (u: UnitToSplit["unit"], members: StoredPosting[]) => {
-    const { fill, conflicts } = reconcileUnitFacts(u, members);
+    const { fill, correct, conflicts } = reconcileUnitFacts(u, members);
     for (const c of conflicts) {
       counts.conflicts++;
       log(`unit ${u.id}: ${c.field} is ${c.unit} but every posting says ${c.postings}; left as it is`);
+    }
+    if (Object.keys(correct).length > 0) {
+      counts.factsCorrected++;
+      for (const [f, v] of Object.entries(correct)) log(`unit ${u.id}: ${f} ${u[f as keyof typeof correct]} -> ${v} (its postings' own)`);
+      if (!opts.dryRun)
+        await repo.setUnitCounts(u.id, { beds: correct.beds ?? null, baths: correct.baths ?? null, sqft: correct.sqft ?? null });
     }
     if (Object.keys(fill).length > 0) {
       counts.factsFilled++;
@@ -285,14 +300,24 @@ export async function splitUnits(
       if (p === anchor) continue;
       const asp = { ...asPosting(p, unit), ...rooms(p) };
       const hash = hashes.get(p.id) ?? null;
-      const best = bestMatch(asp, hash, groups.map((g, i) => asCandidate(g.anchor, i)));
-      if (best) groups[Number(best.candidate.id)]!.members.push(p);
-      // No proof it belongs is not proof it does not (AGE-24): a posting with no facts of
-      // its own stays on the unit unless what it does say contradicts the unit's anchor.
-      // Only the postings' own facts count here: the unit's beds/baths fallback is for
-      // grouping identical reposts, never a reason to call one different.
-      else if (!contradicts({ ...asp, ...ownRooms(p) }, hash, asCandidate(groups[0]!.anchor, 0, true)))
-        groups[0]!.members.push(p);
+      // A room and an apartment are never one unit, however alike (AGE-27).
+      const sameKind = groups.flatMap((g, i) => (g.anchor.kind === p.kind ? [asCandidate(g.anchor, i)] : []));
+      const best = bestMatch(asp, hash, sameKind);
+      if (best) {
+        groups[Number(best.candidate.id)]!.members.push(p);
+        continue;
+      }
+      // No proof it belongs is not proof it does not (AGE-24, AGE-25): a posting joins the
+      // first group (the unit's own first) whose anchor nothing it says contradicts, and
+      // only one that contradicts every group starts its own. A contradiction is a known,
+      // different fact or kind; a different photo is not one. Only the postings' own facts
+      // count here: the unit's beds/baths fallback is for grouping identical reposts, never
+      // a reason to call one different.
+      const own = { ...asp, ...ownRooms(p) };
+      const fits = groups.find(
+        (g, i) => g.anchor.kind === p.kind && !contradicts(own, asCandidate(g.anchor, i, true)),
+      );
+      if (fits) fits.members.push(p);
       else groups.push({ anchor: p, members: [p] });
     }
     if (excluded.has(unit.id)) {
@@ -374,7 +399,7 @@ export function formatSplit(r: SplitResult): string {
   const c = r.counts;
   const into = r.units.reduce((n, u) => n + u.groups.length, 0);
   const total = r.dryRun
-    ? `dry run: ${c.split} of ${c.checked} units would split into ${into}; ${c.countsSet} units would get beds/baths from titles; ${c.factsFilled} units would get facts from their postings (${c.conflicts} conflicts left as they are); ${c.healed} units without search matches would get them (${c.hashed} photos hashed); nothing changed`
-    : `split ${c.split} of ${c.checked} units: ${c.created} new units, ${c.moved} postings moved, ${c.matches} search matches recorded; ${c.countsSet} units got beds/baths from titles; ${c.factsFilled} units got facts from their postings (${c.conflicts} conflicts left as they are); ${c.healed} units without matches healed (${c.hashed} photos hashed)`;
+    ? `dry run: ${c.split} of ${c.checked} units would split into ${into}; ${c.countsSet} units would get beds/baths from titles; ${c.factsFilled} units would get facts from their postings; ${c.factsCorrected} units would get facts corrected to their postings' (${c.conflicts} conflicts left as they are); ${c.healed} units without search matches would get them (${c.hashed} photos hashed); nothing changed`
+    : `split ${c.split} of ${c.checked} units: ${c.created} new units, ${c.moved} postings moved, ${c.matches} search matches recorded; ${c.countsSet} units got beds/baths from titles; ${c.factsFilled} units got facts from their postings; ${c.factsCorrected} units got facts corrected to their postings' (${c.conflicts} conflicts left as they are); ${c.healed} units without matches healed (${c.hashed} photos hashed)`;
   return [...blocks, total, ...(r.stopped ? [`stopped: ${r.stopped}`] : [])].join("\n\n");
 }

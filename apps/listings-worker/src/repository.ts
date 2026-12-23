@@ -6,6 +6,7 @@ import type {
   SearchCriteria,
 } from "@house/contracts";
 import {
+  factRank,
   fingerprint,
   haversineMiles,
   structuredFacts,
@@ -132,6 +133,8 @@ export type StoredPosting = StoredFacts & {
   raw: unknown;
   firstSeenAt: Date;
   checks: PostingChecks;
+  /** What the posting was classified as (AGE-27). */
+  kind: ListingKind;
 };
 
 /** A posting as the classify pass sees it (AGE-27). */
@@ -313,10 +316,14 @@ export interface ListingRepository {
    */
   fingerprintConflicts(): string[];
   /**
-   * Overwrite the unit's beds and/or baths; a null leaves that one as it is. Like every
-   * write that changes a unit's beds, baths, street or unit, it recomputes the fingerprint.
+   * Overwrite the unit's beds and/or baths (and size, when given); a null leaves that one
+   * as it is. Like every write that changes a unit's beds, baths, street or unit, it
+   * recomputes the fingerprint.
    */
-  setUnitCounts(unitId: string, counts: { beds: number | null; baths: number | null }): Promise<void>;
+  setUnitCounts(
+    unitId: string,
+    counts: { beds: number | null; baths: number | null; sqft?: number | null },
+  ): Promise<void>;
   /** Move those of `postingIds` still on `fromUnitId` to `toUnitId`; returns how many moved. */
   movePostings(
     fromUnitId: string,
@@ -422,7 +429,7 @@ const toFacts = (r: PostingFactRow): StoredFacts => ({
   photoHash: hashFromWire(r.photo_hash),
 });
 
-const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at, details_checked_at, facts_checked_at, counts_checked_at, gone_at, ${POSTING_FACT_COLS}`;
+const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at, details_checked_at, facts_checked_at, counts_checked_at, gone_at, kind, ${POSTING_FACT_COLS}`;
 type StoredPostingRow = PostingFactRow & {
   id: string;
   unit_id: string;
@@ -439,6 +446,7 @@ type StoredPostingRow = PostingFactRow & {
   facts_checked_at: string | null;
   counts_checked_at: string | null;
   gone_at: string | null;
+  kind: ListingKind | null;
 };
 const at = (v: string | null) => (v === null ? null : new Date(v));
 const toStoredPosting = (r: StoredPostingRow): StoredPosting => ({
@@ -454,6 +462,7 @@ const toStoredPosting = (r: StoredPostingRow): StoredPosting => ({
   raw: r.raw,
   firstSeenAt: new Date(r.first_seen_at),
   factsSource: r.facts_source ?? {},
+  kind: r.kind ?? "apartment",
   checks: {
     detailsCheckedAt: at(r.details_checked_at),
     factsCheckedAt: at(r.facts_checked_at),
@@ -481,15 +490,6 @@ function factColumns(p: NormalizedPosting, photoHash: bigint | null | undefined)
   const keys = Object.keys(known).map((k) => (k === "lat" || k === "lon" ? "pin" : k));
   return { columns: known, sourceKeys: [...new Set(keys)] };
 }
-/** Fact source precedence, as `posting_fact_rank` in Postgres (AGE-26). */
-export function factRank(source: string | undefined | null): number {
-  if (source === undefined || source === null) return 0;
-  if (source === "exact") return 4;
-  if (source === "detail") return 3;
-  if (source === "structured" || source === "raw") return 2;
-  return 1;
-}
-
 function ok<T>(res: {
   data: T;
   error: { message: string; code?: string } | null;
@@ -1510,6 +1510,7 @@ export function createSupabaseRepository(
       const patch = {
         ...(c.beds === null ? {} : { beds: c.beds }),
         ...(c.baths === null ? {} : { baths: c.baths }),
+        ...(c.sqft == null ? {} : { sqft: c.sqft }),
       };
       if (Object.keys(patch).length === 0) return;
       ok(
@@ -1722,6 +1723,7 @@ export function createMemoryRepository(
       photoHash: p.photoHash,
       factsSource: { ...p.factsSource },
       checks: { ...p.checks },
+      kind: p.kind,
     };
   };
 
@@ -2312,6 +2314,7 @@ export function createMemoryRepository(
       if (!u) throw new Error(`unknown unit ${unitId}`);
       if (c.beds !== null) u.beds = c.beds;
       if (c.baths !== null) u.baths = c.baths;
+      if (c.sqft != null) u.sqft = c.sqft;
       refreshFingerprint(u);
     },
 

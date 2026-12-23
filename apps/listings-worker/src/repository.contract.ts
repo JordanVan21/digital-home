@@ -793,6 +793,15 @@ export function runRepositoryContract(
         expect(after.checks[k]).toBeInstanceOf(Date);
     });
 
+    it("setUnitCounts overwrites a given size and leaves the rest (AGE-25)", async () => {
+      await setup();
+      const u = await h.repo.createUnit(posting({ beds: 1, baths: 1, sqft: 700, location: { lat: BASE.lat + 17, lon: BASE.lon } }), null, null);
+      await h.repo.setUnitCounts(u, { beds: null, baths: null, sqft: 650 });
+      expect(await h.repo.unitById(u)).toMatchObject({ beds: 1, baths: 1, sqft: 650 });
+      await h.repo.setUnitCounts(u, { beds: null, baths: 2 });
+      expect(await h.repo.unitById(u)).toMatchObject({ baths: 2, sqft: 650 });
+    });
+
     it("a unit's fingerprint follows its beds/baths/street; a taken one is kept and reported (AGE-26)", async () => {
       await setup();
       const street = `${seq + 7} ${run} Way`;
