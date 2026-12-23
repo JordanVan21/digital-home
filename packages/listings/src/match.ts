@@ -1,6 +1,6 @@
 import type { NormalizedPosting } from "@house/contracts";
 import { haversineMiles } from "./filter";
-import { normalizeStreet, normalizeUnit, STREET_SUFFIXES } from "./fingerprint";
+import { hasHouseNumber, normalizeStreet, normalizeUnit, STREET_SUFFIXES } from "./fingerprint";
 
 export const SAME_UNIT_THRESHOLD = 0.75;
 /** Photos this close (bits of 64) are the same picture; it is where the photo term reaches 1. */
@@ -65,9 +65,13 @@ export function sameStreet(a: string, b: string): boolean {
  * With both photo hashes: 0.35 * (that) + 0.65 * photo, so photos can override either way.
  *   photo: 1 at Hamming <= 10, falling linearly to 0 at 24 (> 24 is clearly a different unit)
  * Without positive identity evidence the result is capped at 0.5, below the threshold,
- * however close the pin and price (AGE-23). Evidence is both streets known and the same,
- * or photos within Hamming 10 together with equal known beds or known sizes within 10%
- * (a building photo is often shared by every floor plan).
+ * however close the pin and price (AGE-23). Evidence is either
+ *   - both streets known with a house number and the same; where neither side has a unit
+ *     number and beds are unknown on a side, also a photo match or known sizes within 10%
+ *     (a complex at one address has many plans), or
+ *   - photos within Hamming 10 together with equal known beds or known sizes within 10%
+ *     (a building photo is often shared by every floor plan).
+ * A street without a house number counts as unknown.
  * Known, differing beds, baths, streets or units cap the result at 0.3 whatever else agrees,
  * as do known sizes more than 10% apart (relative to the larger): different floor plans in
  * one building often share a building photo, a pin and a near price (AGE-22).
@@ -98,7 +102,12 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
   }
 
   const differs = <T>(a: T | null, b: T | null) => a !== null && b !== null && a !== b;
-  const street = (s: string | null) => (s ? normalizeStreet(s) || null : null);
+  // A street without a house number ("buena vista", "68th Ave") names no one building:
+  // it counts as unknown, neither evidence nor a difference.
+  const street = (s: string | null) => {
+    const n = s ? normalizeStreet(s) : "";
+    return n && hasHouseNumber(n) ? n : null;
+  };
   const unit = (u: string | null) => (u ? normalizeUnit(u) || null : null);
   const ps = street(p.street);
   const cs = street(c.street);
@@ -111,7 +120,14 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
     (p.beds !== null && c.beds !== null && p.beds === c.beds) ||
     (p.sqft !== null && c.sqft !== null && !sizesDiffer(p.sqft, c.sqft));
   const samePhoto = hamming !== null && hamming <= PHOTO_MATCH_MAX_HAMMING && sameSize;
-  if (!sameAddress && !samePhoto) score = Math.min(score, NO_EVIDENCE_CAP);
+  // One address without unit numbers may be a complex with many plans: if either side's
+  // beds are unknown, the street alone cannot pick the plan; it needs a photo or a size.
+  const photoMatch = hamming !== null && hamming <= PHOTO_MATCH_MAX_HAMMING;
+  const knownSizesClose = p.sqft !== null && c.sqft !== null && !sizesDiffer(p.sqft, c.sqft);
+  const planUnsure =
+    unit(p.unit) === null && unit(c.unit) === null && (p.beds === null || c.beds === null);
+  const addressProves = sameAddress && (!planUnsure || photoMatch || knownSizesClose);
+  if (!addressProves && !samePhoto) score = Math.min(score, NO_EVIDENCE_CAP);
   if (
     differs(p.beds, c.beds) ||
     differs(p.baths, c.baths) ||

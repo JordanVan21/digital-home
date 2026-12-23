@@ -198,6 +198,8 @@ export interface ListingRepository {
    * Real units only, or with `fixtures` only test fixtures (for contract tests).
    */
   unitsToSplit(opts?: { fixtures?: boolean; minPostings?: number }): Promise<UnitToSplit[]>;
+  /** Non-fixture units that hold postings but have no search match (e.g. an interrupted split). */
+  unitsWithoutMatches(): Promise<DedupeUnit[]>;
   /** Overwrite the unit's beds and/or baths; a null leaves that one as it is. */
   setUnitCounts(unitId: string, counts: { beds: number | null; baths: number | null }): Promise<void>;
   /** Move those of `postingIds` still on `fromUnitId` to `toUnitId`; returns how many moved. */
@@ -985,6 +987,41 @@ export function createSupabaseRepository(
       return rows.length;
     },
 
+    async unitsWithoutMatches() {
+      // Three id lists, read in pages, joined here: PostgREST has no anti-join.
+      const PAGE = 1000;
+      const ids = async (table: string, col: string) => {
+        const out = new Set<string>();
+        for (let from = 0; ; from += PAGE) {
+          const batch = ok(
+            await retry("unitsWithoutMatches", () =>
+              db.from(table).select(col).order(col, { ascending: true }).range(from, from + PAGE - 1),
+            ),
+          ) as unknown as Record<string, string>[];
+          for (const r of batch) out.add(r[col]!);
+          if (batch.length < PAGE) break;
+        }
+        return out;
+      };
+      const withPostings = await ids("listing_postings", "unit_id");
+      const matched = await ids("search_matches", "unit_id");
+      const orphans = [...withPostings].filter((id) => !matched.has(id));
+      const out: DedupeUnit[] = [];
+      for (let i = 0; i < orphans.length; i += 100) {
+        const rows = ok(
+          await retry("unitsWithoutMatches", () =>
+            db
+              .from("listing_units")
+              .select(DEDUPE_COLS)
+              .in("id", orphans.slice(i, i + 100))
+              .eq("is_fixture", false),
+          ),
+        ) as unknown as DedupeRow[];
+        out.push(...rows.map(toDedupeUnit));
+      }
+      return out;
+    },
+
     async setUnitCounts(unitId, c) {
       const patch = {
         ...(c.beds === null ? {} : { beds: c.beds }),
@@ -1526,6 +1563,14 @@ export function createMemoryRepository(
         }
       }
       return n;
+    },
+
+    async unitsWithoutMatches() {
+      const matched = new Set([...matches.values()].map((m) => m.unitId));
+      const held = new Set([...postings.values()].map((p) => p.unitId));
+      return [...units.values()]
+        .filter((u) => held.has(u.id) && !matched.has(u.id) && !fixtureUnits.has(u.id))
+        .map(dedupeUnit);
     },
 
     async setUnitCounts(unitId, c) {

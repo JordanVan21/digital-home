@@ -29,8 +29,10 @@ export type SplitCounts = {
   hashed: number;
   /** Search matches recorded for new units. */
   matches: number;
-  /** Units whose beds/baths were set from their postings' titles. */
+  /** Units whose unknown beds/baths were filled from their postings' titles. */
   countsSet: number;
+  /** Units with postings but no search match (an interrupted split) given their matches. */
+  healed: number;
 };
 
 export type SplitResult = {
@@ -132,28 +134,60 @@ export async function splitUnits(
 ): Promise<SplitResult> {
   const excluded = new Set(opts.exclude ?? []);
   const { repo } = deps;
-  const counts: SplitCounts = { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0 };
+  const counts: SplitCounts = { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0, healed: 0 };
   const reports: SplitUnitReport[] = [];
 
-  /** Set the unit's beds/baths to `known` where it names a different value; never to unknown. */
-  const updateCounts = async (u: UnitToSplit["unit"], known: { beds: number | null; baths: number | null }) => {
+  /**
+   * Fill the unit's unknown beds/baths from what its postings' titles agree on. Never
+   * overwrites a known value: a title never overrides listing data (review fix).
+   */
+  const fillCounts = async (u: UnitToSplit["unit"], members: StoredPosting[]) => {
+    const t = titleCounts(members);
     const change = {
-      beds: known.beds !== null && known.beds !== u.beds ? known.beds : null,
-      baths: known.baths !== null && known.baths !== u.baths ? known.baths : null,
+      beds: u.beds === null ? t.beds : null,
+      baths: u.baths === null ? t.baths : null,
     };
     if (change.beds === null && change.baths === null) return;
     counts.countsSet++;
     if (!opts.dryRun) await repo.setUnitCounts(u.id, change);
   };
 
+  // Resume an interrupted split: a unit made by split whose postings were moved before
+  // its search matches were recorded is invisible. Any unit with postings and no match
+  // gets its matches recomputed from its own fields, as ingest would have recorded them.
+  for (const u of await repo.unitsWithoutMatches()) {
+    const p: NormalizedPosting = {
+      source: "craigslist", // any real source; only the unit's own fields matter here
+      sourceListingId: `unit:${u.id}`,
+      url: "",
+      title: "",
+      priceCents: u.priceCents,
+      beds: u.beds,
+      baths: u.baths,
+      sqft: u.sqft,
+      street: u.street,
+      unit: u.unit,
+      city: u.city,
+      region: null,
+      postal: u.postal,
+      location: u.lat !== null && u.lon !== null ? { lat: u.lat, lon: u.lon } : null,
+      photos: [],
+      postedAt: null,
+      flags: [],
+      raw: null,
+    };
+    counts.healed++;
+    for (const search of deps.searches) {
+      const verdict = evaluateCriteria(p, search);
+      if (!verdict.keep) continue;
+      counts.matches++;
+      if (!opts.dryRun) await repo.recordMatch(search.id, u.id, verdict.distanceMiles);
+    }
+  }
+
   for (const { unit, postings } of await repo.unitsToSplit({ minPostings: 1 })) {
     if (postings.length === 1) {
-      // Fill only: a one-posting unit's own beds/baths came from that posting's listing data.
-      const t = titleCounts(postings);
-      await updateCounts(unit, {
-        beds: unit.beds === null ? t.beds : null,
-        baths: unit.baths === null ? t.baths : null,
-      });
+      await fillCounts(unit, postings);
       continue;
     }
     counts.checked++;
@@ -204,16 +238,11 @@ export async function splitUnits(
     }
     if (excluded.has(unit.id)) {
       // A person kept it whole: its postings' titles may still fill unknown beds/baths.
-      const t = titleCounts(postings);
-      await updateCounts(unit, {
-        beds: unit.beds === null ? t.beds : null,
-        baths: unit.baths === null ? t.baths : null,
-      });
+      await fillCounts(unit, postings);
       continue;
     }
-    // The kept unit's beds/baths may have come from a posting that leaves it (or from
-    // none of its postings, AGE-24): take what the remaining postings' titles agree on.
-    await updateCounts(unit, titleCounts(groups[0]!.members));
+    // Unknown beds/baths on the kept unit are filled from its remaining postings' titles.
+    await fillCounts(unit, groups[0]!.members);
     if (groups.length === 1) continue;
     counts.split++;
 
@@ -276,7 +305,7 @@ export function formatSplit(r: SplitResult): string {
   const c = r.counts;
   const into = r.units.reduce((n, u) => n + u.groups.length, 0);
   const total = r.dryRun
-    ? `dry run: ${c.split} of ${c.checked} units would split into ${into}; ${c.countsSet} units would get beds/baths from titles (${c.hashed} photos hashed); nothing changed`
-    : `split ${c.split} of ${c.checked} units: ${c.created} new units, ${c.moved} postings moved, ${c.matches} search matches recorded; ${c.countsSet} units got beds/baths from titles (${c.hashed} photos hashed)`;
+    ? `dry run: ${c.split} of ${c.checked} units would split into ${into}; ${c.countsSet} units would get beds/baths from titles; ${c.healed} units without search matches would get them (${c.hashed} photos hashed); nothing changed`
+    : `split ${c.split} of ${c.checked} units: ${c.created} new units, ${c.moved} postings moved, ${c.matches} search matches recorded; ${c.countsSet} units got beds/baths from titles; ${c.healed} units without matches healed (${c.hashed} photos hashed)`;
   return [...blocks, total, ...(r.stopped ? [`stopped: ${r.stopped}`] : [])].join("\n\n");
 }

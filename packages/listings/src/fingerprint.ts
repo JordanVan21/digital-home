@@ -27,6 +27,13 @@ export function normalizeStreet(street: string): string {
     .join(" ");
 }
 
+/**
+ * Whether a canonical street line starts with a house number ("1520 branham ln"), not
+ * just a street name with a digit in it ("68th ave", "e19th st"). Only such a line names
+ * one building.
+ */
+export const hasHouseNumber = (canonical: string): boolean => /^\d+[a-z]?(?:\s|$)/.test(canonical);
+
 /** Canonical unit designator: "Apt 4", "#4" and "unit 4" all become "4". */
 export const normalizeUnit = (unit: string): string =>
   unit
@@ -52,7 +59,7 @@ export function fingerprint(p: NormalizedPosting): string | null {
   if (!p.street) return null;
   const street = normalizeStreet(p.street);
   const where = locality(p);
-  if (!where || !/\d/.test(street)) return null;
+  if (!where || !hasHouseNumber(street)) return null;
   const unit = p.unit ?? splitUnit(p.street).unit ?? "";
   const key = `addr:${where}|${street}|${normalizeUnit(unit)}`;
   // Without a unit, a building holds many apartments: tell them apart by size.

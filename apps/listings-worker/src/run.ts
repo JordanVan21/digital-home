@@ -551,7 +551,7 @@ const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
       split: {
         dryRun: false,
         units: [],
-        counts: { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0 },
+        counts: { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0, healed: 0 },
         stopped,
       },
     }),

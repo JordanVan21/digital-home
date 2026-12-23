@@ -190,16 +190,47 @@ describe("splitUnits beds/baths from titles (AGE-23)", () => {
     expect(r.counts).toMatchObject({ split: 0, created: 0 });
   });
 
-  it("the kept unit takes the beds its remaining postings' titles agree on", async () => {
+  it("the kept unit fills unknown beds from its remaining postings' titles", async () => {
     const { repo, hashPhoto, seedUnit } = setup({ [photo("s1")]: H, [photo("s2")]: H });
-    // The unit says 2 beds (from an ad that does not belong); its studio ads stay.
     const unit = await seedUnit([
-      posting({ title: "Fully Furnished Studio", beds: 2, photos: [photo("s1")] }),
+      posting({ title: "Fully Furnished Studio", beds: null, photos: [photo("s1")] }),
       posting({ title: "Fully Furnished Studio", photos: [photo("s2")] }),
       posting({ title: "Spacious 2 BR" }),
     ]);
     await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
     expect(repo.inspect().units.find((u) => u.id === unit)).toMatchObject({ beds: 0 });
+  });
+
+  it("a unit keeps its known beds/baths even when titles say otherwise (review fix)", async () => {
+    const { repo, hashPhoto, seedUnit } = setup({ [photo("k1")]: H, [photo("k2")]: H });
+    // Does not split (same photo; the titles name no beds, so the unit's 1 bed applies).
+    const unit = await seedUnit([
+      posting({ title: "Cozy place", beds: 1, baths: 2, photos: [photo("k1")] }),
+      posting({ title: "Cozy place", photos: [photo("k2")] }),
+    ]);
+    const studio = await seedUnit([
+      posting({ title: "Fully Furnished Studio", beds: 1, photos: [photo("k1")] }),
+      posting({ title: "Fully Furnished Studio 1.5 bath", photos: [photo("k2")] }),
+    ]);
+    const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    const s = repo.inspect();
+    expect(s.units.find((u) => u.id === unit)).toMatchObject({ beds: 1, baths: 2 });
+    expect(s.units.find((u) => u.id === studio)).toMatchObject({ beds: 1 });
+    expect(r.counts.countsSet).toBe(0);
+  });
+
+  it("a rerun gives a unit left without search matches (an interrupted split) its matches", async () => {
+    const { repo, hashPhoto } = setup();
+    // As if split stopped after moving the posting, before recording the match.
+    const orphan = await repo.createUnit(posting(), null, null);
+    await repo.upsertPosting(orphan, posting());
+    const far = await repo.createUnit(posting({ location: { lat: 0.5, lon: 0.5 } }), null, null);
+    await repo.upsertPosting(far, posting());
+    const dry = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: true });
+    expect(dry.counts).toMatchObject({ healed: 2, matches: 1 });
+    expect(repo.inspect().matches).toEqual([]);
+    await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(repo.inspect().matches.map((m) => m.unitId)).toEqual([orphan]);
   });
 
   it("fills, never overwrites, a one-posting unit's beds/baths from its title", async () => {

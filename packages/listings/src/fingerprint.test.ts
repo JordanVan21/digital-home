@@ -84,6 +84,11 @@ describe("fingerprint", () => {
   it("uses an empty unit for a building with no unit", () => {
     expect(fingerprint(posting({ street: "1 Main St", city: "Fremont" }))).toBe("addr:fremont|1 main st||b2|ba1");
   });
+  it("needs a house number, not just a digit in the street name", () => {
+    expect(fingerprint(posting({ street: "68th Avenue", city: "Oakland" }))).toBeNull();
+    expect(fingerprint(posting({ street: "E19th St", city: "Oakland" }))).toBeNull();
+    expect(fingerprint(posting({ street: "634 15th Street", city: "Oakland" }))).toBe("addr:oakland|634 15th st||b2|ba1");
+  });
   it("never keys on a map pin: a city-level pin is shared by unrelated ads (AGE-23)", () => {
     expect(fingerprint(posting({ location: { lat: 37.548512, lon: -121.988649 } }))).toBeNull();
     expect(fingerprint(posting({ street: "Olive Avenue", city: "Fremont", location: { lat: 37.5, lon: -121.9 } }))).toBeNull();

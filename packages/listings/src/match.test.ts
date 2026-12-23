@@ -242,6 +242,33 @@ describe("matchScore", () => {
       ),
     ).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
   });
+  it("a street without a house number is no evidence (review fix)", () => {
+    const pin = { lat: P0.lat, lon: P0.lon, priceCents: 300000 };
+    for (const street of ["West Mac.Arthur Blvd", "buena vista", "E19th St", "68th Avenue"])
+      expect(matchScore(posting({ street }), null, cand({ ...pin, street }))).toBeLessThanOrEqual(0.5);
+    // ... nor a difference: unknown, like no street at all.
+    expect(matchScore(posting({ street: "Main St" }), H, cand({ ...pin, street: "Oak Ave", photoHash: H }))).toBeGreaterThanOrEqual(
+      SAME_UNIT_THRESHOLD,
+    );
+    expect(matchScore(posting({ street: "100 Main St" }), null, cand({ ...pin, street: "100 Main St" }))).toBeGreaterThanOrEqual(
+      SAME_UNIT_THRESHOLD,
+    );
+  });
+  it("at a shared street without unit numbers, unknown beds need a photo or size match (review fix)", () => {
+    // 1520 Branham Ln: one complex, many plans, no unit numbers.
+    const street = "1520 Branham Ln";
+    const at = { lat: P0.lat, lon: P0.lon, street };
+    const oneBd = cand({ ...at, id: "1bd", beds: 1, baths: 1, priceCents: 219500, sqft: 650 });
+    const twoBd = cand({ ...at, id: "2bd", beds: 2, baths: 1, priceCents: 280000, sqft: 900 });
+    const ad = posting({ street, beds: null, baths: null, sqft: null, priceCents: 220000 });
+    expect(matchScore(ad, null, oneBd)).toBeLessThanOrEqual(0.5);
+    expect(bestMatch(ad, null, [oneBd, twoBd])).toBeNull();
+    expect(matchScore(ad, H, { ...oneBd, photoHash: H })).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore({ ...ad, sqft: 640 }, null, oneBd)).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    // Known equal beds, or a unit number on a side, need nothing more.
+    expect(matchScore({ ...ad, beds: 1 }, null, oneBd)).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore({ ...ad, unit: "12" }, null, { ...oneBd, unit: "12" })).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+  });
   it("bestMatch picks the highest score at or above threshold, else null", () => {
     const street = "1 Oak St";
     const p = posting({ street });
