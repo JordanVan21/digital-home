@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SEARCH, type RawListing } from "@house/contracts";
+import { normalizeRaw } from "@house/listings";
 import * as http from "../http.js";
 import { DetailError, type SourceGap } from "./types.js";
 import {
@@ -296,6 +297,21 @@ describe("parseDetailPage", () => {
   it("reads a studio (0BR) as 0 bedrooms", () => {
     const out = parseDetailPage(fixture("craigslist-detail-studio.html"), base);
     expect(out).toMatchObject({ beds: 0, baths: 1, sqft: 540 });
+  });
+
+  // AGE-38: The Claridge #212, an SRO: "0BR / sharedBa". A shared bath is no bath count.
+  it("reads '0BR / sharedBa' as a studio with baths unknown", () => {
+    const out = parseDetailPage(fixture("craigslist-detail-shared-bath.html"), base);
+    expect(out.beds).toBe(0);
+    expect(out.baths ?? null).toBeNull();
+    expect(out.raw).toMatchObject({ exactCounts: { beds: 0 }, housingType: "apartment" });
+    expect((out.raw as { exactCounts: object }).exactCounts).not.toHaveProperty("baths");
+    // A search-page bath count is not overwritten by "shared" either.
+    expect(parseDetailPage(fixture("craigslist-detail-shared-bath.html"), { ...base, baths: 1 }).baths).toBe(1);
+    const p = normalizeRaw(out);
+    expect(p).toMatchObject({ beds: 0, baths: null });
+    expect(p.flags).toContain("baths_unknown");
+    expect(p.flags).not.toContain("beds_unknown");
   });
 
   it("takes the city and region from the page when the listing has none", () => {

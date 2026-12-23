@@ -97,11 +97,14 @@ function exactLdBaths(v: unknown): number | string | null {
   return Number.isFinite(n) && n <= 1 ? (v as number | string) : null;
 }
 
-/** The detail page's "2BR / 1.5Ba" (or "0BR / 1Ba" for a studio) line: the ad's exact counts. */
+/**
+ * The detail page's "2BR / 1.5Ba" (or "0BR / 1Ba" for a studio) line: the ad's exact counts.
+ * An SRO's "0BR / sharedBa" (AGE-38) gives its beds; a shared bath is no count, so baths stay unknown.
+ */
 function housingCounts(root: HTMLElement): { beds: number | null; baths: number | null } {
   for (const span of root.querySelectorAll(".attrgroup span")) {
-    const m = /^(\d+)\s*BR\s*\/\s*(\d+(?:\.\d+)?)\s*Ba$/i.exec(text(span));
-    if (m) return { beds: Number(m[1]), baths: Number(m[2]) };
+    const m = /^(\d+)\s*BR\s*\/\s*(\d+(?:\.\d+)?|shared)\s*Ba$/i.exec(text(span));
+    if (m) return { beds: Number(m[1]), baths: /^shared$/i.test(m[2]!) ? null : Number(m[2]) };
   }
   return { beds: null, baths: null };
 }
