@@ -206,6 +206,25 @@ export function runRepositoryContract(
       expect(await h.repo.unitKind(unitId)).toBe("room");
     });
 
+    it("only apartment units are found for merging, and units of different kinds never merge (AGE-27)", async () => {
+      await setup();
+      const room = posting({ kind: "room", beds: 1 });
+      const roomUnit = await h.repo.createUnit(room, fp("kind-room"), null);
+      await h.repo.upsertPosting(roomUnit, room);
+      const apt = posting({ beds: 1 });
+      const aptUnit = await h.repo.createUnit(apt, fp("kind-apt"), null);
+      await h.repo.upsertPosting(aptUnit, apt);
+
+      expect(await h.repo.unitByFingerprint(fp("kind-room"), "fixture")).toBeNull();
+      expect((await h.repo.unitByFingerprint(fp("kind-apt"), "fixture"))?.id).toBe(aptUnit);
+      const near = await h.repo.unitCandidates(posting({ beds: 1 }));
+      expect(near.map((u) => u.id)).toContain(aptUnit);
+      expect(near.map((u) => u.id)).not.toContain(roomUnit);
+      await expect(h.repo.mergeUnits(aptUnit, roomUnit)).rejects.toThrow();
+      expect(await h.repo.unitKind(roomUnit)).toBe("room");
+      expect(await h.repo.unitKind(aptUnit)).toBe("apartment");
+    });
+
     it("upsertPosting never overwrites stored photos with an empty list (AGE-21)", async () => {
       await setup();
       const p = posting({ photos: ["https://fixture.test/keep.jpg"] });

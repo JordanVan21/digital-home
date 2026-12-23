@@ -109,6 +109,8 @@ export async function dedupeUnits(
     if (gone.has(listed.id) || excluded.has(listed.id)) continue;
     const u = opts.dryRun ? listed : await repo.unitById(listed.id);
     if (!u) continue;
+    // Rooms and not-housing units are never merged (AGE-27).
+    if (u.kind !== "apartment") continue;
     counts.examined++;
     const p = asPosting(u);
     if (!p.location) continue;

@@ -109,6 +109,8 @@ export type DedupeUnit = UnitCandidate & {
   city: string | null;
   postal: string | null;
   firstSeenAt: Date;
+  /** The unit's kind: only apartments are deduplicated (AGE-27). */
+  kind: ListingKind;
 };
 
 /** What an ad itself says about its apartment (AGE-24), with the hash of its first photo. */
@@ -374,17 +376,19 @@ const toCandidate = (r: CandidateRow): UnitCandidate => ({
   unit: r.unit,
 });
 
-const DEDUPE_COLS = `${CANDIDATE_COLS}, city, postal, first_seen_at`;
+const DEDUPE_COLS = `${CANDIDATE_COLS}, city, postal, first_seen_at, kind`;
 type DedupeRow = CandidateRow & {
   city: string | null;
   postal: string | null;
   first_seen_at: string;
+  kind: ListingKind;
 };
 const toDedupeUnit = (r: DedupeRow): DedupeUnit => ({
   ...toCandidate(r),
   city: r.city,
   postal: r.postal,
   firstSeenAt: new Date(r.first_seen_at),
+  kind: r.kind,
 });
 
 const POSTING_FACT_COLS = "beds, baths, sqft, street, unit, lat, lon, photo_hash::text, facts_source";
@@ -789,7 +793,9 @@ export function createSupabaseRepository(
           const q = db
             .from("listing_units")
             .select(CANDIDATE_COLS)
-            .eq("fingerprint", fp);
+            .eq("fingerprint", fp)
+            // Only apartments merge: a room or not-housing unit never absorbs an apartment ad (AGE-27).
+            .eq("kind", "apartment");
           // Real ads never merge into test fixtures (wiping them would delete the ad).
           return (
             source === "fixture" ? q : q.eq("is_fixture", false)
@@ -1686,6 +1692,7 @@ export function createMemoryRepository(
     city: u.city,
     postal: u.postal,
     firstSeenAt: new Date(u.firstSeenAt),
+    kind: unitKindOf(u.id),
   });
 
   function candidate(u: MemUnit): UnitCandidate {
@@ -1774,6 +1781,7 @@ export function createMemoryRepository(
       for (const u of units.values())
         if (
           u.fingerprint === fp &&
+          unitKindOf(u.id) === "apartment" &&
           (source === "fixture" || !fixtureUnits.has(u.id))
         )
           return candidate(u);
@@ -1786,6 +1794,7 @@ export function createMemoryRepository(
       const out: UnitCandidate[] = [];
       for (const u of units.values()) {
         if (u.lat === null || u.lon === null) continue;
+        if (unitKindOf(u.id) !== "apartment") continue;
         if (p.source !== "fixture" && fixtureUnits.has(u.id)) continue;
         const meters =
           haversineMiles(loc, { lat: u.lat, lon: u.lon }) * METERS_PER_MILE;
@@ -2262,6 +2271,8 @@ export function createMemoryRepository(
       if (!k || !d) throw new Error(`unknown unit ${k ? dropId : keepId}`);
       if (fixtureUnits.has(keepId) !== fixtureUnits.has(dropId))
         throw new Error("will not merge a test fixture with a real unit");
+      if (unitKindOf(keepId) !== unitKindOf(dropId))
+        throw new Error("will not merge units of different kinds");
       const counts: MergeCounts = { postings: 0, matches: 0, reviews: 0 };
 
       for (const p of postings.values())

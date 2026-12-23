@@ -103,3 +103,64 @@ describe("housing type attribute", () => {
     expect(kind("Office Space Available", "")).toBe("not_housing");
   });
 });
+
+// AGE-27 review: a home signal must keep real apartments out of room and not_housing.
+describe("adversarial titles", () => {
+  it.each([
+    "Beautiful 2 bedroom condo with large living room",
+    "Large 2 bedroom apartment with laundry room",
+    "Modern 1bd 1ba with nice dining room",
+    "Cozy 1 bedroom with large family room and patio",
+    "Charming house with home office space",
+    "House with office for rent",
+    "3 bedroom house for rent, office space in garage",
+    "Vacancy in Fremont, move in today",
+    "No vacancy fees! 1 bedroom available",
+    "Looking to rent out my 1 bedroom condo",
+    "Need a place to live? 2BR available now",
+    "Looking for great tenants! Spacious 2 bedroom for rent",
+    "Sunny studio with home office nook, parking included",
+    "Townhome for rent with RV parking",
+    "2 bedroom in a house for rent near downtown",
+    "Large room sizes in this 1BR apartment",
+    "Beautiful 2BR duplex, large bedrooms, laundry room available",
+    "Garage unit with 1 bedroom loft for rent",
+    "Spacious 3BR home with bonus room for rent",
+    "Fremont 2 bed 1 bath private patio, storage unit included",
+  ])("apartment: %s", (title) => {
+    expect(kind(title)).toBe("apartment");
+  });
+
+  it.each([
+    "Room for rent in a beautiful townhouse",
+    "Large room available for rent",
+    "1 room in 3BR house, shared kitchen",
+    "Private room in a 2 bedroom apartment",
+    "One bedroom in a house near downtown San Jose",
+    "Roommate wanted for 2BR apartment",
+    "Looking for a roommate to share 2 bedroom",
+    "Co-living 5BR house, rooms from $900",
+  ])("room: %s", (title) => {
+    expect(kind(title)).toBe("room");
+  });
+
+  it.each([
+    "Looking for a room near Fremont BART",
+    "Wanted: studio apartment under $2000",
+    "Seeking a 1 bedroom in San Jose",
+    "Need a room ASAP",
+    "Office space available",
+    "RV space for rent",
+    "Parking space for rent near BART",
+    "Storage unit for lease",
+    "Retail space for lease on Main St",
+    "Helping you fill your rental vacancies",
+  ])("not housing: %s", (title) => {
+    expect(kind(title)).toBe("not_housing");
+  });
+
+  it("an explicit residential housing type is not overridden by an office-sounding title", () => {
+    expect(kind("Office space available", "house")).toBe("apartment");
+    expect(kind("Private room for rent", "house")).toBe("room");
+  });
+});
