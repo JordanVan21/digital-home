@@ -4,7 +4,7 @@ import type {
   NormalizedPosting,
   SearchCriteria,
 } from "@house/contracts";
-import { haversineMiles, type UnitCandidate } from "@house/listings";
+import { haversineMiles, type PostingFacts, type UnitCandidate } from "@house/listings";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { GeocodeCache, GeocodeHit } from "./geocode";
 
@@ -83,8 +83,11 @@ export type DedupeUnit = UnitCandidate & {
   firstSeenAt: Date;
 };
 
-/** A posting as stored. It keeps no beds, baths, size, street or pin of its own: those live on its unit. */
-export type StoredPosting = {
+/** What an ad itself says about its apartment (AGE-24), with the hash of its first photo. */
+export type StoredFacts = PostingFacts & { photoHash: bigint | null };
+
+/** A posting as stored, with the facts it keeps of its own (null where the ad did not say). */
+export type StoredPosting = StoredFacts & {
   id: string;
   unitId: string;
   source: ListingSource;
@@ -96,6 +99,13 @@ export type StoredPosting = {
   flags: string[];
   raw: unknown;
   firstSeenAt: Date;
+};
+
+/** A posting `backfill-facts` may fill, with its unit's own values and how many postings the unit holds. */
+export type PostingToFill = {
+  posting: StoredPosting;
+  unit: PostingFacts & { primaryPhoto: string | null; photoHash: bigint | null };
+  unitPostings: number;
 };
 
 /** A unit the split pass re-checks, with its postings oldest first. */
@@ -130,11 +140,14 @@ export interface ListingRepository {
   ): Promise<string>;
   /**
    * Insert or refresh a posting. An empty `photos` never replaces stored photos, and a
-   * null price never replaces a stored one (nor flags it unknown).
+   * null price never replaces a stored one (nor flags it unknown). The ad's own facts
+   * (beds, baths, size, street, unit, pin, and the first photo's hash when given) are
+   * stored as well, and a null never replaces a known value (AGE-24).
    */
   upsertPosting(
     unitId: string,
     p: NormalizedPosting,
+    photoHash?: bigint | null,
   ): Promise<{ postingId: string; priceChanged: boolean }>;
   /**
    * Real (non-fixture) postings with no photos whose detail page has not yet been
@@ -192,12 +205,20 @@ export interface ListingRepository {
    */
   mergeUnits(keepId: string, dropId: string): Promise<MergeCounts>;
   /**
-   * Units without an address identity (no fingerprint) holding 2+ postings (or
-   * `minPostings`): the ones a
-   * pin fingerprint or a pin+price match may have filled with unrelated ads (AGE-23).
-   * Real units only, or with `fixtures` only test fixtures (for contract tests).
+   * Units holding 2+ postings (or `minPostings`), with those postings: the ones a wrong
+   * merge may have filled with unrelated ads (AGE-23, AGE-24). Real units only, or with
+   * `fixtures` only test fixtures (for contract tests).
    */
   unitsToSplit(opts?: { fixtures?: boolean; minPostings?: number }): Promise<UnitToSplit[]>;
+  /** Every posting of a unit, oldest first. */
+  postingsOfUnit(unitId: string): Promise<StoredPosting[]>;
+  /**
+   * Real postings still missing one of their own facts (beds, baths, size, street, pin,
+   * photo hash), in id order, with their unit's values; `limit` caps how many.
+   */
+  postingsMissingFacts(opts?: { limit?: number }): Promise<PostingToFill[]>;
+  /** Fill (never overwrite) a posting's missing facts; returns the columns filled. */
+  fillPostingFacts(postingId: string, facts: Partial<StoredFacts>): Promise<string[]>;
   /** Non-fixture units that hold postings but have no search match (e.g. an interrupted split). */
   unitsWithoutMatches(): Promise<DedupeUnit[]>;
   /** Overwrite the unit's beds and/or baths; a null leaves that one as it is. */
@@ -278,6 +299,72 @@ const toDedupeUnit = (r: DedupeRow): DedupeUnit => ({
   postal: r.postal,
   firstSeenAt: new Date(r.first_seen_at),
 });
+
+const POSTING_FACT_COLS = "beds, baths, sqft, street, unit, lat, lon, photo_hash::text";
+type PostingFactRow = {
+  beds: number | string | null;
+  baths: number | string | null;
+  sqft: number | null;
+  street: string | null;
+  unit: string | null;
+  lat: number | null;
+  lon: number | null;
+  photo_hash: string | null;
+};
+const toFacts = (r: PostingFactRow): StoredFacts => ({
+  beds: num(r.beds),
+  baths: num(r.baths),
+  sqft: r.sqft,
+  street: r.street,
+  unit: r.unit,
+  lat: r.lat,
+  lon: r.lon,
+  photoHash: hashFromWire(r.photo_hash),
+});
+
+const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at, ${POSTING_FACT_COLS}`;
+type StoredPostingRow = PostingFactRow & {
+  id: string;
+  unit_id: string;
+  source: ListingSource;
+  source_listing_id: string;
+  url: string | null;
+  title: string | null;
+  price_cents: number | null;
+  photos: string[] | null;
+  flags: string[] | null;
+  raw: unknown;
+  first_seen_at: string;
+};
+const toStoredPosting = (r: StoredPostingRow): StoredPosting => ({
+  id: r.id,
+  unitId: r.unit_id,
+  source: r.source,
+  sourceListingId: r.source_listing_id,
+  url: r.url ?? "",
+  title: r.title ?? "",
+  priceCents: r.price_cents,
+  photos: r.photos ?? [],
+  flags: r.flags ?? [],
+  raw: r.raw,
+  firstSeenAt: new Date(r.first_seen_at),
+  ...toFacts(r),
+});
+
+/** The columns a posting write sets: only known facts, so a null never erases a stored value. */
+function factColumns(p: NormalizedPosting, photoHash: bigint | null | undefined): Record<string, unknown> {
+  const cols: Record<string, unknown> = {
+    beds: p.beds,
+    baths: p.baths,
+    sqft: p.sqft,
+    street: p.street,
+    unit: p.unit,
+    lat: p.location?.lat ?? null,
+    lon: p.location?.lon ?? null,
+    photo_hash: photoHash == null ? null : hashToWire(photoHash),
+  };
+  return Object.fromEntries(Object.entries(cols).filter(([, v]) => v !== null));
+}
 
 function ok<T>(res: {
   data: T;
@@ -553,7 +640,7 @@ export function createSupabaseRepository(
       return must(res).id as string;
     },
 
-    async upsertPosting(unitId, p) {
+    async upsertPosting(unitId, p, photoHash) {
       const prev = ok(
         await retry("upsertPosting", () =>
           db
@@ -584,6 +671,7 @@ export function createSupabaseRepository(
                 flags: keptPriceFlags(p, price),
                 raw: p.raw ?? null,
                 last_seen_at: new Date().toISOString(),
+                ...factColumns(p, photoHash),
               },
               { onConflict: "source,source_listing_id" },
             )
@@ -902,7 +990,6 @@ export function createSupabaseRepository(
             db
               .from("listing_units")
               .select(`${DEDUPE_COLS}, region, primary_photo`)
-              .is("fingerprint", null)
               .eq("is_fixture", opts.fixtures ?? false)
               .order("id", { ascending: true })
               .range(from, from + PAGE - 1),
@@ -911,20 +998,7 @@ export function createSupabaseRepository(
         units.push(...batch);
         if (batch.length < PAGE) break;
       }
-      type Row = {
-        id: string;
-        unit_id: string;
-        source: ListingSource;
-        source_listing_id: string;
-        url: string | null;
-        title: string | null;
-        price_cents: number | null;
-        photos: string[] | null;
-        flags: string[] | null;
-        raw: unknown;
-        first_seen_at: string;
-      };
-      const postings: Row[] = [];
+      const postings: StoredPostingRow[] = [];
       // Ids go in the URL, so ask in chunks.
       for (let i = 0; i < units.length; i += 100) {
         const ids = units.slice(i, i + 100).map((u) => u.id);
@@ -933,15 +1007,13 @@ export function createSupabaseRepository(
             await retry("unitsToSplit", () =>
               db
                 .from("listing_postings")
-                .select(
-                  "id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at",
-                )
+                .select(STORED_POSTING_COLS)
                 .in("unit_id", ids)
                 .order("first_seen_at", { ascending: true })
                 .order("id", { ascending: true })
                 .range(from, from + PAGE - 1),
             ),
-          ) as unknown as Row[];
+          ) as unknown as StoredPostingRow[];
           postings.push(...batch);
           if (batch.length < PAGE) break;
         }
@@ -949,19 +1021,7 @@ export function createSupabaseRepository(
       const byUnit = new Map<string, StoredPosting[]>();
       for (const r of postings) {
         const list = byUnit.get(r.unit_id) ?? [];
-        list.push({
-          id: r.id,
-          unitId: r.unit_id,
-          source: r.source,
-          sourceListingId: r.source_listing_id,
-          url: r.url ?? "",
-          title: r.title ?? "",
-          priceCents: r.price_cents,
-          photos: r.photos ?? [],
-          flags: r.flags ?? [],
-          raw: r.raw,
-          firstSeenAt: new Date(r.first_seen_at),
-        });
+        list.push(toStoredPosting(r));
         byUnit.set(r.unit_id, list);
       }
       return units
@@ -970,6 +1030,120 @@ export function createSupabaseRepository(
           unit: { ...toDedupeUnit(u), region: u.region, primaryPhoto: u.primary_photo },
           postings: byUnit.get(u.id)!,
         }));
+    },
+
+    async postingsOfUnit(unitId) {
+      const rows = ok(
+        await retry("postingsOfUnit", () =>
+          db
+            .from("listing_postings")
+            .select(STORED_POSTING_COLS)
+            .eq("unit_id", unitId)
+            .order("first_seen_at", { ascending: true })
+            .order("id", { ascending: true }),
+        ),
+      ) as unknown as StoredPostingRow[];
+      return rows.map(toStoredPosting);
+    },
+
+    async postingsMissingFacts(opts = {}) {
+      const PAGE = 1000;
+      const rows: StoredPostingRow[] = [];
+      while (rows.length < (opts.limit ?? Infinity)) {
+        const from = rows.length;
+        const to = Math.min(opts.limit ?? Infinity, from + PAGE) - 1;
+        const batch = ok(
+          await retry("postingsMissingFacts", () =>
+            db
+              .from("listing_postings")
+              .select(`${STORED_POSTING_COLS}, listing_units!inner(is_fixture)`)
+              .eq("listing_units.is_fixture", false)
+              .neq("source", "fixture")
+              .or(
+                "beds.is.null,baths.is.null,sqft.is.null,street.is.null,lat.is.null,photo_hash.is.null",
+              )
+              .order("id", { ascending: true })
+              .range(from, to),
+          ),
+        ) as unknown as StoredPostingRow[];
+        rows.push(...batch);
+        if (batch.length < to - from + 1) break;
+      }
+      // The units' own values, and how many postings each holds.
+      const unitIds = [...new Set(rows.map((r) => r.unit_id))];
+      const unitRows = new Map<string, CandidateRow & { primary_photo: string | null }>();
+      const counts = new Map<string, number>();
+      for (let i = 0; i < unitIds.length; i += 100) {
+        const ids = unitIds.slice(i, i + 100);
+        const units = ok(
+          await retry("postingsMissingFacts", () =>
+            db.from("listing_units").select(`${CANDIDATE_COLS}, primary_photo`).in("id", ids),
+          ),
+        ) as unknown as (CandidateRow & { primary_photo: string | null })[];
+        for (const u of units) unitRows.set(u.id, u);
+        for (let from = 0; ; from += PAGE) {
+          const batch = ok(
+            await retry("postingsMissingFacts", () =>
+              db
+                .from("listing_postings")
+                .select("id, unit_id")
+                .in("unit_id", ids)
+                .order("id", { ascending: true })
+                .range(from, from + PAGE - 1),
+            ),
+          ) as unknown as { unit_id: string }[];
+          for (const r of batch) counts.set(r.unit_id, (counts.get(r.unit_id) ?? 0) + 1);
+          if (batch.length < PAGE) break;
+        }
+      }
+      return rows.map((r) => {
+        const u = unitRows.get(r.unit_id)!;
+        return {
+          posting: toStoredPosting(r),
+          unit: {
+            beds: num(u.beds),
+            baths: num(u.baths),
+            sqft: u.sqft,
+            street: u.street,
+            unit: u.unit,
+            lat: u.lat,
+            lon: u.lon,
+            primaryPhoto: u.primary_photo,
+            photoHash: hashFromWire(u.photo_hash),
+          },
+          unitPostings: counts.get(r.unit_id) ?? 0,
+        };
+      });
+    },
+
+    async fillPostingFacts(postingId, f) {
+      const cur = ok(
+        await retry("fillPostingFacts", () =>
+          db
+            .from("listing_postings")
+            .select(POSTING_FACT_COLS)
+            .eq("id", postingId)
+            .single(),
+        ),
+      ) as unknown as PostingFactRow;
+      const patch: Record<string, unknown> = {};
+      const fill = (col: keyof PostingFactRow, v: unknown) => {
+        if (cur[col] === null && v !== null && v !== undefined) patch[col] = v;
+      };
+      for (const k of ["beds", "baths", "sqft", "street", "unit"] as const) fill(k, f[k]);
+      if (cur.lat === null && cur.lon === null && f.lat != null && f.lon != null) {
+        patch.lat = f.lat;
+        patch.lon = f.lon;
+      }
+      fill("photo_hash", f.photoHash == null ? null : hashToWire(f.photoHash));
+      const cols = Object.keys(patch);
+      if (cols.length === 0) return [];
+      ok(
+        await retry("fillPostingFacts", () =>
+          db.from("listing_postings").update(patch).eq("id", postingId),
+        ),
+      );
+      return cols;
     },
 
     async movePostings(fromUnitId, toUnitId, postingIds) {
@@ -1091,7 +1265,7 @@ type MemUnit = {
   firstSeenAt: number;
   lastSeenAt: number;
 };
-type MemPosting = {
+type MemPosting = StoredFacts & {
   id: string;
   unitId: string;
   source: ListingSource;
@@ -1170,6 +1344,31 @@ export function createMemoryRepository(
   const cache = new Map<string, GeocodeHit | null>();
   let n = 0;
   const nextId = (kind: string) => `mem-${kind}-${++n}`;
+
+  const stored = (p: MemPosting): StoredPosting => {
+    const meta = postingMeta.get(p.id)!;
+    return {
+      id: p.id,
+      unitId: p.unitId,
+      source: p.source,
+      sourceListingId: p.sourceListingId,
+      url: meta.url,
+      title: meta.title,
+      priceCents: p.priceCents,
+      photos: [...meta.photos],
+      flags: [...meta.flags],
+      raw: structuredClone(meta.raw),
+      firstSeenAt: new Date(p.firstSeenAt),
+      beds: p.beds,
+      baths: p.baths,
+      sqft: p.sqft,
+      street: p.street,
+      unit: p.unit,
+      lat: p.lat,
+      lon: p.lon,
+      photoHash: p.photoHash,
+    };
+  };
 
   const dedupeUnit = (u: MemUnit): DedupeUnit => ({
     ...candidate(u),
@@ -1310,7 +1509,7 @@ export function createMemoryRepository(
       return id;
     },
 
-    async upsertPosting(unitId, p) {
+    async upsertPosting(unitId, p, photoHash) {
       let existing: MemPosting | undefined;
       for (const x of postings.values())
         if (x.source === p.source && x.sourceListingId === p.sourceListingId)
@@ -1343,6 +1542,16 @@ export function createMemoryRepository(
         priceCents: price,
         firstSeenAt: existing?.firstSeenAt ?? now().getTime(),
         lastSeenAt: now().getTime(),
+        // A null never replaces a known fact (AGE-24).
+        beds: p.beds ?? existing?.beds ?? null,
+        baths: p.baths ?? existing?.baths ?? null,
+        sqft: p.sqft ?? existing?.sqft ?? null,
+        street: p.street ?? existing?.street ?? null,
+        unit: p.unit ?? existing?.unit ?? null,
+        lat: p.location?.lat ?? existing?.lat ?? null,
+        lon: p.location?.lon ?? existing?.lon ?? null,
+        photoHash:
+          photoHash == null ? (existing?.photoHash ?? null) : BigInt.asUintN(64, photoHash),
       });
       return { postingId: id, priceChanged };
     },
@@ -1523,7 +1732,6 @@ export function createMemoryRepository(
     async unitsToSplit(opts = {}) {
       const out: UnitToSplit[] = [];
       for (const u of units.values()) {
-        if (u.fingerprint !== null) continue;
         if (fixtureUnits.has(u.id) !== (opts.fixtures ?? false)) continue;
         const own = [...postings.values()]
           .filter((p) => p.unitId === u.id)
@@ -1531,25 +1739,71 @@ export function createMemoryRepository(
         if (own.length < (opts.minPostings ?? 2)) continue;
         out.push({
           unit: { ...dedupeUnit(u), region: u.region, primaryPhoto: u.primaryPhoto },
-          postings: own.map((p) => {
-            const meta = postingMeta.get(p.id)!;
-            return {
-              id: p.id,
-              unitId: p.unitId,
-              source: p.source,
-              sourceListingId: p.sourceListingId,
-              url: meta.url,
-              title: meta.title,
-              priceCents: p.priceCents,
-              photos: [...meta.photos],
-              flags: [...meta.flags],
-              raw: structuredClone(meta.raw),
-              firstSeenAt: new Date(p.firstSeenAt),
-            };
-          }),
+          postings: own.map(stored),
         });
       }
       return out;
+    },
+
+    async postingsOfUnit(unitId) {
+      return [...postings.values()]
+        .filter((p) => p.unitId === unitId)
+        .sort((a, b) => a.firstSeenAt - b.firstSeenAt)
+        .map(stored);
+    },
+
+    async postingsMissingFacts(opts = {}) {
+      const out: PostingToFill[] = [];
+      const byId = [...postings.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+      for (const p of byId) {
+        if (out.length >= (opts.limit ?? Infinity)) break;
+        const u = units.get(p.unitId)!;
+        if (p.source === "fixture" || fixtureUnits.has(u.id)) continue;
+        if (
+          p.beds !== null && p.baths !== null && p.sqft !== null &&
+          p.street !== null && p.lat !== null && p.photoHash !== null
+        )
+          continue;
+        out.push({
+          posting: stored(p),
+          unit: {
+            beds: u.beds,
+            baths: u.baths,
+            sqft: u.sqft,
+            street: u.street,
+            unit: u.unit,
+            lat: u.lat,
+            lon: u.lon,
+            primaryPhoto: u.primaryPhoto,
+            photoHash: u.photoHash,
+          },
+          unitPostings: [...postings.values()].filter((x) => x.unitId === u.id).length,
+        });
+      }
+      return out;
+    },
+
+    async fillPostingFacts(postingId, f) {
+      const p = postings.get(postingId);
+      if (!p) throw new Error(`unknown posting ${postingId}`);
+      const filled: string[] = [];
+      const fill = <K extends "beds" | "baths" | "sqft" | "street" | "unit">(k: K) => {
+        if (p[k] === null && f[k] != null) {
+          p[k] = f[k] as never;
+          filled.push(k);
+        }
+      };
+      for (const k of ["beds", "baths", "sqft", "street", "unit"] as const) fill(k);
+      if (p.lat === null && p.lon === null && f.lat != null && f.lon != null) {
+        p.lat = f.lat;
+        p.lon = f.lon;
+        filled.push("lat", "lon");
+      }
+      if (p.photoHash === null && f.photoHash != null) {
+        p.photoHash = BigInt.asUintN(64, f.photoHash);
+        filled.push("photo_hash");
+      }
+      return filled;
     },
 
     async movePostings(fromUnitId, toUnitId, postingIds) {

@@ -508,7 +508,7 @@ export function runRepositoryContract(
       ).toBe(id);
     });
 
-    it("unitsToSplit lists address-less units with 2+ postings; movePostings and setUnitLead (AGE-23)", async () => {
+    it("unitsToSplit lists units with 2+ postings; movePostings and setUnitLead (AGE-23, AGE-24)", async () => {
       await setup();
       const at = { lat: BASE.lat + 8, lon: BASE.lon };
       const a = posting({ location: at, street: null, photos: ["https://fixture.test/a.jpg"] });
@@ -526,7 +526,8 @@ export function runRepositoryContract(
       const ids = list.map((x) => x.unit.id);
       expect(ids).toContain(u);
       expect(ids).not.toContain(single);
-      expect(ids).not.toContain(withFp);
+      // Address-identified units are re-checked too (AGE-24).
+      expect(ids).toContain(withFp);
       const mine = list.find((x) => x.unit.id === u)!;
       expect(mine.unit).toMatchObject({
         id: u,
@@ -565,6 +566,89 @@ export function runRepositoryContract(
 
       await h.repo.setUnitLead(u, { primaryPhoto: "https://fixture.test/z.jpg", photoHash: 5n, priceCents: 123400 });
       expect(await h.repo.unitById(u)).toMatchObject({ photoHash: 5n, priceCents: 123400 });
+    });
+
+    it("a posting keeps its own facts; a null never replaces a known one (AGE-24)", async () => {
+      await setup();
+      const at = { lat: BASE.lat + 9, lon: BASE.lon + 1 };
+      const p = posting({
+        location: at,
+        beds: 2,
+        baths: 1.5,
+        sqft: 880,
+        street: "12 Fixture Way",
+        unit: "4B",
+        photos: ["https://fixture.test/f.jpg"],
+      });
+      const u = await h.repo.createUnit(p, null, TOP_BIT_HASH);
+      await h.repo.upsertPosting(u, p, TOP_BIT_HASH);
+      const read = async () =>
+        (await h.repo.postingsOfUnit(u)).find((x) => x.sourceListingId === p.sourceListingId)!;
+      expect(await read()).toMatchObject({
+        beds: 2,
+        baths: 1.5,
+        sqft: 880,
+        street: "12 Fixture Way",
+        unit: "4B",
+        lat: at.lat,
+        lon: at.lon,
+        photoHash: TOP_BIT_HASH, // a signed bigint in Postgres, unsigned here
+      });
+      // A later sighting that says nothing leaves them; one that says more updates them.
+      await h.repo.upsertPosting(u, {
+        ...p,
+        beds: null, baths: null, sqft: null, street: null, unit: null, location: null,
+      });
+      expect(await read()).toMatchObject({ beds: 2, baths: 1.5, sqft: 880, street: "12 Fixture Way", unit: "4B", lat: at.lat, photoHash: TOP_BIT_HASH });
+      await h.repo.upsertPosting(u, { ...p, beds: 3, sqft: 900 }, 5n);
+      expect(await read()).toMatchObject({ beds: 3, sqft: 900, photoHash: 5n });
+    });
+
+    it("a posting that says nothing has null facts; postingsOfUnit lists oldest first (AGE-24)", async () => {
+      await setup();
+      const bare = posting({
+        location: null, beds: null, baths: null, sqft: null, street: null, unit: null,
+      });
+      const u = await h.repo.createUnit(posting({ location: { lat: BASE.lat + 10, lon: BASE.lon } }), null, null);
+      await h.repo.upsertPosting(u, bare);
+      const later = posting({ location: null, beds: 1 });
+      await h.repo.upsertPosting(u, later);
+      const list = await h.repo.postingsOfUnit(u);
+      expect(list.map((x) => x.sourceListingId)).toEqual([bare.sourceListingId, later.sourceListingId]);
+      expect(list[0]).toMatchObject({
+        beds: null, baths: null, sqft: null, street: null, unit: null, lat: null, lon: null, photoHash: null,
+      });
+      expect(await h.repo.postingsOfUnit(crypto.randomUUID())).toEqual([]);
+    });
+
+    it("fillPostingFacts fills only what is null and says which columns (AGE-24)", async () => {
+      await setup();
+      const first = posting({ location: null, beds: 2, baths: null, sqft: null, street: null, unit: null });
+      const u = await h.repo.createUnit(posting({ location: { lat: BASE.lat + 11, lon: BASE.lon } }), null, null);
+      await h.repo.upsertPosting(u, first);
+      const id = (await h.repo.postingsOfUnit(u))[0]!.id;
+      expect(
+        (
+          await h.repo.fillPostingFacts(id, {
+            beds: 4, baths: 1, sqft: 700, street: "9 Fill St", lat: 1.5, lon: 2.5, photoHash: TOP_BIT_HASH,
+          })
+        ).sort(),
+      ).toEqual(["baths", "lat", "lon", "photo_hash", "sqft", "street"]);
+      expect(await h.repo.fillPostingFacts(id, { beds: 9, baths: 9, street: "other", lat: 8, lon: 8, photoHash: 7n })).toEqual([]);
+      expect((await h.repo.postingsOfUnit(u))[0]).toMatchObject({
+        beds: 2, baths: 1, sqft: 700, street: "9 Fill St", lat: 1.5, lon: 2.5, photoHash: TOP_BIT_HASH,
+      });
+    });
+
+    it("postingsMissingFacts only offers real postings with their unit's values (AGE-24)", async () => {
+      await setup();
+      const rows = await h.repo.postingsMissingFacts({ limit: 5 });
+      expect(rows.length).toBeLessThanOrEqual(5);
+      for (const r of rows) {
+        expect(r.posting.source).not.toBe("fixture");
+        expect(r.unitPostings).toBeGreaterThanOrEqual(1);
+        expect(r.unit).toHaveProperty("primaryPhoto");
+      }
     });
 
     it("recordMatch upserts per (search, unit)", async () => {

@@ -1,5 +1,15 @@
 import { LISTING_FLAGS, type ListingFlag, type NormalizedPosting } from "@house/contracts";
-import { bedsBathsFromTitle, bestMatch, evaluateCriteria, type UnitCandidate } from "@house/listings";
+import {
+  bedsBathsFromTitle,
+  bestMatch,
+  evaluateCriteria,
+  hasHouseNumber,
+  normalizeStreet,
+  reconcileUnitFacts,
+  unitFactsFromPostings,
+  type PostingFacts,
+  type UnitCandidate,
+} from "@house/listings";
 import type { IngestContext } from "./ingest";
 import type { ListingRepository, SearchWithId, StoredPosting, UnitToSplit } from "./repository";
 
@@ -17,7 +27,7 @@ export type SplitUnitReport = {
 };
 
 export type SplitCounts = {
-  /** Address-less units with 2+ postings that were re-checked. */
+  /** Units with 2+ postings that were re-checked. */
   checked: number;
   /** Of those, units whose postings fall into more than one group. */
   split: number;
@@ -33,7 +43,16 @@ export type SplitCounts = {
   countsSet: number;
   /** Units with postings but no search match (an interrupted split) given their matches. */
   healed: number;
+  /** Units that had facts (size, street, pin ...) filled from their postings' own. */
+  factsFilled: number;
+  /** Known unit facts that every posting contradicts: reported, left as they are. */
+  conflicts: number;
 };
+
+export const emptySplitCounts = (): SplitCounts => ({
+  checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0, healed: 0,
+  factsFilled: 0, conflicts: 0,
+});
 
 export type SplitResult = {
   dryRun: boolean;
@@ -48,6 +67,8 @@ export type SplitDeps = {
   /** Perceptual hash of a photo URL; null when it cannot be fetched or decoded. */
   hashPhoto: IngestContext["hashPhoto"];
   searches: SearchWithId[];
+  /** One line per notable event (a unit fact every posting contradicts); defaults to stderr. */
+  log?: (line: string) => void;
 };
 
 /** Wrap `f` so that calls start at least `gapMs` apart (one at a time). */
@@ -86,11 +107,15 @@ function titleCounts(postings: StoredPosting[]): { beds: number | null; baths: n
 /** How much a posting tells us: a photo counts most, then a price. */
 const dataScore = (p: StoredPosting) => (p.photos.length > 0 ? 2 : 0) + (p.priceCents !== null ? 1 : 0);
 
+const pinOf = (p: PostingFacts, u: { lat: number | null; lon: number | null }) => {
+  const [lat, lon] = p.lat !== null && p.lon !== null ? [p.lat, p.lon] : [u.lat, u.lon];
+  return lat !== null && lon !== null ? { lat, lon } : null;
+};
+
 /**
- * A stored posting as ingest would have normalised it, as far as it is known. A posting
- * keeps no beds, baths, size or street of its own (AGE-24); beds and baths come from its
- * title where it names them, the rest is unknown. Its place is the unit's pin and
- * locality (every posting on the unit was matched to that pin).
+ * A stored posting as ingest would have normalised it, as far as it is known: its own
+ * facts, with beds and baths from its title where it has none. Its place is its own pin,
+ * else the unit's, and the unit's locality.
  */
 function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting {
   return {
@@ -99,14 +124,15 @@ function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting 
     url: p.url,
     title: p.title,
     priceCents: p.priceCents,
-    ...bedsBathsFromTitle(p.title),
-    sqft: null,
-    street: null,
-    unit: null,
+    beds: p.beds ?? bedsBathsFromTitle(p.title).beds,
+    baths: p.baths ?? bedsBathsFromTitle(p.title).baths,
+    sqft: p.sqft,
+    street: p.street,
+    unit: p.unit,
     city: u.city,
     region: u.region,
     postal: u.postal,
-    location: u.lat !== null && u.lon !== null ? { lat: u.lat, lon: u.lon } : null,
+    location: pinOf(p, u),
     photos: p.photos,
     postedAt: null,
     flags: p.flags.filter((f): f is ListingFlag => (LISTING_FLAGS as readonly string[]).includes(f)),
@@ -115,14 +141,18 @@ function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting 
 }
 
 /**
- * Undo AGE-23's bad merges: units without an address identity whose postings were
- * joined only by a shared city-level pin (a pin fingerprint, or pin + price). For each,
- * the anchor is the oldest posting with the most data; every other posting is re-checked
- * with the current matchScore against the anchor of each group so far (the unit's own
- * group first) and joins the best one it matches, else starts a group of its own. As a
- * posting has no street of its own, only a photo match can keep it. Each group after the
- * first becomes a new unit built from its anchor, with search matches recomputed; the
- * kept unit takes its anchor's photo and price. Reviews stay on the kept unit.
+ * Re-check every unit holding 2+ postings for unrelated ads (AGE-23, AGE-24). The anchor
+ * is the oldest posting with the most data; every other posting is re-checked with the
+ * current matchScore against the anchor of each group so far (the unit's own group first)
+ * and joins the best one it matches, else starts a group of its own. Each posting is
+ * judged on its own facts (beds, baths, size, street, unit, pin, photo hash) where it has
+ * them; beds/baths fall back to its title and then to the unit's, the pin to the unit's,
+ * and a missing photo hash is fetched. Each group after the first becomes a new unit built
+ * from its postings' facts, with search matches recomputed; the kept unit takes its
+ * anchor's photo and price. Reviews stay on the kept unit. Units in `exclude` are never
+ * regrouped (a person kept them whole). Afterwards the kept unit's unknown facts are
+ * filled from its remaining postings; a known value every posting contradicts is only
+ * reported.
  *
  * Not one transaction: a unit is created, then the postings are moved onto it, then its
  * matches are recorded. Interrupted, the worst left behind is an empty unit with no
@@ -134,18 +164,29 @@ export async function splitUnits(
 ): Promise<SplitResult> {
   const excluded = new Set(opts.exclude ?? []);
   const { repo } = deps;
-  const counts: SplitCounts = { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0, healed: 0 };
+  const log = deps.log ?? ((line: string) => console.error(line));
+  const counts = emptySplitCounts();
   const reports: SplitUnitReport[] = [];
 
   /**
-   * Fill the unit's unknown beds/baths from what its postings' titles agree on. Never
-   * overwrites a known value: a title never overrides listing data (review fix).
+   * Fill the unit's unknown facts from what its postings say: their own facts (never
+   * overwriting a known value; a value every posting contradicts is logged) and, for
+   * beds/baths, what their titles agree on. A title never overrides listing data.
    */
-  const fillCounts = async (u: UnitToSplit["unit"], members: StoredPosting[]) => {
+  const fillFacts = async (u: UnitToSplit["unit"], members: StoredPosting[]) => {
+    const { fill, conflicts } = reconcileUnitFacts(u, members);
+    for (const c of conflicts) {
+      counts.conflicts++;
+      log(`unit ${u.id}: ${c.field} is ${c.unit} but every posting says ${c.postings}; left as it is`);
+    }
+    if (Object.keys(fill).length > 0) {
+      counts.factsFilled++;
+      if (!opts.dryRun) await repo.fillUnit(u.id, fill);
+    }
     const t = titleCounts(members);
     const change = {
-      beds: u.beds === null ? t.beds : null,
-      baths: u.baths === null ? t.baths : null,
+      beds: u.beds === null && fill.beds === undefined ? t.beds : null,
+      baths: u.baths === null && fill.baths === undefined ? t.baths : null,
     };
     if (change.beds === null && change.baths === null) return;
     counts.countsSet++;
@@ -187,14 +228,18 @@ export async function splitUnits(
 
   for (const { unit, postings } of await repo.unitsToSplit({ minPostings: 1 })) {
     if (postings.length === 1) {
-      await fillCounts(unit, postings);
+      await fillFacts(unit, postings);
       continue;
     }
     counts.checked++;
+    // A posting's own street settles identity without its photo; hash only where it cannot.
+    const ownStreet = (p: StoredPosting) => p.street !== null && hasHouseNumber(normalizeStreet(p.street));
+    const needPhotos = !postings.every(ownStreet);
     const hashes = new Map<string, bigint | null>();
     for (const p of postings) {
       const url = p.photos[0];
-      if (!url) hashes.set(p.id, null);
+      if (p.photoHash !== null) hashes.set(p.id, p.photoHash);
+      else if (!url || !needPhotos) hashes.set(p.id, null);
       else if (url === unit.primaryPhoto && unit.photoHash !== null) hashes.set(p.id, unit.photoHash);
       else {
         hashes.set(p.id, await deps.hashPhoto(url));
@@ -209,23 +254,26 @@ export async function splitUnits(
     const groups: { anchor: StoredPosting; members: StoredPosting[] }[] = [
       { anchor, members: [anchor] },
     ];
-    // In the re-check, a title that names no beds/baths falls back to the unit's own: one
-    // of its postings' listing data gave them. A title naming other counts still clashes.
+    // Beds/baths: the posting's own, else its title's, else the unit's own (one of its
+    // postings' listing data gave them). A title naming other counts still clashes.
     const rooms = (p: StoredPosting) => {
       const t = bedsBathsFromTitle(p.title);
-      return { beds: t.beds ?? unit.beds, baths: t.baths ?? unit.baths };
+      return { beds: p.beds ?? t.beds ?? unit.beds, baths: p.baths ?? t.baths ?? unit.baths };
     };
-    const asCandidate = (a: StoredPosting, i: number): UnitCandidate => ({
-      id: String(i),
-      lat: unit.lat,
-      lon: unit.lon,
-      ...rooms(a),
-      priceCents: a.priceCents,
-      sqft: null,
-      photoHash: hashes.get(a.id) ?? null,
-      street: null,
-      unit: null,
-    });
+    const asCandidate = (a: StoredPosting, i: number): UnitCandidate => {
+      const pin = pinOf(a, unit);
+      return {
+        id: String(i),
+        lat: pin?.lat ?? null,
+        lon: pin?.lon ?? null,
+        ...rooms(a),
+        priceCents: a.priceCents,
+        sqft: a.sqft,
+        photoHash: hashes.get(a.id) ?? null,
+        street: a.street,
+        unit: a.unit,
+      };
+    };
     for (const p of postings) {
       if (p === anchor) continue;
       const best = bestMatch(
@@ -237,12 +285,11 @@ export async function splitUnits(
       else groups.push({ anchor: p, members: [p] });
     }
     if (excluded.has(unit.id)) {
-      // A person kept it whole: its postings' titles may still fill unknown beds/baths.
-      await fillCounts(unit, postings);
+      // A person kept it whole: its postings may still fill the unit's unknown facts.
+      await fillFacts(unit, postings);
       continue;
     }
-    // Unknown beds/baths on the kept unit are filled from its remaining postings' titles.
-    await fillCounts(unit, groups[0]!.members);
+    await fillFacts(unit, groups[0]!.members);
     if (groups.length === 1) continue;
     counts.split++;
 
@@ -254,7 +301,18 @@ export async function splitUnits(
     for (const [i, g] of groups.entries()) {
       let unitId: string | null = i === 0 ? unit.id : null;
       if (i > 0 && !opts.dryRun) {
-        const p = { ...asPosting(g.anchor, unit), ...titleCounts(g.members) };
+        // The new unit's facts are its postings' consensus, else the anchor's title.
+        const facts = unitFactsFromPostings(g.members);
+        const titled = titleCounts(g.members);
+        const p: NormalizedPosting = {
+          ...asPosting(g.anchor, unit),
+          beds: facts.beds ?? titled.beds,
+          baths: facts.baths ?? titled.baths,
+          sqft: facts.sqft,
+          street: facts.street,
+          unit: facts.unit,
+          location: pinOf(facts, unit),
+        };
         unitId = await repo.createUnit(p, null, hashes.get(g.anchor.id) ?? null);
         counts.created++;
         counts.moved += await repo.movePostings(unit.id, unitId, g.members.map((m) => m.id));
@@ -305,7 +363,7 @@ export function formatSplit(r: SplitResult): string {
   const c = r.counts;
   const into = r.units.reduce((n, u) => n + u.groups.length, 0);
   const total = r.dryRun
-    ? `dry run: ${c.split} of ${c.checked} units would split into ${into}; ${c.countsSet} units would get beds/baths from titles; ${c.healed} units without search matches would get them (${c.hashed} photos hashed); nothing changed`
-    : `split ${c.split} of ${c.checked} units: ${c.created} new units, ${c.moved} postings moved, ${c.matches} search matches recorded; ${c.countsSet} units got beds/baths from titles; ${c.healed} units without matches healed (${c.hashed} photos hashed)`;
+    ? `dry run: ${c.split} of ${c.checked} units would split into ${into}; ${c.countsSet} units would get beds/baths from titles; ${c.factsFilled} units would get facts from their postings (${c.conflicts} conflicts left as they are); ${c.healed} units without search matches would get them (${c.hashed} photos hashed); nothing changed`
+    : `split ${c.split} of ${c.checked} units: ${c.created} new units, ${c.moved} postings moved, ${c.matches} search matches recorded; ${c.countsSet} units got beds/baths from titles; ${c.factsFilled} units got facts from their postings (${c.conflicts} conflicts left as they are); ${c.healed} units without matches healed (${c.hashed} photos hashed)`;
   return [...blocks, total, ...(r.stopped ? [`stopped: ${r.stopped}`] : [])].join("\n\n");
 }

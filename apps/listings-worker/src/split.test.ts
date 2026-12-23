@@ -17,8 +17,9 @@ function posting(over: Partial<NormalizedPosting> = {}): NormalizedPosting {
     url: `https://sfbay.craigslist.org/${seq}.html`,
     title: `Sunny 1 BR, ad ${seq}`,
     priceCents: 230000,
-    beds: 1,
-    baths: 1,
+    // A posting that says nothing of its own beds/baths: titles decide (AGE-24 tests name facts).
+    beds: null,
+    baths: null,
     sqft: null,
     street: null,
     unit: null,
@@ -88,7 +89,7 @@ describe("splitUnits", () => {
       lat: HOME.lat,
       lon: HOME.lon,
       city: "San Bruno",
-      beds: null, // a posting keeps no beds of its own: unknown, not borrowed
+      beds: null, // no posting said: unknown, not borrowed
       priceCents: 247500,
       primaryPhoto: photo("c"),
       photoHash: flip(H, 40),
@@ -140,15 +141,51 @@ describe("splitUnits", () => {
     expect(formatSplit(r)).toMatch(/dry run: 1 of 1 units would split into 2/);
   });
 
-  it("leaves address-identified units, fixtures and units whose postings all agree alone", async () => {
+  it("leaves fixtures and units whose postings all agree alone, address-identified or not", async () => {
     const { repo, hashPhoto, seedUnit } = setup({ [photo("a")]: H, [photo("b")]: H });
-    const addr = await repo.createUnit(posting({ street: "1 Oak St" }), "addr:x|1 oak st||b1|ba1", null);
-    await repo.upsertPosting(addr, posting());
-    await repo.upsertPosting(addr, posting());
+    const mine = { street: "1 Oak St", beds: 1, baths: 1 };
+    const addr = await repo.createUnit(posting(mine), "addr:x|1 oak st||b1|ba1", null);
+    await repo.upsertPosting(addr, posting(mine));
+    await repo.upsertPosting(addr, posting(mine));
     await seedUnit([posting({ source: "fixture" }), posting({ source: "fixture" })]);
     await seedUnit([posting({ photos: [photo("a")] }), posting({ photos: [photo("b")] })]);
     const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
-    expect(r.counts).toMatchObject({ checked: 1, split: 0, created: 0 });
+    expect(r.counts).toMatchObject({ checked: 2, split: 0, created: 0 });
+    // Every posting has its own street, so no photo was fetched for that unit.
+    expect(hashPhoto).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-checks an address-identified unit by its postings' own facts (AGE-24)", async () => {
+    const { repo, hashPhoto } = setup();
+    const oak = { street: "1 Oak St", beds: 2, baths: 1, sqft: 900 };
+    const unit = await repo.createUnit(posting(oak), "addr:x|1 oak st||b2|ba1", null);
+    await repo.upsertPosting(unit, posting(oak));
+    await repo.upsertPosting(unit, posting(oak));
+    const stray = posting({ street: "77 Elm Ave", beds: 2, baths: 1, sqft: 900 });
+    await repo.upsertPosting(unit, stray);
+    const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(r.counts).toMatchObject({ checked: 1, split: 1, created: 1, moved: 1, hashed: 0 });
+    const s = repo.inspect();
+    const moved = s.postings.find((p) => p.sourceListingId === stray.sourceListingId)!;
+    expect(moved.unitId).not.toBe(unit);
+    expect(s.units.find((u) => u.id === moved.unitId)).toMatchObject({ street: "77 Elm Ave", beds: 2, sqft: 900 });
+    expect(s.units.find((u) => u.id === unit)).toMatchObject({ street: "1 Oak St" });
+  });
+
+  it("fills the kept unit's unknown facts from its postings and logs a value they all contradict", async () => {
+    const log = vi.fn();
+    const { repo, hashPhoto } = setup();
+    const facts = { street: "1 Oak St", beds: 2, baths: 1, sqft: 900, location: { lat: 37.5486, lon: -121.9886 } };
+    const unit = await repo.createUnit(posting({ beds: 3, location: { ...HOME } }), "addr:x|1 oak st||b3|ba?", null);
+    await repo.upsertPosting(unit, posting(facts));
+    await repo.upsertPosting(unit, posting(facts));
+    const dry = await splitUnits({ repo, hashPhoto, searches: [SEARCH], log }, { dryRun: true });
+    expect(dry.counts).toMatchObject({ split: 0, factsFilled: 1, conflicts: 1 });
+    expect(repo.inspect().units[0]).toMatchObject({ street: null, sqft: null });
+    await splitUnits({ repo, hashPhoto, searches: [SEARCH], log }, { dryRun: false });
+    // Filled where unknown; the known (contradicted) beds stays, and is logged.
+    expect(repo.inspect().units[0]).toMatchObject({ street: "1 Oak St", baths: 1, sqft: 900, beds: 3 });
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/beds is 3 but every posting says 2/));
   });
 
   it("a split-off posting over a search's budget gets no match for it", async () => {
@@ -181,6 +218,16 @@ describe("splitUnits beds/baths from titles (AGE-23)", () => {
     ]);
     const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
     expect(r.counts).toMatchObject({ checked: 1, split: 0 });
+  });
+
+  it("a posting's own beds decide before its title", async () => {
+    const { repo, hashPhoto, seedUnit } = setup({ [photo("o1")]: H, [photo("o2")]: H });
+    await seedUnit([
+      posting({ title: "Cozy", beds: 1, photos: [photo("o1")] }),
+      posting({ title: "Cozy", beds: 2, photos: [photo("o2")] }),
+    ]);
+    const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(r.counts).toMatchObject({ split: 1, created: 1 });
   });
 
   it("--exclude keeps a unit whole", async () => {

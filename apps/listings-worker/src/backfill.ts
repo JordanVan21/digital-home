@@ -46,7 +46,8 @@ export const emptyBackfillCounts = (): BackfillCounts => ({
 /**
  * Re-read the detail pages of stored postings that have no photos (AGE-21: later
  * search-page sightings used to wipe them), oldest first, at the adapter's polite
- * pace. Photos found are stored on the posting; sqft, street, postal, location and
+ * pace. Photos found are stored on the posting, together with the ad's own facts (beds,
+ * baths, size, street, unit, pin, first photo's hash); sqft, street, postal, location and
  * the primary photo (with its hash) fill the unit's missing fields, never overwrite.
  * Pages with no photos and gone posts are marked so a rerun skips them; other
  * failures are left for the next pass. Safe to rerun and to interrupt.
@@ -134,6 +135,10 @@ function baseListing(p: PostingWithoutPhotos): RawListing {
   };
 }
 
+/**
+ * What a detail page says goes to the posting itself (its own facts, AGE-24) and fills
+ * the unit's missing fields. Returns the unit columns filled.
+ */
 async function fillUnit(
   deps: BackfillDeps,
   posting: PostingWithoutPhotos,
@@ -148,6 +153,18 @@ async function fillUnit(
   const primaryPhoto = posting.unitNeedsPhoto ? (n.photos[0] ?? null) : null;
   // Hashed only alongside a primary photo this pass sets, so hash and photo agree.
   const photoHash = primaryPhoto ? await deps.hashPhoto(primaryPhoto) : null;
+  const first = n.photos[0] ?? null;
+  const postingHash = first && first === primaryPhoto ? photoHash : first ? await deps.hashPhoto(first) : null;
+  await deps.repo.fillPostingFacts(posting.id, {
+    beds: n.beds,
+    baths: n.baths,
+    sqft: n.sqft,
+    street: n.street,
+    unit: n.unit,
+    lat: n.location?.lat ?? null,
+    lon: n.location?.lon ?? null,
+    photoHash: postingHash,
+  });
   return deps.repo.fillUnit(posting.unitId, {
     beds: n.beds,
     baths: n.baths,

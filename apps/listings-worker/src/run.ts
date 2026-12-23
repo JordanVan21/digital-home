@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import {
   LISTING_SOURCES,
   RawListingSchema,
@@ -9,8 +10,9 @@ import {
   emptyBackfillCounts,
   type BackfillResult,
 } from "./backfill";
+import { backfillFacts, type FactsResult } from "./backfillFacts";
 import { dedupeUnits, type DedupeCounts, type DedupeResult } from "./dedupe";
-import { spaced, splitUnits, type SplitResult } from "./split";
+import { emptySplitCounts, spaced, splitUnits, type SplitResult } from "./split";
 import { SourceBusyError, type SourceLock } from "./lock";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
 import {
@@ -46,6 +48,12 @@ export type Command =
       deadlineMinutes: number;
     }
   | {
+      kind: "backfill-facts";
+      /** Most postings to look at in this pass (default: all still missing a fact). */
+      limit?: number;
+      deadlineMinutes: number;
+    }
+  | {
       kind: "dedupe";
       /** Only report the pairs that would merge. */
       dryRun: boolean;
@@ -61,8 +69,22 @@ export type Command =
       dryRun: boolean;
       /** Units not to regroup (their beds/baths may still be filled from titles). */
       exclude?: string[];
+      /** A file of unit ids to keep whole (commas, spaces or lines; `#` comments), read in addition to the default keep list. */
+      excludeFile?: string;
       deadlineMinutes: number;
     };
+
+/** Unit ids a person kept whole after reviewing a split dry run; `split` reads it unless `--exclude-file` names another. */
+export const DEFAULT_SPLIT_KEEP_FILE = fileURLToPath(new URL("../data/split-keep.txt", import.meta.url));
+
+/** Unit ids in a keep file: separated by commas or whitespace, `#` starts a comment. */
+export function parseKeepList(text: string): string[] {
+  return text
+    .split("\n")
+    .map((l) => l.replace(/#.*/, ""))
+    .flatMap((l) => l.split(/[\s,]+/))
+    .filter(Boolean);
+}
 
 /** Postings a `backfill-details` pass looks at unless `--limit` says otherwise. */
 export const DEFAULT_BACKFILL_LIMIT = 100;
@@ -72,8 +94,9 @@ export const USAGE = `Usage:
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
   listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--deadline-minutes <n>]
+  listings backfill-facts [--limit <n>]
   listings dedupe [--dry-run] [--limit <n>] [--exclude <unitId,unitId>]
-  listings split [--dry-run] [--exclude <unitId,unitId>]
+  listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]
 Sources: ${LISTING_SOURCES.join(", ")}`;
 
 export class UsageError extends Error {
@@ -107,6 +130,7 @@ export function parseArgs(argv: string[]): Command {
       a === "--limit" ||
       a === "--units-since" ||
       a === "--exclude" ||
+      a === "--exclude-file" ||
       a === "--deadline-minutes"
     ) {
       const v = rest[++i];
@@ -144,6 +168,10 @@ export function parseArgs(argv: string[]): Command {
     typeof rawExclude === "string"
       ? rawExclude.split(",").map((x) => x.trim()).filter(Boolean)
       : undefined;
+  const rawExcludeFile = flags.get("exclude-file");
+  if (rawExcludeFile !== undefined && name !== "split")
+    throw new UsageError("--exclude-file is only for split");
+  flags.delete("exclude-file");
   const rawSince = flags.get("units-since");
   if (rawSince !== undefined && name !== "backfill-details")
     throw new UsageError("--units-since is only for backfill-details");
@@ -151,8 +179,25 @@ export function parseArgs(argv: string[]): Command {
 
   if (name === "split") {
     if (positional.length > 0 || flags.size > 0)
-      throw new UsageError("split takes only --dry-run and --exclude");
-    return { kind: "split", dryRun, ...(exclude ? { exclude } : {}), deadlineMinutes };
+      throw new UsageError("split takes only --dry-run, --exclude and --exclude-file");
+    return {
+      kind: "split",
+      dryRun,
+      ...(exclude ? { exclude } : {}),
+      ...(typeof rawExcludeFile === "string" ? { excludeFile: rawExcludeFile } : {}),
+      deadlineMinutes,
+    };
+  }
+
+  if (name === "backfill-facts") {
+    const rawLimit = flags.get("limit");
+    const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0))
+      throw new UsageError("--limit needs a positive whole number");
+    flags.delete("limit");
+    if (positional.length > 0 || flags.size > 0)
+      throw new UsageError("backfill-facts takes only --limit");
+    return { kind: "backfill-facts", ...(limit === undefined ? {} : { limit }), deadlineMinutes };
   }
 
   if (name === "dedupe") {
@@ -265,6 +310,8 @@ export type RunResult = {
   exitCode: number;
   /** Only for `backfill-details`. */
   backfill?: BackfillResult;
+  /** Only for `backfill-facts`. */
+  facts?: FactsResult;
   /** Only for `dedupe`. */
   dedupe?: DedupeResult;
   /** Only for `split`. */
@@ -482,6 +529,8 @@ const emptyDedupeCounts = (): DedupeCounts => ({
   proposed: 0,
   merged: 0,
   failed: 0,
+  factsFilled: 0,
+  conflicts: 0,
   postings: 0,
   matches: 0,
   reviews: 0,
@@ -540,6 +589,18 @@ const dedupeLocked = (cmd: Extract<Command, { kind: "dedupe" }>, deps: RunDeps) 
 /** Photo fetches during `split` (images.craigslist.org) start at least this far apart. */
 export const SPLIT_PHOTO_GAP_MS = 1000;
 
+/** The committed keep list (when readable), and the file `--exclude-file` names (which must be readable). */
+async function keepList(cmd: Extract<Command, { kind: "split" }>, deps: RunDeps): Promise<string[]> {
+  const ids: string[] = [];
+  try {
+    ids.push(...parseKeepList(await deps.readFile(DEFAULT_SPLIT_KEEP_FILE)));
+  } catch {
+    // no committed list: nothing is kept by default
+  }
+  if (cmd.excludeFile !== undefined) ids.push(...parseKeepList(await deps.readFile(cmd.excludeFile)));
+  return ids;
+}
+
 const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
   withWriteLocks(
     deps,
@@ -551,18 +612,19 @@ const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
       split: {
         dryRun: false,
         units: [],
-        counts: { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0, healed: 0 },
+        counts: emptySplitCounts(),
         stopped,
       },
     }),
     async () => {
+      const exclude = [...(cmd.exclude ?? []), ...(await keepList(cmd, deps))];
       const split = await splitUnits(
         {
           repo: deps.repo,
           hashPhoto: spaced(deps.hashPhoto, deps.photoGapMs ?? SPLIT_PHOTO_GAP_MS),
           searches: await deps.repo.activeSearches(),
         },
-        { dryRun: cmd.dryRun, ...(cmd.exclude ? { exclude: cmd.exclude } : {}) },
+        { dryRun: cmd.dryRun, ...(exclude.length > 0 ? { exclude } : {}) },
       );
       return { rows: [], exitCode: 0, split };
     },
@@ -570,6 +632,16 @@ const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
 
 export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
   if (cmd.kind === "backfill") return backfillLocked(cmd, deps);
+  if (cmd.kind === "backfill-facts") {
+    // No network and only nulls filled: safe beside a running scrape, so no source lock.
+    const clock = deps.clock ?? Date.now;
+    const facts = await backfillFacts(deps.repo, {
+      ...(cmd.limit === undefined ? {} : { limit: cmd.limit }),
+      deadlineAt: clock() + cmd.deadlineMinutes * 60_000,
+      clock,
+    });
+    return { rows: [], exitCode: facts.stopped ? 1 : 0, facts };
+  }
   if (cmd.kind === "dedupe") return dedupeLocked(cmd, deps);
   if (cmd.kind === "split") return splitLocked(cmd, deps);
   const searches = await deps.repo.activeSearches();

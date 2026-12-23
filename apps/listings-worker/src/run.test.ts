@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import type { RawListing } from "@house/contracts";
+import { normalizeRaw } from "@house/listings";
 import { describe, expect, it, vi } from "vitest";
 import { SourceBusyError } from "./lock";
 import {
@@ -9,8 +11,10 @@ import {
   rawListing,
 } from "./ingest.test-helpers";
 import {
+  DEFAULT_SPLIT_KEEP_FILE,
   UsageError,
   execute,
+  parseKeepList,
   formatTable,
   parseArgs,
   type RunDeps,
@@ -136,6 +140,23 @@ describe("parseArgs", () => {
       deadlineMinutes: 360,
     });
     for (const bad of [["split", "--limit", "3"], ["split", "x"], ["split", "--force"]])
+      expect(() => parseArgs(bad)).toThrow(UsageError);
+  });
+  it("parses split --exclude-file and backfill-facts", () => {
+    expect(parseArgs(["split", "--dry-run", "--exclude-file", "keep.txt"])).toEqual({
+      kind: "split",
+      dryRun: true,
+      excludeFile: "keep.txt",
+      deadlineMinutes: 360,
+    });
+    expect(() => parseArgs(["dedupe", "--exclude-file", "keep.txt"])).toThrow(UsageError);
+    expect(parseArgs(["backfill-facts"])).toEqual({ kind: "backfill-facts", deadlineMinutes: 360 });
+    expect(parseArgs(["backfill-facts", "--limit", "50"])).toEqual({
+      kind: "backfill-facts",
+      limit: 50,
+      deadlineMinutes: 360,
+    });
+    for (const bad of [["backfill-facts", "--limit", "0"], ["backfill-facts", "--source", "zillow"], ["backfill-facts", "x"]])
       expect(() => parseArgs(bad)).toThrow(UsageError);
   });
   it("parses ingest and --skip", () => {
@@ -309,6 +330,64 @@ describe("execute split", () => {
     );
     expect(busy.exitCode).toBe(1);
     expect(busy.split?.stopped).toMatch(/^Craigslist is busy/);
+  });
+});
+
+describe("split keep lists", () => {
+  it("parses ids separated by commas, spaces or lines, with # comments", () => {
+    expect(parseKeepList("# kept\na, b\n  c d # note\n\n")).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("the committed list holds the earlier keep ids", () => {
+    const ids = parseKeepList(readFileSync(DEFAULT_SPLIT_KEEP_FILE, "utf8"));
+    expect(ids).toHaveLength(11);
+    expect(ids.every((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(id))).toBe(true);
+  });
+
+  it("split reads the default list and --exclude-file, and regroups nothing they name", async () => {
+    const { d, repo } = deps({ photoGapMs: 0 });
+    const mk = async (n: string) => {
+      const p = { ...normalizeRaw(rawListing({ sourceListingId: `k-${n}`, address: { city: "Fremont" } })), street: null };
+      const unit = await repo.createUnit(p, null, null);
+      await repo.upsertPosting(unit, { ...p, beds: 1 });
+      await repo.upsertPosting(unit, { ...p, sourceListingId: `k-${n}-b`, beds: 2 });
+      await repo.recordMatch(SEARCH.id, unit, 1);
+      return unit;
+    };
+    const [a, b, c] = [await mk("a"), await mk("b"), await mk("c")];
+    const read: string[] = [];
+    d.readFile = async (path) => {
+      read.push(path);
+      return path === DEFAULT_SPLIT_KEEP_FILE ? `# kept\n${a}\n` : `${b}\n`;
+    };
+    const r = await execute(
+      { kind: "split", dryRun: true, excludeFile: "mine.txt", deadlineMinutes: 360 },
+      d,
+    );
+    expect(read).toEqual([DEFAULT_SPLIT_KEEP_FILE, "mine.txt"]);
+    // a (default list) and b (--exclude-file) stay whole; c is regrouped.
+    expect(r.split?.units.map((u) => u.unitId)).toEqual([c]);
+  });
+
+  it("a missing default list is fine; a missing --exclude-file is an error", async () => {
+    const { d } = deps({ photoGapMs: 0 });
+    d.readFile = async () => {
+      throw new Error("ENOENT");
+    };
+    await expect(execute({ kind: "split", dryRun: true, deadlineMinutes: 360 }, d)).resolves.toMatchObject({ exitCode: 0 });
+    await expect(
+      execute({ kind: "split", dryRun: true, excludeFile: "nope.txt", deadlineMinutes: 360 }, d),
+    ).rejects.toThrow("ENOENT");
+  });
+});
+
+describe("execute backfill-facts", () => {
+  it("takes no source lock: it reads no site and only fills nulls", async () => {
+    const { lock, events } = fakeLock();
+    const { d } = deps({ lock });
+    const r = await execute({ kind: "backfill-facts", deadlineMinutes: 360 }, d);
+    expect(r).toMatchObject({ exitCode: 0, facts: { counts: { selected: 0, filled: 0 } } });
+    expect(events).toEqual([]);
   });
 });
 

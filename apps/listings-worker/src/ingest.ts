@@ -71,8 +71,15 @@ async function ingestWithKnown(
   p = await locate(p, ctx);
   const verdict = evaluateCriteria(p, search);
 
+  // The first photo's hash, kept on the posting too so a merge can be re-checked later.
+  // Only a hash already fetched is stored: a known posting's sighting or a fingerprint
+  // merge does not fetch the photo for it (backfill-details fills the rest).
+  let hash: bigint | null | undefined;
+  const photoHashOf = async () =>
+    (hash ??= p.photos[0] ? await ctx.hashPhoto(p.photos[0]) : null);
+
   const attach = async (unitId: string) => {
-    await repo.upsertPosting(unitId, p);
+    await repo.upsertPosting(unitId, p, hash ?? null);
     await repo.touchUnit(unitId, p);
   };
 
@@ -96,7 +103,7 @@ async function ingestWithKnown(
   }
 
   // Hashed once: compared against candidates, and stored if this becomes a new unit.
-  const photoHash = p.photos[0] ? await ctx.hashPhoto(p.photos[0]) : null;
+  const photoHash = await photoHashOf();
   const best = bestMatch(p, photoHash, await repo.unitCandidates(p))?.candidate;
   if (best) {
     await attach(best.id);
@@ -105,7 +112,7 @@ async function ingestWithKnown(
   }
 
   const unitId = await repo.createUnit(p, fp, photoHash);
-  await repo.upsertPosting(unitId, p);
+  await repo.upsertPosting(unitId, p, photoHash);
   await repo.recordMatch(search.id, unitId, verdict.distanceMiles);
   return "new";
 }

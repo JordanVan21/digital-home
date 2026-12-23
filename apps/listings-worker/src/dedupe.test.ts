@@ -1,5 +1,5 @@
 import type { NormalizedPosting } from "@house/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { dedupeUnits, formatDedupe } from "./dedupe";
 import { DLAT_PER_M, HOME, SEARCH } from "./ingest.test-helpers";
 import { createMemoryRepository, type ListingRepository } from "./repository";
@@ -76,6 +76,18 @@ describe("dedupeUnits", () => {
     expect(s.postings.every((p) => p.unitId === older)).toBe(true);
     expect(s.matches).toEqual([{ searchId: SEARCH.id, unitId: older, distanceMiles: 1 }]);
     expect(s.reviews).toMatchObject([{ userId: "user-1", unitId: older, decision: "like" }]);
+  });
+
+  it("the merged unit refills unknown facts from all its postings, never overwriting (AGE-24)", async () => {
+    const log = vi.fn();
+    const { repo, seed } = setup();
+    const older = await seed({ sqft: null });
+    // A posting on the older unit knows a size its unit never took.
+    await repo.upsertPosting(older, posting({ sqft: 450 }));
+    await seed({ sqft: null });
+    const r = await dedupeUnits(repo, { dryRun: false, log });
+    expect(r.counts).toMatchObject({ merged: 1, factsFilled: 1, conflicts: 0 });
+    expect(repo.inspect().units[0]).toMatchObject({ id: older, sqft: 450 });
   });
 
   it("--dry-run proposes the same pairs and changes nothing", async () => {

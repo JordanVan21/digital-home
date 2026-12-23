@@ -150,6 +150,33 @@ describe("ingestListing", () => {
     expect(ctx.hashPhoto).not.toHaveBeenCalled();
   });
 
+  it("a posting stores its own facts and photo hash; a later sighting never blanks them (AGE-24)", async () => {
+    const ctx = makeCtx();
+    ctx.hashPhoto.mockResolvedValue(0xf00dn);
+    const raw = rawListing({ beds: 2, baths: 1.5, sqft: 910, address: { street: "9 Oak Ave", unit: "4", city: "Fremont" } });
+    await ingestListing(raw, ctx);
+    const first = ctx.repo.inspect().postings[0]!;
+    expect(first).toMatchObject({
+      beds: 2, baths: 1.5, sqft: 910, street: "9 Oak Ave", unit: "4", lat: HOME.lat, lon: HOME.lon, photoHash: 0xf00dn,
+    });
+    // The same ad again, now saying less: facts and hash stay.
+    const bare = { ...raw, beds: null, baths: null, sqft: null, address: { city: "Fremont" }, lat: null, lon: null, photos: [] };
+    expect(await ingestListing(bare, ctx)).toBe("updated");
+    expect(ctx.repo.inspect().postings[0]).toMatchObject({
+      beds: 2, baths: 1.5, sqft: 910, street: "9 Oak Ave", unit: "4", lat: HOME.lat, photoHash: 0xf00dn,
+    });
+  });
+
+  it("a score-merged posting keeps its own facts apart from the unit's (AGE-24)", async () => {
+    const ctx = makeCtx();
+    ctx.hashPhoto.mockResolvedValue(0xf00dn);
+    await ingestListing(rawListing({ address: { city: "Fremont" } }), ctx);
+    const raw = rawListing({ title: "Lovely home", beds: null, baths: null, sqft: 905, address: { city: "Fremont" } });
+    expect(await ingestListing(raw, ctx)).toBe("merged");
+    const posting = ctx.repo.inspect().postings.find((p) => p.sourceListingId === raw.sourceListingId)!;
+    expect(posting).toMatchObject({ beds: null, sqft: 905, photoHash: 0xf00dn });
+  });
+
   it("a new unit stores its photo hash", async () => {
     const ctx = makeCtx();
     ctx.hashPhoto.mockResolvedValue(0xf00dn);

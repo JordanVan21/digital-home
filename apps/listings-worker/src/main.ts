@@ -4,8 +4,9 @@
 //   pnpm listings ingest <file.json> --source <src> [--complete]   (relative paths: from where pnpm ran)
 //   pnpm listings ingest --skip <src> --reason "<text>"
 //   pnpm listings backfill-details [--limit N] [--source <src>]   re-read detail pages of postings without photos
+//   pnpm listings backfill-facts [--limit N]                      fill postings' own facts from stored data, no network (AGE-24)
 //   pnpm listings dedupe [--dry-run] [--limit N]                  merge duplicate units (AGE-22)
-//   pnpm listings split [--dry-run]                               split units holding unrelated ads (AGE-23)
+//   pnpm listings split [--dry-run] [--exclude-file <path>]                               split units holding unrelated ads (AGE-23)
 // Runs on the Mac with the service-role key (never in a client). See README.md.
 // Exit codes: 0 ok; 1 a run was recorded as failed; 2 usage error (nothing recorded);
 // 3 crashed or hit the hard deadline (a run may not have been recorded).
@@ -13,6 +14,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { formatBackfill } from "./backfill";
+import { formatFacts } from "./backfillFacts";
 import { formatDedupe } from "./dedupe";
 import { formatSplit } from "./split";
 import { geocode } from "./geocode";
@@ -60,7 +62,7 @@ try {
     );
   }
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { rows, exitCode, backfill, dedupe, split } = await execute(cmd, {
+  const { rows, exitCode, backfill, facts, dedupe, split } = await execute(cmd, {
     repo: createSupabaseRepository(db),
     adapters: [craigslistAdapter],
     geocode,
@@ -69,6 +71,7 @@ try {
     lock: (source, command) => acquireSourceLock(source, command),
   });
   if (backfill) console.log(formatBackfill(backfill));
+  else if (facts) console.log(formatFacts(facts));
   else if (dedupe) console.log(formatDedupe(dedupe));
   else if (split) console.log(formatSplit(split));
   else console.log(rows.length ? formatTable(rows) : "No active searches.");

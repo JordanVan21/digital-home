@@ -15,7 +15,8 @@ pnpm listings ingest --skip zillow --reason "blocked by captcha"
 pnpm listings backfill-details [--limit 100] [--source craigslist]
 pnpm listings backfill-details --units-since 2026-12-23T09:46:53Z   # only units made since then
 pnpm listings dedupe [--dry-run] [--limit 50] [--exclude <unitId,unitId>]
-pnpm listings split [--dry-run] [--exclude <unitId,unitId>]
+pnpm listings backfill-facts [--limit N]   # fill postings' own facts from stored data, no network
+pnpm listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]
 pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 ```
 
@@ -57,19 +58,26 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   filled, then the unit deleted). It prints one line per pair, `score  kept <= merged`,
   and the totals. `--dry-run` only prints; `--limit` caps the pairs. A real pass holds
   every source's lock (it refuses while a scrape runs); a dry run takes none.
-- **split** (AGE-23) re-checks units that have no address identity (no fingerprint)
-  and hold 2+ postings: until AGE-23 a shared city-level map pin merged unrelated ads,
-  by a `geo:` fingerprint or by pin + price. The anchor is the oldest posting with the
-  most data; every other posting must match the anchor (or the anchor of a group formed
-  so far) under the current `matchScore`. A posting stores no street of its own, so only
-  a photo match keeps it; first photos are hashed (images.craigslist.org, ≥ 1 s apart;
-  the unit's own lead photo hash is reused). Each other group becomes a new unit at the
-  unit's pin, with unknown beds/baths/size, and gets search matches from
-  `evaluateCriteria`. Reviews stay on the kept unit. `--dry-run` prints the groups.
-  Locks as `dedupe` does. Beds/baths for the re-check come from each posting's title,
-  else the unit's own; afterwards the kept unit takes the beds/baths its remaining
-  postings' titles agree on, and one-posting address-less units fill unknown beds/baths
-  from their title. `--exclude` keeps named units whole.
+- **backfill-facts** (AGE-24) fills each posting's own facts (beds, baths, size, street,
+  unit, pin, first-photo hash) without the network: structured data in `raw`, the unit's
+  own values when the unit holds only that posting, and beds/baths from the title only
+  where nothing structured says. Fills only nulls, so it is idempotent and safe beside a
+  running scrape (no source lock). Ingest and `backfill-details` store the same facts on
+  every posting they write, and a null never replaces a known value.
+- **split** (AGE-23, AGE-24) re-checks every unit holding 2+ postings for unrelated ads.
+  The anchor is the oldest posting with the most data; every other posting must match the
+  anchor (or the anchor of a group formed so far) under the current `matchScore`, judged
+  on its own facts where it has them (beds, baths, size, street, unit, pin, photo hash),
+  else its title's beds/baths, else the unit's. Photos are fetched and hashed only for
+  postings without a stored hash, and only when some posting of the unit has no street of
+  its own (images.craigslist.org, ≥ 1 s apart). Each other group becomes a new unit built
+  from its postings' facts, with search matches from `evaluateCriteria`. Reviews stay on
+  the kept unit. `--dry-run` prints the groups. Locks as `dedupe` does. Afterwards the
+  kept unit (and a merged unit after `dedupe`) fills unknown facts from its postings
+  (`unitFactsFromPostings`: majority beds/baths/size, most common house-numbered street,
+  centroid of pins); a known value every posting contradicts is logged and left.
+  `--exclude` and `--exclude-file` keep named units whole; `data/split-keep.txt` (units
+  a person kept after the AGE-23 dry run) is always read too.
 - **Merges need evidence (AGE-23).** `matchScore` caps a pair below the threshold unless
   both streets are known and the same (suffix-tolerant), or the photos match (Hamming
   ≤ 10) and the size agrees (equal known beds, or known sqft within 10%): a landlord's

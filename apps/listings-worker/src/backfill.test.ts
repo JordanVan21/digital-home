@@ -163,7 +163,7 @@ describe("backfillDetails", () => {
       repo,
       posting("a", { sqft: 700, street: "1 Known St", photos: [] }),
     );
-    // A unit photo from a sibling posting is kept, so no hash is computed.
+    // A unit photo from a sibling posting is kept, so no unit hash is computed (the posting's own is).
     await repo.touchUnit(
       unitId,
       posting("sib", { photos: ["https://x.test/sib.jpg"] }),
@@ -172,12 +172,27 @@ describe("backfillDetails", () => {
     const d = deps(repo);
     const r = await backfillDetails(d, { limit: 10 });
     expect(r.counts.updated).toBe(1);
-    expect(d.hashPhoto).not.toHaveBeenCalled();
     expect(repo.inspect().units[0]).toMatchObject({
       sqft: 700,
       street: "1 Known St",
       primaryPhoto: "https://x.test/sib.jpg",
+      photoHash: null,
     });
+  });
+
+  it("stores the detail page's facts on the posting, never overwriting known ones (AGE-24)", async () => {
+    const repo = createMemoryRepository();
+    const unitId = await seed(repo, posting("a", { sqft: 700, street: "1 Known St", beds: null }));
+    await repo.touchUnit(unitId, posting("sib", { photos: ["https://x.test/sib.jpg"] }));
+    pages = { a: detailHtml };
+    const d = deps(repo);
+    await backfillDetails(d, { limit: 10 });
+    const stored = repo.inspect().postings[0]!;
+    // What the page adds is filled; what the posting knew stays.
+    expect(stored).toMatchObject({ sqft: 700, street: "1 Known St", baths: 1 });
+    expect(stored.beds).not.toBeNull();
+    expect(stored.photoHash).not.toBeNull();
+    expect(d.hashPhoto).toHaveBeenCalledTimes(1); // the unit has a photo: only the posting's own is hashed
   });
 
   it("takes the oldest postings first, honours --limit and skips fixtures, postings with photos and other sources", async () => {
