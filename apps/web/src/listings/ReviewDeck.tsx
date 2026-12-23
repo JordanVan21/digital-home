@@ -729,8 +729,7 @@ export function ReviewDeck({
       return (
         <EmptyPanel title="No apartments yet">
           <p>
-            The scraper checks Craigslist every morning at 8 and new apartments
-            will show up here.
+            New apartments will show up here after each daily check.
           </p>
           <RunList runs={runs} failed={runsFailed} onRetry={reloadRuns} now={now} />
         </EmptyPanel>

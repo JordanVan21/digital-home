@@ -54,6 +54,8 @@ export type RunSummary = {
   startedAt: string | null;
   /** When this source's latest ok attempt began, even if a newer attempt is running or failed. */
   lastOkStartedAt: string | null;
+  /** When the attempt ended (ISO), or null while it runs or if unknown. */
+  finishedAt: string | null;
   counts: RunCounts | null;
   error: string | null;
 };
@@ -300,7 +302,7 @@ export async function setDecision(
 export async function latestRuns(searchId: string): Promise<RunSummary[]> {
   const { data, error } = await supabase
     .from("scrape_runs")
-    .select("source,status,run_date,counts,error,started_at")
+    .select("source,status,run_date,counts,error,started_at,finished_at")
     .eq("search_id", searchId)
     .order("started_at", { ascending: false });
   if (error) throw new Error(error.message);
@@ -319,6 +321,7 @@ export async function latestRuns(searchId: string): Promise<RunSummary[]> {
       runDate: r.run_date,
       startedAt: r.started_at ?? null,
       lastOkStartedAt: lastOk.get(r.source) ?? null,
+      finishedAt: r.finished_at ?? null,
       counts: (r.counts as RunCounts | null) ?? null,
       error: r.error ?? null,
     });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeRun, headerStatus, neverRan } from "./RunSummary";
+import { describeRun, headerStatus, neverRan, scheduleNote } from "./RunSummary";
 import { makeRun } from "./testCards";
 
 // 10:00 Pacific on Tue Dec 22, 2026.
@@ -92,5 +92,36 @@ describe("headerStatus", () => {
   it("first check copy", () => {
     expect(neverRan(now)).toBe("Hasn't run yet. First check: tomorrow at 8 AM.");
     expect(neverRan(early)).toBe("Hasn't run yet. First check: today at 8 AM.");
+  });
+});
+
+describe("scheduleNote (AGE-39)", () => {
+  // now = Dec 22, 10:00 Pacific
+  const ended = (iso: string, over = {}) => makeRun({ finishedAt: iso, ...over });
+  it("promises the schedule only when a run ended within 26 hours", () => {
+    expect(scheduleNote([ended("2026-12-22T16:14:00Z")], now)).toBe("Runs every morning at 8 AM.");
+    expect(scheduleNote([ended("2026-12-21T17:30:00Z")], now)).toBe("Runs every morning at 8 AM.");
+  });
+  it("failed runs count as the schedule running", () => {
+    expect(scheduleNote([ended("2026-12-22T16:14:00Z", { status: "failed" })], now)).toBe(
+      "Runs every morning at 8 AM.",
+    );
+  });
+  it("older than 26 hours: last time, no promise", () => {
+    expect(scheduleNote([ended("2026-12-21T15:00:00Z")], now)).toBe("Last checked Dec 21, 7:00 AM.");
+  });
+  it("uses the newest finished run across sources and ignores skipped and unfinished", () => {
+    const runs = [
+      ended("2026-12-22T17:00:00Z", { status: "skipped" }),
+      makeRun({ source: "zillow", status: "running", finishedAt: null }),
+      ended("2026-12-20T17:09:00Z", { source: "zillow" }),
+      ended("2026-12-20T17:14:00Z"),
+    ];
+    expect(scheduleNote(runs, now)).toBe("Last checked Dec 20, 9:14 AM.");
+  });
+  it("nothing finished: not run yet", () => {
+    expect(scheduleNote([], now)).toBe("Not run yet.");
+    expect(scheduleNote(null, now)).toBe("Not run yet.");
+    expect(scheduleNote([ended("2026-12-22T17:00:00Z", { status: "skipped" })], now)).toBe("Not run yet.");
   });
 });

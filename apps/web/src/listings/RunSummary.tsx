@@ -10,6 +10,7 @@ import {
   pacificHour,
   plural,
   SOURCE_ORDER,
+  ZONE,
   sourceLabel,
 } from "./format";
 import { Popover } from "./Popover";
@@ -159,6 +160,36 @@ export function headerStatus(
   };
 }
 
+const SCHEDULE_WINDOW_MS = 26 * 60 * 60 * 1000;
+
+/**
+ * The line under "Daily check": the 8 AM schedule is promised only when the latest
+ * finished run (any status but skipped) ended within 26 hours; else just when it last ran.
+ */
+export function scheduleNote(runs: Run[] | null, now: Date): string {
+  const ended = (runs ?? [])
+    .filter((r) => r.status !== "skipped" && r.finishedAt)
+    .map((r) => new Date(r.finishedAt!))
+    .filter((d) => !Number.isNaN(d.getTime()))
+    .sort((a, b) => b.getTime() - a.getTime())[0];
+  if (!ended) return "Not run yet.";
+  if (now.getTime() - ended.getTime() <= SCHEDULE_WINDOW_MS)
+    return "Runs every morning at 8 AM.";
+  const part = new Map(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: ZONE,
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    })
+      .formatToParts(ended)
+      .map((p) => [p.type, p.value]),
+  );
+  const time = `${part.get("hour")}:${part.get("minute")} ${part.get("dayPeriod")}`;
+  return `Last checked ${part.get("month")} ${part.get("day")}, ${time}.`;
+}
+
 export const neverRan = (now: Date) =>
   `Hasn't run yet. First check: ${nextCheck(now)}.`;
 
@@ -289,7 +320,7 @@ export function RunStatus({
       )}
     >
       <h2>Daily check</h2>
-      <p className="muted">Runs every morning at 8 AM.</p>
+      <p className="muted">{scheduleNote(runs, now)}</p>
       <RunList runs={runs} failed={failed} onRetry={onRetry} now={now} />
     </Popover>
   );
