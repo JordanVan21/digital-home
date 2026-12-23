@@ -35,9 +35,12 @@ import { craigslistAdapter } from "./sources/craigslist";
 const url = process.env.SUPABASE_URL;
 const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 if (!url || !serviceKey) {
+  // Still bracketed by timestamped lines, so the launchd log shows when it failed (review minor 10).
+  console.log(stamp(`listings start ${process.argv.slice(2).join(" ")}`));
   console.error(
     "Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in the repo-root .env",
   );
+  console.log(stamp("listings end exit=2 duration=0.0s"));
   process.exit(2);
 }
 

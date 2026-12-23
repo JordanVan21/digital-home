@@ -265,8 +265,14 @@ export async function splitUnits(
       }
     }
 
+    // The anchor stays with the unit, and so do its Likes: one of the unit's own kind first
+    // (review minor 2), so a data-rich room ad never turns an apartment's unit into a room.
+    const ownKind = (p: StoredPosting) => (p.kind === unit.kind ? 0 : 1);
     const ordered = [...postings].sort(
-      (a, b) => dataScore(b) - dataScore(a) || a.firstSeenAt.getTime() - b.firstSeenAt.getTime(),
+      (a, b) =>
+        ownKind(a) - ownKind(b) ||
+        dataScore(b) - dataScore(a) ||
+        a.firstSeenAt.getTime() - b.firstSeenAt.getTime(),
     );
     const anchor = ordered[0]!;
     const groups: { anchor: StoredPosting; members: StoredPosting[] }[] = [

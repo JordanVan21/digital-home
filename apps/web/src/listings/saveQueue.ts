@@ -76,7 +76,7 @@ export async function settled(): Promise<void> {
   while (chains.size) await Promise.all([...chains.values()]);
 }
 
-/** Forgets everything (for tests). */
+/** Forgets everything: on sign-out or an account switch, and in tests. */
 export function resetSaveQueue(): void {
   chains.clear();
   latest.clear();

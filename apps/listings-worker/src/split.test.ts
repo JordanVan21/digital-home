@@ -430,6 +430,24 @@ describe("splitUnits splits only on a contradiction (AGE-25)", () => {
     expect(moved.unitId).not.toBe(unit);
   });
 
+  it("the kept unit keeps its kind: a room with more data is not the anchor of an apartment's unit (review minor 2)", async () => {
+    const { repo, hashPhoto } = setup();
+    const at = { street: "1 Oak St", beds: 2, baths: 1 };
+    const unit = await repo.createUnit(posting(at), "addr:x|1 oak st||b2|ba1", null);
+    const apt = posting({ ...at, kind: "apartment" });
+    await repo.upsertPosting(unit, apt);
+    // More data than the apartment ad: it would win the anchor on data alone.
+    const room = posting({ ...at, title: "Room for rent", kind: "room", sqft: 900, photos: [photo("r")], postal: "94538" });
+    await repo.upsertPosting(unit, room);
+    expect(await repo.unitKind(unit)).toBe("apartment");
+    const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(r.counts).toMatchObject({ split: 1, created: 1, moved: 1 });
+    const on = (sid: string) => repo.inspect().postings.find((p) => p.sourceListingId === sid)!.unitId;
+    expect(on(apt.sourceListingId)).toBe(unit);
+    expect(on(room.sourceListingId)).not.toBe(unit);
+    expect(await repo.unitKind(unit)).toBe("apartment");
+  });
+
   it("contradicting postings that agree with each other share one new unit, proof or not", async () => {
     const { repo, hashPhoto, seedUnit } = setup();
     await seedUnit([

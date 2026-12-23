@@ -825,6 +825,35 @@ export function runRepositoryContract(
       expect(await h.repo.unitByFingerprint(`addr:fixtureville|${street.toLowerCase()}||b3|ba1`, "fixture")).toMatchObject({ id: c });
     });
 
+    it("only an apartment unit regains a fingerprint; one reclassified back to apartment does (review minor 1)", async () => {
+      await setup();
+      const street = `${seq + 9} ${run} Way`;
+      const base = { location: { lat: BASE.lat + 18, lon: BASE.lon }, street, unit: null, city: "Fixtureville", postal: null };
+      const key = `addr:fixtureville|${street.toLowerCase()}||b2|ba1`;
+      // A room whose counts get filled computes the address key but must not take it.
+      const room = posting({ ...base, kind: "room", beds: null, baths: null });
+      const roomUnit = await h.repo.createUnit(room, null, null);
+      await h.repo.upsertPosting(roomUnit, room);
+      expect(await h.repo.unitKind(roomUnit)).toBe("room");
+      await h.repo.setUnitCounts(roomUnit, { beds: 2, baths: 1 });
+      // So an apartment ad at that address takes the key and is found by it.
+      const apt = posting({ ...base, beds: 2, baths: 1 });
+      const aptUnit = await h.repo.createUnit(apt, key, null);
+      expect(aptUnit).not.toBe(roomUnit);
+      expect(await h.repo.unitByFingerprint(key, "fixture")).toMatchObject({ id: aptUnit });
+
+      // A room reclassified as an apartment gets its key back when it is free.
+      const street2 = `${seq + 10} ${run} Way`;
+      const key2 = `addr:fixtureville|${street2.toLowerCase()}||b2|ba1`;
+      const room2 = posting({ ...base, street: street2, kind: "room", beds: 2, baths: 1 });
+      const room2Unit = await h.repo.createUnit(room2, null, null);
+      const { postingId: p2 } = await h.repo.upsertPosting(room2Unit, room2);
+      expect(await h.repo.unitKind(room2Unit)).toBe("room");
+      expect(await h.repo.setPostingKind(p2, "apartment")).toBe(true);
+      expect(await h.repo.unitKind(room2Unit)).toBe("apartment");
+      expect(await h.repo.unitByFingerprint(key2, "fixture")).toMatchObject({ id: room2Unit });
+    });
+
     it("fillUnit fills a missing city, never a known one (AGE-26)", async () => {
       await setup();
       const none = await h.repo.createUnit(posting({ city: null, location: { lat: BASE.lat + 14, lon: BASE.lon } }), null, null);

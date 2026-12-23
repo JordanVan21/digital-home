@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { makeCard, makeRun } from "./testCards";
 
 const h = vi.hoisted(() => ({
@@ -10,12 +10,16 @@ const h = vi.hoisted(() => ({
   setDecision: vi.fn(),
   latestRuns: vi.fn(),
   saveSearch: vi.fn(),
+  authListeners: [] as ((event: string, session: unknown) => void)[],
 }));
 vi.mock("../state/cloud", () => ({
   supabase: {
     auth: {
       getSession: async () => ({ data: { session: h.session } }),
-      onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
+      onAuthStateChange: (cb: (event: string, session: unknown) => void) => {
+        h.authListeners.push(cb);
+        return { data: { subscription: { unsubscribe() {} } } };
+      },
       signInWithPassword: vi.fn(),
     },
   },
@@ -31,6 +35,7 @@ vi.mock("./data", () => ({
 }));
 
 import ListingsView from "./ListingsView";
+import { confirmedDecision, seedDecision } from "./saveQueue";
 
 const search = {
   id: "s1",
@@ -157,6 +162,15 @@ describe("ListingsView", () => {
     );
     await waitFor(() => expect(dialog.isConnected).toBe(false));
     expect(await screen.findByText("Search saved. Reload to apply it to apartments already found; new ones arrive with the next daily check.")).toBeTruthy();
+  });
+  it("forgets the previous account's confirmed decisions when the signed-in user changes (review minor 6)", async () => {
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    seedDecision("unit-from-me", "like");
+    expect(confirmedDecision("unit-from-me")).toBe("like");
+    const other = { user: { id: "someone-else", email: "x@example.com" } };
+    act(() => h.authListeners.forEach((cb) => cb("SIGNED_IN", other)));
+    await waitFor(() => expect(confirmedDecision("unit-from-me")).toBeNull());
   });
   it("tells the truth about when search changes apply (AGE-28, AGE-31)", async () => {
     render(<ListingsView />);

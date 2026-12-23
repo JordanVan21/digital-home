@@ -5,7 +5,7 @@ import { usePanelTheme } from "../uiTheme";
 import { CloudAccount, CloudSignInForm } from "../components/CloudAccount";
 import { listMySearches, listUnits, type SavedSearch, type UnitCard } from "./data";
 import { ReviewDeck, type DeckHandle } from "./ReviewDeck";
-import { saveDecision } from "./saveQueue";
+import { resetSaveQueue, saveDecision } from "./saveQueue";
 import { Shortlist } from "./Shortlist";
 import { SearchEditor, SearchForm } from "./SearchEditor";
 import { RunStatus, useRuns } from "./RunSummary";
@@ -276,6 +276,15 @@ export default function ListingsView() {
       data.subscription.unsubscribe();
     };
   }, []);
+
+  // Confirmed decisions belong to one account: signing out or switching forgets them, so a
+  // failed save never reconciles to the previous user's Like/Pass (review minor 6).
+  const lastUser = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (user === undefined) return;
+    if (lastUser.current !== undefined && lastUser.current !== user) resetSaveQueue();
+    lastUser.current = user;
+  }, [user]);
 
   return (
     <div className="listings">

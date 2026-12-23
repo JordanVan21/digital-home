@@ -326,7 +326,14 @@ describe("execute dedupe", () => {
       exitCode: 0,
       dedupe: { dryRun: false, counts: { merged: 0 } },
     });
-    expect(events).toEqual(["acquire craigslist dedupe", "release craigslist"]);
+    expect(events).toEqual([
+      "acquire craigslist dedupe",
+      "acquire zillow dedupe",
+      "acquire apartments_com dedupe",
+      "release craigslist",
+      "release zillow",
+      "release apartments_com",
+    ]);
 
     const dry = fakeLock();
     const d2 = await execute(
@@ -355,7 +362,14 @@ describe("execute split", () => {
     const { lock, events } = fakeLock();
     const r = await execute({ kind: "split", dryRun: false, deadlineMinutes: 360 }, deps({ lock, photoGapMs: 0 }).d);
     expect(r).toMatchObject({ exitCode: 0, split: { dryRun: false, counts: { checked: 0 } } });
-    expect(events).toEqual(["acquire craigslist split", "release craigslist"]);
+    expect(events).toEqual([
+      "acquire craigslist split",
+      "acquire zillow split",
+      "acquire apartments_com split",
+      "release craigslist",
+      "release zillow",
+      "release apartments_com",
+    ]);
 
     const dry = fakeLock();
     await execute({ kind: "split", dryRun: true, deadlineMinutes: 360 }, deps({ lock: dry.lock, photoGapMs: 0 }).d);
@@ -746,6 +760,53 @@ describe("stale running attempts (AGE-28)", () => {
       const r = await execute(cmd, d);
       expect(r.staleClosed).toBe(1);
     }
+  });
+});
+
+describe("file ingest and the source lock (review minors 3, 4)", () => {
+  const file = (n = 1) => async () => JSON.stringify(Array.from({ length: n }, () => rawListing({ source: "zillow" })));
+  const ingest = { kind: "ingest", file: "z.json", source: "zillow", force: false, complete: false, deadlineMinutes: 360 } as const;
+
+  it("a file ingest holds its source's lock for the run", async () => {
+    const { lock, events } = fakeLock();
+    const r = await execute(ingest, deps({ lock, readFile: file() }).d);
+    expect(r.rows[0]).toMatchObject({ status: "ok" });
+    expect(events).toEqual([
+      "acquire zillow close-stale-runs",
+      "release zillow",
+      "acquire zillow ingest",
+      "release zillow",
+    ]);
+  });
+
+  it("while another ingest of that source runs: its recent running row stays, this one is skipped and exits 1", async () => {
+    const { lock } = fakeLock(["zillow"]);
+    const { d, repo } = deps({ lock, readFile: file(), clock: () => NOW.getTime() + 10 * 60_000 });
+    await repo.startRun(SEARCH.id, "zillow"); // the other process's attempt
+    const r = await execute(ingest, d);
+    expect(r.exitCode).toBe(1);
+    expect(r.rows[0]).toMatchObject({ status: "skipped", source: "zillow" });
+    const runs = repo.inspect().runs;
+    expect(runs[0]!.status).toBe("running");
+    expect(runs[1]).toMatchObject({ status: "skipped" });
+    expect(repo.inspect().postings).toHaveLength(0);
+  });
+
+  it("dedupe and split hold every real source's lock, not only Craigslist's", async () => {
+    for (const kind of ["dedupe", "split"] as const) {
+      const { lock, events } = fakeLock();
+      await execute({ kind, dryRun: false, deadlineMinutes: 360 }, deps({ lock, photoGapMs: 0 }).d);
+      expect(events.filter((e) => e.startsWith("acquire"))).toEqual([
+        `acquire craigslist ${kind}`,
+        `acquire zillow ${kind}`,
+        `acquire apartments_com ${kind}`,
+      ]);
+    }
+  });
+
+  it("split refuses while a Chrome ingest holds its source", async () => {
+    const r = await execute({ kind: "split", dryRun: false, deadlineMinutes: 360 }, deps({ lock: fakeLock(["zillow"]).lock, photoGapMs: 0 }).d);
+    expect(r.exitCode).toBe(1);
   });
 });
 

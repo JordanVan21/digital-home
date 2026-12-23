@@ -1,3 +1,7 @@
+// ONE-OFF, ALREADY APPLIED (AGE-24). Kept for the record, not for re-use: a dry run on
+// 2026-12-23 (M1 final fix wave) found no unsourced facts left, and the posting_fact_rank
+// trigger now labels every fact write, so nothing new should ever need clearing. --apply
+// nulls facts with an unconditional per-row UPDATE; do not run it again without a review.
 // AGE-24 repair: clear the posting facts that have no recorded source. Those were written
 // by the old `backfill-facts` (titles, unit copies) or by code from before `facts_source`;
 // facts with a source (ingest, detail pages, raw data) stay. Dry by default.

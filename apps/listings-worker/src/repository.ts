@@ -653,17 +653,20 @@ export function createSupabaseRepository(
    * (AGE-26): the stored one came from its first ad (e.g. `|ba2` before a half bath was
    * corrected) and would merge the wrong ads. A computed null keeps the old one; one
    * another unit holds (unique index) keeps the old one and records a dedupe candidate.
+   * Only an apartment unit holds one (AGE-27, review minor 1): a room or not-housing unit
+   * whose counts get filled must not take the address key an apartment ad would merge on.
    */
   async function refreshFingerprint(unitId: string): Promise<void> {
     const u = ok(
       await retry("refreshFingerprint", () =>
         db
           .from("listing_units")
-          .select("fingerprint, street, unit, city, postal, beds, baths")
+          .select("fingerprint, street, unit, city, postal, beds, baths, kind")
           .eq("id", unitId)
           .single(),
       ),
     ) as {
+      kind: ListingKind;
       fingerprint: string | null;
       street: string | null;
       unit: string | null;
@@ -672,6 +675,7 @@ export function createSupabaseRepository(
       beds: number | string | null;
       baths: number | string | null;
     };
+    if (u.kind !== "apartment") return;
     const fp = fingerprint({ ...u, beds: num(u.beds), baths: num(u.baths) });
     if (fp === null || fp === u.fingerprint) return;
     const res = await retry("refreshFingerprint", () =>
@@ -1406,9 +1410,11 @@ export function createSupabaseRepository(
             .update({ kind })
             .eq("id", postingId)
             .neq("kind", kind)
-            .select("id"),
+            .select("id, unit_id"),
         ),
-      ) as unknown[];
+      ) as { unit_id: string }[];
+      // A unit that is an apartment again takes its address key back, if free (review minor 1).
+      if (rows[0]) await refreshFingerprint(rows[0].unit_id);
       return rows.length > 0;
     },
 
@@ -1681,6 +1687,7 @@ export function createMemoryRepository(
   const conflicts: string[] = [];
   /** As in Supabase: recompute after beds/baths/street/unit changed; a taken one is kept. */
   const refreshFingerprint = (u: MemUnit) => {
+    if (unitKindOf(u.id) !== "apartment") return; // only apartments hold one (review minor 1)
     const fp = fingerprint(u);
     if (fp === null || fp === u.fingerprint) return;
     if ([...units.values()].some((x) => x.id !== u.id && x.fingerprint === fp)) {
@@ -2250,6 +2257,8 @@ export function createMemoryRepository(
       if (p.kind === kind) return false;
       p.kind = kind;
       dropFingerprint(p.unitId);
+      const u = units.get(p.unitId);
+      if (u) refreshFingerprint(u);
       return true;
     },
 

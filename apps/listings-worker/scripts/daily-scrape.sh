@@ -193,7 +193,7 @@ for src in ${SOURCES[@]+"${SOURCES[@]}"}; do
     pnpm listings ingest "$file" --source "$src" $complete 2>"$ingest_err" || ingest_rc=$?
     cat "$ingest_err" >&2
     if [ "$ingest_rc" -eq 1 ]; then
-      stamp "$src: ingest recorded a failed run (see the table above)"
+      stamp "$src: ingest recorded a failed run, or skipped it while another ingest held the source (see the table above)"
       failed=1
     elif [ "$ingest_rc" -ne 0 ]; then
       skip "$src" "ingest failed: exit $ingest_rc: $(grep -v '^[[:space:]]*$' "$ingest_err" | tail -n 1)"

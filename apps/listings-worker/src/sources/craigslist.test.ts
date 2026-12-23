@@ -421,6 +421,27 @@ describe("craigslistAdapter", () => {
     ]);
   });
 
+  it("a throwing onGap for API parse failures propagates, never relabelled supplement_failed (review minor 9)", async () => {
+    const badApi = JSON.stringify({
+      data: { items: [[1, 2, 1, 5, "1:1:1~1~2", [13, "z"], [5, {}, 1], "T"]] },
+    });
+    vi.mocked(http.politeFetch).mockImplementation(async (url) =>
+      url.includes("sapi.")
+        ? { status: 200, text: badApi, url }
+        : { status: 200, text: page(["a"]), url },
+    );
+    const kinds: string[] = [];
+    const run = async () => {
+      for await (const _ of craigslistAdapter.search(DEFAULT_SEARCH, (g) => {
+        kinds.push(g.kind);
+        if (g.kind === "parse_failure") throw new Error("callback broke");
+      }))
+        void _;
+    };
+    await expect(run()).rejects.toThrow("callback broke");
+    expect(kinds).toEqual(["parse_failure"]);
+  });
+
   it("reports band_saturated for a full single-price band", async () => {
     const full = Array.from({ length: 300 }, (_, i) => `id${i}`);
     vi.mocked(http.politeFetch).mockImplementation(

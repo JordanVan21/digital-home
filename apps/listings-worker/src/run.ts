@@ -604,7 +604,7 @@ const emptyDedupeCounts = (): DedupeCounts => ({
 
 /**
  * `dedupe` and `split` read no source site, but a real pass rewrites units, so it holds
- * every source's lock: no scrape or backfill can attach a posting to a unit mid-change,
+ * every source's lock: no scrape, file ingest or backfill can attach a posting to a unit mid-change,
  * and it refuses to start while one runs (`busy` gets the holder's message). A dry run
  * changes nothing and takes no lock.
  */
@@ -615,7 +615,9 @@ async function withWriteLocks(
   busy: (message: string) => RunResult,
   run: () => Promise<RunResult>,
 ): Promise<RunResult> {
-  const sources = dryRun ? [] : [...new Set(deps.adapters.map((a) => a.source))];
+  // Every real source, not only the traditional adapters': Chrome file ingests attach
+  // postings too, and they hold their source's lock (review minor 4).
+  const sources = dryRun ? [] : LISTING_SOURCES.filter((s) => s !== "fixture");
   const held: SourceLock[] = [];
   try {
     for (const source of sources) {
@@ -863,19 +865,44 @@ async function executeCommand(cmd: Command, deps: RunDeps): Promise<RunResult> {
     if (!Array.isArray(json))
       throw new UsageError(`${cmd.file} must contain a JSON array of listings`);
     const adapter = fileAdapter(cmd.source, json);
-    for (const s of searches) {
-      if (expired()) break;
-      rows.push(
-        await runOne(
-          deps,
-          adapter,
-          s,
-          { details: false, markStale: cmd.complete },
-          limit,
-        ),
-      );
+    // A file ingest holds its source's lock too (review minors 3, 4): then a lock we can take
+    // proves no ingest is live (closeStaleRuns), and dedupe/split never run beside one.
+    let lock: SourceLock | undefined;
+    try {
+      lock = deps.lock ? await deps.lock(cmd.source, "ingest") : undefined;
+    } catch (err) {
+      if (!(err instanceof SourceBusyError)) throw err;
+      for (const s of searches) {
+        const runId = await deps.repo.startRun(s.id, cmd.source);
+        await deps.repo.finishRun(runId, "skipped", emptyRunCounts(), err.message);
+        rows.push({
+          search: s.center.label,
+          source: cmd.source,
+          status: "skipped",
+          counts: emptyRunCounts(),
+          durationMs: 0,
+          note: err.message,
+        });
+      }
+      return { rows, exitCode: 1 };
     }
-    await recordPolicySkips([cmd.source]);
+    try {
+      for (const s of searches) {
+        if (expired()) break;
+        rows.push(
+          await runOne(
+            deps,
+            adapter,
+            s,
+            { details: false, markStale: cmd.complete },
+            limit,
+          ),
+        );
+      }
+      await recordPolicySkips([cmd.source]);
+    } finally {
+      await lock?.release();
+    }
   }
   return {
     rows,

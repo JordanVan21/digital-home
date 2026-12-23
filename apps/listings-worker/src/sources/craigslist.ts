@@ -430,10 +430,21 @@ async function fetchBand(
     });
 
   // Gap-fill: postings the static page omits. Not fatal, but a failure is reported.
+  // Only the fetch and parse are guarded: a throwing onGap is never mislabelled
+  // supplement_failed (review minor 9).
+  let parsed: ReturnType<typeof parseApiResults> | null = null;
   try {
     const api = await politeFetch(apiUrl(c, band));
     if (api.status !== 200) throw new Error(`HTTP ${api.status}`);
-    const parsed = parseApiResults(api.text);
+    parsed = parseApiResults(api.text);
+  } catch (err) {
+    onGap({
+      kind: "supplement_failed",
+      detail: `API gap-fill for ${url}: ${String(err)}`,
+      count: 1,
+    });
+  }
+  if (parsed) {
     const have = new Set(listings.map((l) => l.sourceListingId));
     for (const l of parsed.listings) {
       if (!have.has(l.sourceListingId)) listings.push(l);
@@ -444,12 +455,6 @@ async function fetchBand(
         detail: `API items for ${url}`,
         count: parsed.skipped,
       });
-  } catch (err) {
-    onGap({
-      kind: "supplement_failed",
-      detail: `API gap-fill for ${url}: ${String(err)}`,
-      count: 1,
-    });
   }
   return listings;
 }

@@ -119,7 +119,11 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   SIGTERM; a lock whose pid is dead is taken over), because the 2 s per-host spacing is
   per process. If another live job holds it, the command exits 1 with
   `Craigslist is busy: <command> pid <pid> since <time>`; `once` also records that
-  search's run as `skipped` with this reason.
+  search's run as `skipped` with this reason. A file `ingest` holds its own source's lock
+  (`zillow.lock`, `apartments_com.lock`) the same way: a second ingest of that source
+  records `skipped` runs and exits 1, and a lock that can be taken proves no ingest is
+  live, so only then are that source's `running` rows closed early (else the 24 h
+  cutoff). A real `dedupe` or `split` holds every real source's lock.
 - **Which searches are scraped (AGE-32).** The Supabase project is shared, so any
   account can save a search, but every scrape runs on this Mac, its IP and its Claude in
   Chrome usage. `once`, `ingest` and the Chrome scrape plan (`scripts/active-searches.ts`)
