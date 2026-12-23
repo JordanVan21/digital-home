@@ -46,7 +46,9 @@ const UNITS = [
 async function wipeData(admin, user) {
   ok(await admin.from('listing_units').delete().eq('is_fixture', true), 'delete fixture units')
   if (user) {
-    ok(await admin.from('listing_searches').delete().eq('user_id', user.id).eq('label', FIXTURE_LABEL), 'delete fixture search')
+    // The fixture search is inactive. Saving it in the editor renames it (AGE-36 spec), so match on
+    // inactive rather than on the label alone; active (real) searches are never touched.
+    ok(await admin.from('listing_searches').delete().eq('user_id', user.id).or(`label.eq.${FIXTURE_LABEL},active.eq.false`), 'delete fixture search')
     ok(await admin.from('listing_reviews').delete().eq('user_id', user.id), 'delete reviews')
   }
 }
