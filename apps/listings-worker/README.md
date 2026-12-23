@@ -12,6 +12,7 @@ pnpm listings:once                 # every active search x traditional source, o
 pnpm listings:once --force         # ... even if that source already ran ok today
 pnpm listings ingest results.json --source zillow [--complete]
 pnpm listings ingest --skip zillow --reason "blocked by captcha"
+pnpm listings backfill-details [--limit 100] [--source craigslist]
 pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 ```
 
@@ -32,6 +33,17 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   (the file covers every result page); without it a partial file only adds and refreshes.
 - **ingest `--skip` `--reason`** records a `skipped` run (with the reason) for every
   active search, so a source that could not be scraped today is visible, not silent.
+- **backfill-details** re-reads the detail pages of stored, non-fixture postings that
+  have no photos, oldest first, at the polite pace (≥ 2 s per host), up to `--limit`
+  (default 100). Photos found go on the posting; sqft, street, postal, location and the
+  primary photo (with its photo hash) fill the unit's missing fields and never overwrite.
+  It prints `selected / fetched / updated / no_photos / gone / failed / units_filled`.
+  Pages without photos and gone posts (HTTP 404/410) are marked in the posting's
+  `raw.detailsChecked`, so a rerun skips them (a later search-page sighting rewrites
+  `raw`, which lets the next pass look once more); other failures are retried next
+  pass. Three failures in a row stop the pass (exit 1) as a likely block. No
+  `scrape_runs` row is written. Background (AGE-21): until the fix, a later run's
+  search-page sighting of a known posting replaced its stored photos with `[]`.
 - **seed-search** inserts the default search ("Fremont 25 mi under $3,000", from
   `DEFAULT_SEARCH`) for the user with `--email` (default `jeffrey.guo00703@gmail.com`),
   unless that user already has an active search with that label.

@@ -4,6 +4,7 @@ import {
   type ListingSource,
   type RawListing,
 } from "@house/contracts";
+import { backfillDetails, type BackfillResult } from "./backfill";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
 import {
   emptyRunCounts,
@@ -27,12 +28,23 @@ export type Command =
       complete: boolean;
       deadlineMinutes: number;
     }
-  | { kind: "skip"; source: ListingSource; reason: string };
+  | { kind: "skip"; source: ListingSource; reason: string }
+  | {
+      kind: "backfill";
+      /** Most postings to look at in this pass. */
+      limit: number;
+      source?: ListingSource;
+      deadlineMinutes: number;
+    };
+
+/** Postings a `backfill-details` pass looks at unless `--limit` says otherwise. */
+export const DEFAULT_BACKFILL_LIMIT = 100;
 
 export const USAGE = `Usage:
   listings once [--force] [--deadline-minutes <n>]
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
+  listings backfill-details [--limit <n>] [--source <source>] [--deadline-minutes <n>]
 Sources: ${LISTING_SOURCES.join(", ")}`;
 
 export class UsageError extends Error {
@@ -62,6 +74,7 @@ export function parseArgs(argv: string[]): Command {
       a === "--source" ||
       a === "--skip" ||
       a === "--reason" ||
+      a === "--limit" ||
       a === "--deadline-minutes"
     ) {
       const v = rest[++i];
@@ -83,6 +96,31 @@ export function parseArgs(argv: string[]): Command {
   if (complete && (name !== "ingest" || flags.has("skip")))
     throw new UsageError("--complete is only for ingest <file>");
   flags.delete("complete");
+
+  if (name === "backfill-details") {
+    const rawLimit = flags.get("limit");
+    const limit =
+      rawLimit === undefined ? DEFAULT_BACKFILL_LIMIT : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit <= 0)
+      throw new UsageError("--limit needs a positive whole number");
+    flags.delete("limit");
+    const source = flags.get("source");
+    flags.delete("source");
+    if (positional.length > 0 || flags.size > 0)
+      throw new UsageError(
+        "backfill-details takes only --limit, --source and --deadline-minutes",
+      );
+    return {
+      kind: "backfill",
+      limit,
+      ...(source === undefined
+        ? {}
+        : { source: asSource(source as string, "--source") }),
+      deadlineMinutes,
+    };
+  }
+  if (flags.has("limit"))
+    throw new UsageError("--limit is only for backfill-details");
 
   if (name === "once") {
     if (positional.length > 0 || flags.size > (force ? 1 : 0))
@@ -136,7 +174,12 @@ export type RunDeps = {
   now?: () => Date;
 };
 
-export type RunResult = { rows: RunRow[]; exitCode: number };
+export type RunResult = {
+  rows: RunRow[];
+  exitCode: number;
+  /** Only for `backfill-details`. */
+  backfill?: BackfillResult;
+};
 
 const sum = (o: Record<string, number | undefined>) =>
   Object.values(o).reduce<number>((a, n) => a + (n ?? 0), 0);
@@ -253,6 +296,23 @@ async function runOne(
 }
 
 export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
+  if (cmd.kind === "backfill") {
+    // Not a scrape: no run rows, so it never moves a search's baseline.
+    const backfill = await backfillDetails(
+      {
+        repo: deps.repo,
+        adapters: deps.adapters,
+        hashPhoto: deps.hashPhoto,
+        ...(deps.clock ? { clock: deps.clock } : {}),
+      },
+      {
+        limit: cmd.limit,
+        ...(cmd.source ? { source: cmd.source } : {}),
+        deadlineMinutes: cmd.deadlineMinutes,
+      },
+    );
+    return { rows: [], exitCode: backfill.stopped ? 1 : 0, backfill };
+  }
   const searches = await deps.repo.activeSearches();
   const clock = deps.clock ?? Date.now;
   const rows: RunRow[] = [];

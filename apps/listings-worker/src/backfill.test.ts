@@ -1,0 +1,248 @@
+import { readFileSync } from "node:fs";
+import type { NormalizedPosting } from "@house/contracts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as http from "./http.js";
+import { backfillDetails, formatBackfill } from "./backfill";
+import { createMemoryRepository, type MemoryRepository } from "./repository";
+import { craigslistAdapter } from "./sources/craigslist";
+
+vi.mock("./http.js", () => ({ politeFetch: vi.fn() }));
+
+const detailHtml = readFileSync(
+  new URL("./sources/__fixtures__/craigslist-detail.html", import.meta.url),
+  "utf8",
+);
+/** A real post page with no `imgList` (an ad without photos). */
+const noPhotosHtml = detailHtml.replace(/var imgList = \[[\s\S]*?\];/, "");
+
+const url = (id: string) => `https://sfbay.craigslist.org/view/d/x/${id}`;
+
+function posting(
+  id: string,
+  over: Partial<NormalizedPosting> = {},
+): NormalizedPosting {
+  return {
+    source: "craigslist",
+    sourceListingId: id,
+    url: url(id),
+    title: `post ${id}`,
+    priceCents: 225500,
+    beds: 1,
+    baths: 1,
+    sqft: null,
+    street: null,
+    unit: null,
+    city: "Pleasanton",
+    region: "CA",
+    postal: null,
+    location: null,
+    photos: [],
+    postedAt: null,
+    flags: [],
+    raw: { location: "pleasanton" },
+    ...over,
+  };
+}
+
+/** Pages served by the mocked politeFetch, by post id: HTML, an HTTP status, or a network error. */
+let pages: Record<string, string | number | Error>;
+
+beforeEach(() => {
+  pages = {};
+  vi.mocked(http.politeFetch).mockReset();
+  vi.mocked(http.politeFetch).mockImplementation(async (u: string) => {
+    const page = pages[u.split("/").pop()!];
+    if (page instanceof Error) throw page;
+    if (typeof page === "number") return { status: page, text: "", url: u };
+    if (page === undefined) return { status: 404, text: "", url: u };
+    return { status: 200, text: page, url: u };
+  });
+});
+
+async function seed(repo: MemoryRepository, p: NormalizedPosting) {
+  const unitId = await repo.createUnit(p, null, null);
+  await repo.upsertPosting(unitId, p);
+  return unitId;
+}
+
+function deps(repo: MemoryRepository) {
+  return {
+    repo,
+    adapters: [craigslistAdapter],
+    hashPhoto: vi.fn(async () => 0x8000_0000_0000_0001n),
+  };
+}
+
+describe("backfillDetails", () => {
+  it("fills photos, sqft and street from the detail page; counts gone, no-photo and failed posts", async () => {
+    const repo = createMemoryRepository();
+    const withPhotos = await seed(repo, posting("a"));
+    await seed(repo, posting("gone"));
+    await seed(repo, posting("bare"));
+    await seed(repo, posting("down"));
+    pages = {
+      a: detailHtml,
+      gone: 404,
+      bare: noPhotosHtml,
+      down: new Error("ECONNRESET"),
+    };
+    const d = deps(repo);
+
+    const result = await backfillDetails(d, { limit: 10 });
+
+    expect(result.counts).toEqual({
+      selected: 4,
+      fetched: 2,
+      updated: 1,
+      noPhotos: 1,
+      gone: 1,
+      failed: 1,
+      unitsFilled: 2,
+    });
+    expect(result.stopped).toBeUndefined();
+    const s = repo.inspect();
+    const a = s.postings.find((p) => p.sourceListingId === "a")!;
+    expect(a.photos.length).toBeGreaterThan(0);
+    expect(a.photos.every((p) => p.endsWith("_1200x900.jpg"))).toBe(true);
+    const unit = s.units.find((u) => u.id === withPhotos)!;
+    expect(unit).toMatchObject({
+      sqft: 583,
+      street: "5000 Owens Dr",
+      primaryPhoto: a.photos[0],
+      photoHash: 0x8000_0000_0000_0001n,
+    });
+    expect(unit.lat).toBeCloseTo(37.692534, 5);
+    expect(d.hashPhoto).toHaveBeenCalledWith(a.photos[0]);
+    // The posting without photos still contributes its sqft and street.
+    const bare = s.postings.find((p) => p.sourceListingId === "bare")!;
+    expect(s.units.find((u) => u.id === bare.unitId)!.sqft).toBe(583);
+    // A gone post is left as it is.
+    const gone = s.postings.find((p) => p.sourceListingId === "gone")!;
+    expect(gone.photos).toEqual([]);
+  });
+
+  it("is idempotent and resumable: a second pass only retries the failure", async () => {
+    const repo = createMemoryRepository();
+    for (const id of ["a", "gone", "bare", "down"])
+      await seed(repo, posting(id));
+    pages = { a: detailHtml, gone: 410, bare: noPhotosHtml, down: 503 };
+    await backfillDetails(deps(repo), { limit: 10 });
+
+    pages.down = detailHtml;
+    const again = await backfillDetails(deps(repo), { limit: 10 });
+    expect(again.counts).toMatchObject({ selected: 1, fetched: 1, updated: 1 });
+    expect(vi.mocked(http.politeFetch).mock.calls.at(-1)![0]).toBe(url("down"));
+
+    const third = await backfillDetails(deps(repo), { limit: 10 });
+    expect(third.counts.selected).toBe(0);
+  });
+
+  it("never overwrites a unit's known fields", async () => {
+    const repo = createMemoryRepository();
+    const unitId = await seed(
+      repo,
+      posting("a", { sqft: 700, street: "1 Known St", photos: [] }),
+    );
+    // A unit photo from a sibling posting is kept, so no hash is computed.
+    await repo.touchUnit(
+      unitId,
+      posting("sib", { photos: ["https://x.test/sib.jpg"] }),
+    );
+    pages = { a: detailHtml };
+    const d = deps(repo);
+    const r = await backfillDetails(d, { limit: 10 });
+    expect(r.counts.updated).toBe(1);
+    expect(d.hashPhoto).not.toHaveBeenCalled();
+    expect(repo.inspect().units[0]).toMatchObject({
+      sqft: 700,
+      street: "1 Known St",
+      primaryPhoto: "https://x.test/sib.jpg",
+    });
+  });
+
+  it("takes the oldest postings first, honours --limit and skips fixtures, postings with photos and other sources", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, posting("old"));
+    await seed(repo, posting("has", { photos: ["https://x.test/1.jpg"] }));
+    await seed(repo, {
+      ...posting("fx"),
+      source: "fixture",
+      url: "https://fixture.test/fx",
+    });
+    await seed(repo, {
+      ...posting("z"),
+      source: "zillow",
+      url: "https://zillow.test/z",
+    });
+    await seed(repo, posting("new"));
+    pages = { old: detailHtml, new: detailHtml };
+    const r = await backfillDetails(deps(repo), { limit: 1 });
+    expect(r.counts).toMatchObject({ selected: 1, updated: 1 });
+    expect(vi.mocked(http.politeFetch).mock.calls.map(([u]) => u)).toEqual([
+      url("old"),
+    ]);
+
+    const zillowOnly = await backfillDetails(deps(repo), {
+      limit: 10,
+      source: "zillow",
+    });
+    // No zillow adapter can fetch details: selected, but counted as failed, never fetched.
+    expect(zillowOnly.counts).toMatchObject({
+      selected: 1,
+      fetched: 0,
+      failed: 1,
+    });
+  });
+
+  it("stops after three failures in a row (a block), without marking anything", async () => {
+    const repo = createMemoryRepository();
+    for (const id of ["a", "b", "c", "d", "e"]) await seed(repo, posting(id));
+    pages = { a: 403, b: 403, c: 403, d: detailHtml, e: detailHtml };
+    const r = await backfillDetails(deps(repo), { limit: 10 });
+    expect(r.counts).toMatchObject({ selected: 5, fetched: 0, failed: 3 });
+    expect(r.stopped).toMatch(/3 failures in a row/);
+    expect(vi.mocked(http.politeFetch)).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops at the deadline", async () => {
+    const repo = createMemoryRepository();
+    for (const id of ["a", "b"]) await seed(repo, posting(id));
+    pages = { a: detailHtml, b: detailHtml };
+    let t = 0;
+    const r = await backfillDetails(
+      { ...deps(repo), clock: () => (t += 60_000) },
+      { limit: 10, deadlineMinutes: 1.5 },
+    );
+    expect(r.counts.fetched).toBe(1);
+    expect(r.stopped).toMatch(/deadline/);
+  });
+
+  it("formats the counts as one line per count", () => {
+    expect(
+      formatBackfill({
+        counts: {
+          selected: 3,
+          fetched: 2,
+          updated: 1,
+          noPhotos: 1,
+          gone: 1,
+          failed: 0,
+          unitsFilled: 2,
+        },
+        stopped: "deadline exceeded",
+      }),
+    ).toBe(
+      [
+        "selected      3",
+        "fetched       2",
+        "updated       1",
+        "no_photos     1",
+        "gone          1",
+        "failed        0",
+        "units_filled  2",
+        "",
+        "stopped early: deadline exceeded",
+      ].join("\n"),
+    );
+  });
+});

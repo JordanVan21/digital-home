@@ -57,6 +57,36 @@ describe("parseArgs", () => {
       deadlineMinutes: 360,
     });
   });
+  it("parses backfill-details with --limit and --source", () => {
+    expect(parseArgs(["backfill-details"])).toEqual({
+      kind: "backfill",
+      limit: 100,
+      deadlineMinutes: 360,
+    });
+    expect(
+      parseArgs([
+        "backfill-details",
+        "--limit",
+        "20",
+        "--source",
+        "craigslist",
+      ]),
+    ).toEqual({
+      kind: "backfill",
+      limit: 20,
+      source: "craigslist",
+      deadlineMinutes: 360,
+    });
+    for (const bad of [
+      ["backfill-details", "--limit", "0"],
+      ["backfill-details", "--limit", "2.5"],
+      ["backfill-details", "--source", "nope"],
+      ["backfill-details", "--force"],
+      ["backfill-details", "x"],
+      ["once", "--limit", "3"],
+    ])
+      expect(() => parseArgs(bad)).toThrow(UsageError);
+  });
   it("parses ingest and --skip", () => {
     expect(parseArgs(["ingest", "f.json", "--source", "zillow"])).toEqual({
       kind: "ingest",
@@ -90,6 +120,21 @@ describe("parseArgs", () => {
     [["ingest", "--skip", "zillow", "--reason", "x", "--complete"]],
   ])("rejects %j", (argv) => {
     expect(() => parseArgs(argv)).toThrow(UsageError);
+  });
+});
+
+describe("execute backfill", () => {
+  it("returns the backfill counts and no run rows", async () => {
+    const { d } = deps();
+    const r = await execute(
+      { kind: "backfill", limit: 5, deadlineMinutes: 360 },
+      d,
+    );
+    expect(r).toMatchObject({
+      rows: [],
+      exitCode: 0,
+      backfill: { counts: { selected: 0, fetched: 0 } },
+    });
   });
 });
 
@@ -143,7 +188,10 @@ describe("execute once", () => {
     const { d } = deps({
       adapters: [fakeAdapter(two(), { failWith: new Error("fetch failed") })],
     });
-    const r = await execute({ kind: "once", force: false, deadlineMinutes: 360 }, d);
+    const r = await execute(
+      { kind: "once", force: false, deadlineMinutes: 360 },
+      d,
+    );
     expect(r.rows[0]).toMatchObject({
       status: "failed",
       counts: { found: 2, new: 2 },

@@ -23,6 +23,50 @@ export const emptyRunCounts = (): RunCounts => ({
 
 export type SearchWithId = SearchCriteria & { id: string };
 
+export type PostingWithoutPhotos = {
+  id: string;
+  unitId: string;
+  source: ListingSource;
+  sourceListingId: string;
+  url: string;
+  title: string;
+  raw: unknown;
+  /** The unit has no primary photo yet (so its photo hash should be computed). */
+  unitNeedsPhoto: boolean;
+};
+
+export type DetailsCheckOutcome = "no_photos" | "gone";
+
+/** The `raw` key under which a backfill records a check that found nothing to add. */
+export const DETAILS_CHECKED_KEY = "detailsChecked";
+
+/** Unit fields a detail page can supply; null/undefined means "nothing to fill". */
+export type UnitFill = {
+  sqft?: number | null;
+  street?: string | null;
+  unit?: string | null;
+  postal?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+  primaryPhoto?: string | null;
+  photoHash?: bigint | null;
+};
+
+/** `raw` with the backfill check recorded (a non-object raw is kept under `value`). */
+function withDetailsChecked(
+  raw: unknown,
+  outcome: DetailsCheckOutcome,
+  at: Date,
+): Record<string, unknown> {
+  const base =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : raw === null || raw === undefined
+        ? {}
+        : { value: raw };
+  return { ...base, [DETAILS_CHECKED_KEY]: { at: at.toISOString(), outcome } };
+}
+
 export interface ListingRepository {
   activeSearches(): Promise<SearchWithId[]>;
   postingBySourceId(
@@ -46,6 +90,27 @@ export interface ListingRepository {
     unitId: string,
     p: NormalizedPosting,
   ): Promise<{ postingId: string; priceChanged: boolean }>;
+  /**
+   * Real (non-fixture) postings with no photos whose detail page has not yet been
+   * checked by a backfill, oldest first.
+   */
+  postingsWithoutPhotos(opts: {
+    limit: number;
+    source?: ListingSource;
+  }): Promise<PostingWithoutPhotos[]>;
+  /** Store the photos a detail page showed (a non-empty list). */
+  setPostingPhotos(postingId: string, photos: string[]): Promise<void>;
+  /**
+   * Note in the posting's `raw` that its detail page was checked and had nothing to
+   * add, so later backfills skip it. A later search-page sighting rewrites `raw` and
+   * so lets the next backfill look again.
+   */
+  markDetailsChecked(
+    posting: PostingWithoutPhotos,
+    outcome: DetailsCheckOutcome,
+  ): Promise<void>;
+  /** Fill (never overwrite) a unit's missing fields from a detail page; returns the columns filled. */
+  fillUnit(unitId: string, fields: UnitFill): Promise<string[]>;
   /** Mark seen now, reactivate, refresh price, and fill (never overwrite) missing fields. */
   touchUnit(unitId: string, p: NormalizedPosting): Promise<void>;
   recordMatch(
@@ -443,6 +508,130 @@ export function createSupabaseRepository(
       return { postingId: row.id as string, priceChanged };
     },
 
+    async postingsWithoutPhotos({ limit, source }) {
+      // PostgREST caps a response at 1,000 rows, so larger passes are read in pages.
+      const PAGE = 1000;
+      const page = async (from: number, to: number) =>
+        ok(
+          await retry("postingsWithoutPhotos", () => {
+            let q = db
+              .from("listing_postings")
+              .select(
+                "id, unit_id, source, source_listing_id, url, title, raw, listing_units!inner(primary_photo, is_fixture)",
+              )
+              .eq("photos", "[]")
+              .neq("source", "fixture")
+              .eq("listing_units.is_fixture", false)
+              .is(`raw->${DETAILS_CHECKED_KEY}`, null);
+            if (source) q = q.eq("source", source);
+            return q
+              .order("first_seen_at", { ascending: true })
+              .order("id", { ascending: true })
+              .range(from, to);
+          }),
+        ) as unknown as PostingRow[];
+      const rows: PostingRow[] = [];
+      while (rows.length < limit) {
+        const from = rows.length;
+        const batch = await page(from, Math.min(limit, from + PAGE) - 1);
+        rows.push(...batch);
+        if (batch.length < Math.min(PAGE, limit - from)) break;
+      }
+      type PostingRow = {
+        id: string;
+        unit_id: string;
+        source: ListingSource;
+        source_listing_id: string;
+        url: string | null;
+        title: string | null;
+        raw: unknown;
+        listing_units:
+          | { primary_photo: string | null }
+          | { primary_photo: string | null }[];
+      };
+      return rows
+        .filter((r) => r.url)
+        .map((r) => {
+          const u = Array.isArray(r.listing_units)
+            ? r.listing_units[0]
+            : r.listing_units;
+          return {
+            id: r.id,
+            unitId: r.unit_id,
+            source: r.source,
+            sourceListingId: r.source_listing_id,
+            url: r.url!,
+            title: r.title ?? "",
+            raw: r.raw,
+            unitNeedsPhoto: (u?.primary_photo ?? null) === null,
+          };
+        });
+    },
+
+    async setPostingPhotos(postingId, photos) {
+      if (photos.length === 0) return;
+      ok(
+        await retry("setPostingPhotos", () =>
+          db.from("listing_postings").update({ photos }).eq("id", postingId),
+        ),
+      );
+    },
+
+    async markDetailsChecked(posting, outcome) {
+      ok(
+        await retry("markDetailsChecked", () =>
+          db
+            .from("listing_postings")
+            .update({
+              raw: withDetailsChecked(posting.raw, outcome, new Date()),
+            })
+            .eq("id", posting.id),
+        ),
+      );
+    },
+
+    async fillUnit(unitId, f) {
+      const cur = ok(
+        await retry("fillUnit", () =>
+          db
+            .from("listing_units")
+            .select(
+              "sqft, street, unit, postal, lat, lon, primary_photo, photo_hash::text",
+            )
+            .eq("id", unitId)
+            .single(),
+        ),
+      ) as Record<string, unknown>;
+      const patch: Record<string, unknown> = {};
+      const fill = (col: string, v: unknown) => {
+        if (cur[col] === null && v !== null && v !== undefined) patch[col] = v;
+      };
+      fill("sqft", f.sqft);
+      fill("street", f.street);
+      // A unit number only belongs with the street it came with.
+      if (cur.street === null) fill("unit", f.unit);
+      fill("postal", f.postal);
+      if (
+        cur.lat === null &&
+        cur.lon === null &&
+        f.lat != null &&
+        f.lon != null
+      ) {
+        patch.lat = f.lat;
+        patch.lon = f.lon;
+      }
+      fill("primary_photo", f.primaryPhoto);
+      fill("photo_hash", f.photoHash == null ? null : hashToWire(f.photoHash));
+      const cols = Object.keys(patch);
+      if (cols.length === 0) return [];
+      ok(
+        await retry("fillUnit", () =>
+          db.from("listing_units").update(patch).eq("id", unitId),
+        ),
+      );
+      return cols;
+    },
+
     async touchUnit(unitId, p) {
       const cur = ok(
         await retry("touchUnit", () =>
@@ -581,6 +770,7 @@ type MemUnit = {
   street: string | null;
   unit: string | null;
   city: string | null;
+  postal: string | null;
   lat: number | null;
   lon: number | null;
   beds: number | null;
@@ -610,6 +800,7 @@ export type MemoryState = {
     title: string;
     flags: string[];
     photos: string[];
+    raw: unknown;
   })[];
   priceHistory: { postingId: string; priceCents: number; observedAt: Date }[];
   matches: { searchId: string; unitId: string; distanceMiles: number | null }[];
@@ -647,7 +838,13 @@ export function createMemoryRepository(
   const staleCalls: MemoryState["staleCalls"] = [];
   const postingMeta = new Map<
     string,
-    { url: string; title: string; flags: string[]; photos: string[] }
+    {
+      url: string;
+      title: string;
+      flags: string[];
+      photos: string[];
+      raw: unknown;
+    }
   >();
   const fixtureUnits = new Set<string>();
   const cache = new Map<string, GeocodeHit | null>();
@@ -678,6 +875,7 @@ export function createMemoryRepository(
           ...postingMeta.get(p.id)!,
           flags: [...postingMeta.get(p.id)!.flags],
           photos: [...postingMeta.get(p.id)!.photos],
+          raw: structuredClone(postingMeta.get(p.id)!.raw),
         })),
         priceHistory: priceHistory.map((h) => ({ ...h })),
         matches: [...matches.values()].map((m) => ({ ...m })),
@@ -762,6 +960,7 @@ export function createMemoryRepository(
         street: p.street,
         unit: p.unit,
         city: p.city,
+        postal: p.postal,
         lat: p.location?.lat ?? null,
         lon: p.location?.lon ?? null,
         beds: p.beds,
@@ -792,6 +991,7 @@ export function createMemoryRepository(
           p.photos.length > 0
             ? [...p.photos]
             : (postingMeta.get(id)?.photos ?? []),
+        raw: structuredClone(p.raw ?? null),
       });
       if (priceChanged && p.priceCents !== null)
         priceHistory.push({
@@ -808,6 +1008,80 @@ export function createMemoryRepository(
         lastSeenAt: now().getTime(),
       });
       return { postingId: id, priceChanged };
+    },
+
+    async postingsWithoutPhotos({ limit, source }) {
+      // Map order is insertion order, i.e. first seen first.
+      const out: PostingWithoutPhotos[] = [];
+      for (const p of postings.values()) {
+        if (out.length >= limit) break;
+        const meta = postingMeta.get(p.id)!;
+        const raw = meta.raw as Record<string, unknown> | null;
+        if (
+          p.source === "fixture" ||
+          fixtureUnits.has(p.unitId) ||
+          (source && p.source !== source) ||
+          meta.photos.length > 0 ||
+          (raw && typeof raw === "object" && DETAILS_CHECKED_KEY in raw)
+        )
+          continue;
+        out.push({
+          id: p.id,
+          unitId: p.unitId,
+          source: p.source,
+          sourceListingId: p.sourceListingId,
+          url: meta.url,
+          title: meta.title,
+          raw: structuredClone(meta.raw),
+          unitNeedsPhoto: units.get(p.unitId)?.primaryPhoto == null,
+        });
+      }
+      return out;
+    },
+
+    async setPostingPhotos(postingId, photos) {
+      const meta = postingMeta.get(postingId);
+      if (!meta) throw new Error(`unknown posting ${postingId}`);
+      if (photos.length > 0) meta.photos = [...photos];
+    },
+
+    async markDetailsChecked(posting, outcome) {
+      const meta = postingMeta.get(posting.id);
+      if (!meta) throw new Error(`unknown posting ${posting.id}`);
+      meta.raw = withDetailsChecked(posting.raw, outcome, now());
+    },
+
+    async fillUnit(unitId, f) {
+      const u = units.get(unitId);
+      if (!u) throw new Error(`unknown unit ${unitId}`);
+      const filled: string[] = [];
+      const fill = <K extends keyof MemUnit>(
+        key: K,
+        col: string,
+        v: MemUnit[K] | null | undefined,
+      ) => {
+        if (u[key] === null && v !== null && v !== undefined) {
+          u[key] = v;
+          filled.push(col);
+        }
+      };
+      const hadStreet = u.street !== null;
+      fill("sqft", "sqft", f.sqft);
+      fill("street", "street", f.street);
+      if (!hadStreet) fill("unit", "unit", f.unit);
+      fill("postal", "postal", f.postal);
+      if (u.lat === null && u.lon === null && f.lat != null && f.lon != null) {
+        u.lat = f.lat;
+        u.lon = f.lon;
+        filled.push("lat", "lon");
+      }
+      fill("primaryPhoto", "primary_photo", f.primaryPhoto);
+      fill(
+        "photoHash",
+        "photo_hash",
+        f.photoHash == null ? null : BigInt.asUintN(64, f.photoHash),
+      );
+      return filled;
     },
 
     async touchUnit(unitId, p) {
