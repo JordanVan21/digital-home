@@ -16,6 +16,7 @@ import { classifyPostings, type ClassifyResult } from "./classifyPostings";
 import { fillCities, type FillCitiesResult } from "./fillCities";
 import { emptySplitCounts, spaced, splitUnits, type SplitResult } from "./split";
 import { SourceBusyError, type SourceLock } from "./lock";
+import { selectScrapeSearches } from "./searchPolicy";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
 import {
   emptyRunCounts,
@@ -357,6 +358,8 @@ export type RunDeps = {
   lock?: (source: ListingSource, command: string) => Promise<SourceLock>;
   /** Gap between photo fetches in `split`; tests set 0. */
   photoGapMs?: number;
+  /** `LISTINGS_SCRAPE_USER_IDS`: only these owners' searches are scraped (AGE-32). Omitted: every owner. */
+  scrapeOwnerIds?: string[];
 };
 
 export type RunResult = {
@@ -769,9 +772,30 @@ async function executeCommand(cmd: Command, deps: RunDeps): Promise<RunResult> {
   }
   if (cmd.kind === "dedupe") return dedupeLocked(cmd, deps);
   if (cmd.kind === "split") return splitLocked(cmd, deps);
-  const searches = await deps.repo.activeSearches();
+  // Which searches this run works on: allowlisted owners, oldest first, at most 5, none
+  // wider than 50 mi (AGE-32). A skipped one is a summary row and a recorded skipped run,
+  // so its owner sees why; another owner's search outside the allowlist leaves no trace.
+  const policy = selectScrapeSearches(await deps.repo.activeSearches(), {
+    ownerIds: deps.scrapeOwnerIds,
+  });
+  const searches = policy.searches;
   const clock = deps.clock ?? Date.now;
   const rows: RunRow[] = [];
+  const recordPolicySkips = async (sources: ListingSource[]) => {
+    for (const { search, reason } of policy.skipped)
+      for (const source of sources) {
+        const runId = await deps.repo.startRun(search.id, source);
+        await deps.repo.finishRun(runId, "skipped", emptyRunCounts(), reason);
+        rows.push({
+          search: search.center.label,
+          source,
+          status: "skipped",
+          counts: emptyRunCounts(),
+          durationMs: 0,
+          note: reason,
+        });
+      }
+  };
 
   if (cmd.kind === "skip") {
     for (const s of searches) {
@@ -825,6 +849,7 @@ async function executeCommand(cmd: Command, deps: RunDeps): Promise<RunResult> {
         delete row.busy;
         rows.push(row);
       }
+    await recordPolicySkips([...new Set(deps.adapters.map((a) => a.source))]);
   } else {
     let json: unknown;
     try {
@@ -850,6 +875,7 @@ async function executeCommand(cmd: Command, deps: RunDeps): Promise<RunResult> {
         ),
       );
     }
+    await recordPolicySkips([cmd.source]);
   }
   return {
     rows,

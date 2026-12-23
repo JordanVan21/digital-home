@@ -29,6 +29,7 @@ import { readInputFile } from "./inputFile";
 import { hashPhotoUrl } from "./photoHash";
 import { createSupabaseRepository } from "./repository";
 import { UsageError, execute, formatTable, parseArgs } from "./run";
+import { scrapeOwnerIdsFromEnv } from "./searchPolicy";
 import { craigslistAdapter } from "./sources/craigslist";
 
 const url = process.env.SUPABASE_URL;
@@ -68,6 +69,7 @@ try {
   }
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
   const repo = createSupabaseRepository(db);
+  const scrapeOwnerIds = scrapeOwnerIdsFromEnv(process.env);
   const { rows, exitCode, staleClosed, backfill, facts, dedupe, split, cities, classified } = await execute(cmd, {
     repo,
     adapters: [craigslistAdapter],
@@ -76,6 +78,8 @@ try {
     hashPhoto: hashPhotoUrl,
     readFile: readInputFile,
     lock: (source, command) => acquireSourceLock(source, command),
+    // Only these owners' searches are scraped (AGE-32); unset: every account's.
+    ...(scrapeOwnerIds ? { scrapeOwnerIds } : {}),
   });
   if (staleClosed) console.log(`closed ${staleClosed} interrupted run(s) left running`);
   if (backfill) console.log(formatBackfill(backfill));

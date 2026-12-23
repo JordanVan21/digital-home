@@ -19,6 +19,7 @@ import {
   parseArgs,
   type RunDeps,
 } from "./run";
+import { createMemoryRepository, type ActiveSearch } from "./repository";
 
 const at = (street: string, priceText: string) =>
   rawListing({
@@ -766,5 +767,75 @@ describe("formatTable", () => {
     expect(row).toMatch(
       /Fremont, CA\s+craigslist\s+ok\s+2\s+1\s+0\s+0\s+1\s+3\s+0\s+0/,
     );
+  });
+});
+
+describe("which searches a run scrapes (AGE-32)", () => {
+  const owned = (n: number, ownerId: string, over: Partial<ActiveSearch> = {}): ActiveSearch => ({
+    ...SEARCH,
+    id: `s${n}`,
+    center: { ...SEARCH.center, label: `Search ${n}` },
+    ownerId,
+    createdAt: new Date(Date.UTC(2026, 11, n)).toISOString(),
+    ...over,
+  });
+  // Arrive newest first, as an unordered query might return them.
+  const searches = [
+    owned(8, "me"),
+    owned(7, "me"),
+    owned(6, "me"),
+    owned(5, "me"),
+    owned(4, "jordan"),
+    owned(3, "me", { radiusMiles: 300 }),
+    owned(2, "me"),
+    owned(1, "me"),
+  ];
+  const withSearches = (over: Partial<RunDeps> = {}) => {
+    const repo = createMemoryRepository({ searches, now: () => NOW });
+    const seen: string[] = [];
+    const adapter = fakeAdapter([]);
+    const search = adapter.search.bind(adapter);
+    adapter.search = (s, onGap) => {
+      seen.push((s as ActiveSearch).id);
+      return search(s, onGap);
+    };
+    return { repo, seen, d: deps({ repo, adapters: [adapter], ...over }).d };
+  };
+
+  it("once: the allowlisted owners' searches, oldest first, at most 5; a wide radius is a logged skip", async () => {
+    const { repo, seen, d } = withSearches({ scrapeOwnerIds: ["me"] });
+    const r = await execute({ kind: "once", force: false, deadlineMinutes: 360 }, d);
+    expect(seen).toEqual(["s1", "s2", "s5", "s6", "s7"]);
+    const skipped = r.rows.filter((row) => row.status === "skipped");
+    expect(skipped).toEqual([
+      expect.objectContaining({ search: "Search 3", source: "craigslist", note: "radius 300 mi is over the 50 mi limit" }),
+      expect.objectContaining({ search: "Search 8", source: "craigslist", note: "over the 5-search limit per run" }),
+    ]);
+    // Recorded too, so the owner's run status says why; Jordan's search gets no row at all.
+    const runs = repo.inspect().runs;
+    expect(runs.filter((x) => x.status === "skipped").map((x) => [x.searchId, x.error])).toEqual([
+      ["s3", "radius 300 mi is over the 50 mi limit"],
+      ["s8", "over the 5-search limit per run"],
+    ]);
+    expect(runs.some((x) => x.searchId === "s4")).toBe(false);
+  });
+
+  it("no allowlist: every owner counts toward the 5, oldest first", async () => {
+    const { seen, d } = withSearches();
+    await execute({ kind: "once", force: false, deadlineMinutes: 360 }, d);
+    expect(seen).toEqual(["s1", "s2", "s4", "s5", "s6"]);
+  });
+
+  it("a file ingest obeys the same policy", async () => {
+    const { repo, d } = withSearches({
+      scrapeOwnerIds: ["me"],
+      readFile: async () => JSON.stringify([rawListing({ source: "zillow" })]),
+    });
+    const r = await execute({ kind: "ingest", source: "zillow", file: "z.json", force: false, complete: false, deadlineMinutes: 360 }, d);
+    expect(r.rows.filter((x) => x.status !== "skipped").map((x) => x.search)).toEqual([
+      "Search 1", "Search 2", "Search 5", "Search 6", "Search 7",
+    ]);
+    expect(r.rows.filter((x) => x.status === "skipped").map((x) => x.search)).toEqual(["Search 3", "Search 8"]);
+    expect(repo.inspect().runs.some((x) => x.searchId === "s4")).toBe(false);
   });
 });

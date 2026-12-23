@@ -8,7 +8,7 @@ it exits with a clear message if either is missing.
 ## Commands (from the repo root)
 
 ```sh
-pnpm listings:once                 # every active search x traditional source, once
+pnpm listings:once                 # every scraped search (see "Which searches") x traditional source, once
 pnpm listings:once --force         # ... even if that source already ran ok today
 pnpm listings ingest results.json --source zillow [--complete]
 pnpm listings ingest --skip zillow --reason "blocked by captcha"
@@ -120,6 +120,21 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   per process. If another live job holds it, the command exits 1 with
   `Craigslist is busy: <command> pid <pid> since <time>`; `once` also records that
   search's run as `skipped` with this reason.
+- **Which searches are scraped (AGE-32).** The Supabase project is shared, so any
+  account can save a search, but every scrape runs on this Mac, its IP and its Claude in
+  Chrome usage. `once`, `ingest` and the Chrome scrape plan (`scripts/active-searches.ts`)
+  all use the same policy (`src/searchPolicy.ts`):
+  - `LISTINGS_SCRAPE_USER_IDS` in the repo-root `.env` (comma-separated `auth.users` ids),
+    when set, keeps only those owners' searches. Others are left out with no row or log
+    line. Unset or blank: every account's active searches.
+  - Oldest first (`created_at`, then id), so the same searches win every day and the 6 h
+    deadline cuts the newest.
+  - A radius over 50 mi is skipped: a summary row and a `skipped` scrape run with
+    `radius N mi is over the 50 mi limit`, so the owner sees why.
+  - At most 5 searches per run; the newer ones are skipped the same way
+    (`over the 5-search limit per run`). A radius-skipped search does not use up a slot.
+  The plan script prints its skips on stderr; `ingest` of that file records them.
+  `split` still records matches for every active search (it scrapes nothing).
 - **Known values are never erased on update:** a sighting without photos keeps the
   stored photos, and one without a parsed price keeps the stored price (and is not
   flagged `price_unknown`).

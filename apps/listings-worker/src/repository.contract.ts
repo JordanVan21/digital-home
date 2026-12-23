@@ -104,7 +104,10 @@ export function runRepositoryContract(
       const all = await h.repo.activeSearches();
       const mine = all.find((s) => s.id === h.searchId);
       expect(mine).toBeDefined();
-      expect({ ...mine, id: undefined }).toEqual({
+      // Oldest first (AGE-32).
+      const created = all.map((s) => s.createdAt ?? "");
+      expect(created).toEqual([...created].sort());
+      expect({ ...mine, id: undefined, ownerId: undefined, createdAt: undefined }).toEqual({
         ...h.search,
         id: undefined,
       });

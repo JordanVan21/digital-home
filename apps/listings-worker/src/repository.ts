@@ -30,6 +30,8 @@ export const emptyRunCounts = (): RunCounts => ({
 });
 
 export type SearchWithId = SearchCriteria & { id: string };
+/** An active saved search with who owns it and when it was made, for the scrape policy (AGE-32). */
+export type ActiveSearch = SearchWithId & { ownerId?: string; createdAt?: string };
 
 export type PostingWithoutPhotos = {
   id: string;
@@ -156,7 +158,8 @@ export type UnitToSplit = {
 export type MergeCounts = { postings: number; matches: number; reviews: number };
 
 export interface ListingRepository {
-  activeSearches(): Promise<SearchWithId[]>;
+  /** Every account's active searches, oldest first (created_at, then id). */
+  activeSearches(): Promise<ActiveSearch[]>;
   postingBySourceId(
     source: ListingSource,
     id: string,
@@ -756,11 +759,18 @@ export function createSupabaseRepository(
     async activeSearches() {
       const rows = ok(
         await retry("activeSearches", () =>
-          db.from("listing_searches").select("*").eq("active", true),
+          db
+            .from("listing_searches")
+            .select("*")
+            .eq("active", true)
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true }),
         ),
       ) as Record<string, unknown>[];
       return rows.map((r) => ({
         id: r.id as string,
+        ownerId: r.user_id as string,
+        createdAt: new Date(r.created_at as string).toISOString(),
         center: {
           lat: Number(r.center_lat),
           lon: Number(r.center_lon),
