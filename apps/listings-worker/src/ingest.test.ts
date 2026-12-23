@@ -259,6 +259,38 @@ describe("ingestListing", () => {
     expect(ctx.geocode).not.toHaveBeenCalled();
   });
 
+  it("fills a missing city from the pin; only for kept listings, never over a named city (AGE-26)", async () => {
+    const ctx = makeCtx();
+    ctx.reverseGeocodeCity.mockResolvedValue("San Jose");
+    expect(await ingestListing(geoOnly({ sourceListingId: "nocity" }), ctx)).toBe("new");
+    expect(ctx.reverseGeocodeCity).toHaveBeenCalledWith(HOME.lat, HOME.lon, ctx.repo.geocodeCache);
+    expect(ctx.repo.inspect().units[0]!.city).toBe("San Jose");
+
+    ctx.reverseGeocodeCity.mockClear();
+    await ingestListing(rawListing({ sourceListingId: "named" }), ctx);
+    await ingestListing(geoOnly({ sourceListingId: "far", lat: 34.05, lon: -118.24 }), ctx);
+    expect(ctx.reverseGeocodeCity).not.toHaveBeenCalled();
+  });
+
+  it("a pin's city is shown but not used in the address fingerprint (AGE-26)", async () => {
+    const ctx = makeCtx();
+    ctx.reverseGeocodeCity.mockResolvedValue("Milpitas");
+    await ingestListing(rawListing({ address: { street: "755 E Capitol Ave", postal: "95131" } }), ctx);
+    const u = ctx.repo.inspect().units[0]!;
+    expect(u.city).toBe("Milpitas");
+    expect(u.fingerprint).toMatch(/^addr:zip:95131\|/);
+  });
+
+  it("a known posting's sighting fills its unit's missing city (AGE-26)", async () => {
+    const ctx = makeCtx();
+    const raw = geoOnly();
+    await ingestListing(raw, ctx);
+    expect(ctx.repo.inspect().units[0]!.city).toBeNull();
+    ctx.reverseGeocodeCity.mockResolvedValue("Fremont");
+    expect(await ingestListing(raw, ctx)).toBe("updated");
+    expect(ctx.repo.inspect().units[0]!.city).toBe("Fremont");
+  });
+
   it("never deletes units", async () => {
     const ctx = makeCtx();
     await ingestListing(rawListing(), ctx);

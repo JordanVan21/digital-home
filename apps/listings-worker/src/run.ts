@@ -12,6 +12,7 @@ import {
 } from "./backfill";
 import { backfillFacts, type FactsResult } from "./backfillFacts";
 import { dedupeUnits, type DedupeCounts, type DedupeResult } from "./dedupe";
+import { fillCities, type FillCitiesResult } from "./fillCities";
 import { emptySplitCounts, spaced, splitUnits, type SplitResult } from "./split";
 import { SourceBusyError, type SourceLock } from "./lock";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
@@ -47,6 +48,16 @@ export type Command =
       unitsSince?: Date;
       /** Read the pages of postings with no sourced beds, photos or not (AGE-24). */
       missingFacts?: boolean;
+      /** Re-read the pages of postings whose beds/baths may be wrong, and correct them (AGE-26). */
+      recheckCounts?: boolean;
+      deadlineMinutes: number;
+    }
+  | {
+      kind: "fill-cities";
+      /** Look pins up but change no unit. */
+      dryRun: boolean;
+      /** Most units to look up in this pass (default: all with a pin and no city). */
+      limit?: number;
       deadlineMinutes: number;
     }
   | {
@@ -95,7 +106,8 @@ export const USAGE = `Usage:
   listings once [--force] [--deadline-minutes <n>]
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
-  listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--missing-facts] [--deadline-minutes <n>]
+  listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--missing-facts | --recheck-counts] [--deadline-minutes <n>]
+  listings fill-cities [--dry-run] [--limit <n>]
   listings backfill-facts [--limit <n>]
   listings dedupe [--dry-run] [--limit <n>] [--exclude <unitId,unitId>]
   listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]
@@ -126,6 +138,7 @@ export function parseArgs(argv: string[]): Command {
     else if (a === "--dry-run") flags.set("dry-run", true);
     else if (a === "--complete") flags.set("complete", true);
     else if (a === "--missing-facts") flags.set("missing-facts", true);
+    else if (a === "--recheck-counts") flags.set("recheck-counts", true);
     else if (
       a === "--source" ||
       a === "--skip" ||
@@ -157,8 +170,8 @@ export function parseArgs(argv: string[]): Command {
   flags.delete("complete");
 
   const dryRun = flags.has("dry-run");
-  if (dryRun && name !== "dedupe" && name !== "split")
-    throw new UsageError("--dry-run is only for dedupe and split");
+  if (dryRun && name !== "dedupe" && name !== "split" && name !== "fill-cities")
+    throw new UsageError("--dry-run is only for dedupe, split and fill-cities");
   flags.delete("dry-run");
 
 
@@ -175,6 +188,12 @@ export function parseArgs(argv: string[]): Command {
   if (missingFacts && name !== "backfill-details")
     throw new UsageError("--missing-facts is only for backfill-details");
   flags.delete("missing-facts");
+  const recheckCounts = flags.has("recheck-counts");
+  if (recheckCounts && name !== "backfill-details")
+    throw new UsageError("--recheck-counts is only for backfill-details");
+  if (recheckCounts && missingFacts)
+    throw new UsageError("use --missing-facts or --recheck-counts, not both");
+  flags.delete("recheck-counts");
   const rawExcludeFile = flags.get("exclude-file");
   if (rawExcludeFile !== undefined && name !== "split")
     throw new UsageError("--exclude-file is only for split");
@@ -207,6 +226,17 @@ export function parseArgs(argv: string[]): Command {
     return { kind: "backfill-facts", ...(limit === undefined ? {} : { limit }), deadlineMinutes };
   }
 
+  if (name === "fill-cities") {
+    const rawLimit = flags.get("limit");
+    const limit = rawLimit === undefined ? undefined : Number(rawLimit);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0))
+      throw new UsageError("--limit needs a positive whole number");
+    flags.delete("limit");
+    if (positional.length > 0 || flags.size > 0)
+      throw new UsageError("fill-cities takes only --dry-run and --limit");
+    return { kind: "fill-cities", dryRun, ...(limit === undefined ? {} : { limit }), deadlineMinutes };
+  }
+
   if (name === "dedupe") {
     const rawLimit = flags.get("limit");
     const limit = rawLimit === undefined ? undefined : Number(rawLimit);
@@ -235,7 +265,7 @@ export function parseArgs(argv: string[]): Command {
     flags.delete("source");
     if (positional.length > 0 || flags.size > 0)
       throw new UsageError(
-        "backfill-details takes only --limit, --source, --units-since and --deadline-minutes",
+        "backfill-details takes only --limit, --source, --units-since, --missing-facts, --recheck-counts and --deadline-minutes",
       );
     const unitsSince = typeof rawSince === "string" ? new Date(rawSince) : undefined;
     if (unitsSince && Number.isNaN(unitsSince.getTime()))
@@ -248,6 +278,7 @@ export function parseArgs(argv: string[]): Command {
         : { source: asSource(source as string, "--source") }),
       ...(unitsSince ? { unitsSince } : {}),
       ...(missingFacts ? { missingFacts } : {}),
+      ...(recheckCounts ? { recheckCounts } : {}),
       deadlineMinutes,
     };
   }
@@ -300,6 +331,7 @@ export type RunDeps = {
   /** Traditional sources run by `once`. */
   adapters: SourceAdapter[];
   geocode: IngestContext["geocode"];
+  reverseGeocodeCity: IngestContext["reverseGeocodeCity"];
   hashPhoto: IngestContext["hashPhoto"];
   readFile: (path: string) => Promise<string>;
   clock?: () => number;
@@ -324,6 +356,8 @@ export type RunResult = {
   dedupe?: DedupeResult;
   /** Only for `split`. */
   split?: SplitResult;
+  /** Only for `fill-cities`. */
+  cities?: FillCitiesResult;
 };
 
 const sum = (o: Record<string, number | undefined>) =>
@@ -421,6 +455,7 @@ async function runOne(
       {
         repo: deps.repo,
         geocode: deps.geocode,
+        reverseGeocodeCity: deps.reverseGeocodeCity,
         hashPhoto: deps.hashPhoto,
         now: deps.now,
       },
@@ -489,6 +524,7 @@ async function runBackfill(
       ...(cmd.source ? { source: cmd.source } : {}),
       ...(cmd.unitsSince ? { unitsSince: cmd.unitsSince } : {}),
       ...(cmd.missingFacts ? { missingFacts: true } : {}),
+      ...(cmd.recheckCounts ? { recheckCounts: true } : {}),
       deadlineMinutes: cmd.deadlineMinutes,
     },
   );
@@ -650,6 +686,14 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
       clock,
     });
     return { rows: [], exitCode: facts.stopped ? 1 : 0, facts };
+  }
+  if (cmd.kind === "fill-cities") {
+    // Reads no listing site and only fills null cities: no source lock (AGE-26).
+    const cities = await fillCities(
+      { repo: deps.repo, reverseGeocodeCity: deps.reverseGeocodeCity },
+      { dryRun: cmd.dryRun, ...(cmd.limit === undefined ? {} : { limit: cmd.limit }) },
+    );
+    return { rows: [], exitCode: 0, cities };
   }
   if (cmd.kind === "dedupe") return dedupeLocked(cmd, deps);
   if (cmd.kind === "split") return splitLocked(cmd, deps);

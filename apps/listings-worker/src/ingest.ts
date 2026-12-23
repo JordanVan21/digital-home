@@ -6,7 +6,10 @@ import {
   normalizeRaw,
   type FilterReason,
 } from "@house/listings";
-import type { geocode as geocodeFn } from "./geocode";
+import type {
+  geocode as geocodeFn,
+  reverseGeocodeCity as reverseGeocodeCityFn,
+} from "./geocode";
 import {
   emptyRunCounts,
   type ListingRepository,
@@ -19,6 +22,8 @@ export type IngestContext = {
   repo: ListingRepository;
   search: SearchWithId;
   geocode: typeof geocodeFn;
+  /** The city a pin lies in, for postings that name none (AGE-26). */
+  reverseGeocodeCity: typeof reverseGeocodeCityFn;
   /** Perceptual hash of a photo URL; null when it cannot be fetched or decoded. */
   hashPhoto: (url: string) => Promise<bigint | null>;
   /** Clock for the staleness cutoff. Defaults to the real time. */
@@ -70,6 +75,11 @@ async function ingestWithKnown(
   }
   p = await locate(p, ctx);
   const verdict = evaluateCriteria(p, search);
+  // The identity key uses only the city the ad (or its address) names: a pin's city can
+  // differ from the ad's ("755 E. Capitol Ave" is in Milpitas, its ads say San Jose).
+  const fp = fingerprint(p);
+  // Only listings we keep are worth a lookup: one without a city misses the city filter.
+  if (known || verdict.keep) p = await withCity(p, ctx);
 
   // The first photo's hash, kept on the posting too so a merge can be re-checked later.
   // Only a hash already fetched is stored: a known posting's sighting or a fingerprint
@@ -93,7 +103,6 @@ async function ingestWithKnown(
 
   if (!verdict.keep) return { filtered: verdict.reason! };
 
-  const fp = fingerprint(p);
   const byFingerprint =
     fp === null ? null : await repo.unitByFingerprint(fp, p.source);
   if (byFingerprint) {
@@ -137,6 +146,20 @@ async function locate(
     city: p.city ?? hit.city,
     flags: p.flags.filter((f) => f !== "location_unknown"),
   };
+}
+
+/** A posting with a pin but no city gets the city the pin lies in (AGE-26); a named city stays. */
+async function withCity(
+  p: NormalizedPosting,
+  ctx: IngestContext,
+): Promise<NormalizedPosting> {
+  if (p.city || !p.location) return p;
+  const city = await ctx.reverseGeocodeCity(
+    p.location.lat,
+    p.location.lon,
+    ctx.repo.geocodeCache,
+  );
+  return city ? { ...p, city } : p;
 }
 
 /** Whether a detail page is worth fetching: only for listings the search-page data does not already rule out. */

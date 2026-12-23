@@ -87,6 +87,25 @@ function readLdResults(root: HTMLElement): LdItem[] {
 
 const squash = (v: string) => v.replace(/\s+/g, " ").trim();
 
+/**
+ * Craigslist's JSON-LD `numberOfBathroomsTotal` is a whole number that rounds half baths
+ * up: an ad saying "2BR / 1.5Ba" carries 2 (AGE-26). So only 0 and 1 are exact; 2 or more
+ * may be N - 0.5, and is left for the detail page's "NBR / NBa" line to settle.
+ */
+function exactLdBaths(v: unknown): number | string | null {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN;
+  return Number.isFinite(n) && n <= 1 ? (v as number | string) : null;
+}
+
+/** The detail page's "2BR / 1.5Ba" (or "0BR / 1Ba" for a studio) line: the ad's exact counts. */
+function housingCounts(root: HTMLElement): { beds: number | null; baths: number | null } {
+  for (const span of root.querySelectorAll(".attrgroup span")) {
+    const m = /^(\d+)\s*BR\s*\/\s*(\d+(?:\.\d+)?)\s*Ba$/i.exec(text(span));
+    if (m) return { beds: Number(m[1]), baths: Number(m[2]) };
+  }
+  return { beds: null, baths: null };
+}
+
 const nonEmpty = (v: unknown) =>
   typeof v === "string" && v.trim() !== "" ? v.trim() : null;
 
@@ -132,7 +151,7 @@ export function parseSearchPage(html: string): {
       title,
       priceText: text(li.querySelector(".price")) || null,
       beds: (m?.numberOfBedrooms as number | string | undefined) ?? null,
-      baths: (m?.numberOfBathroomsTotal as number | string | undefined) ?? null,
+      baths: exactLdBaths(m?.numberOfBathroomsTotal),
       address: m
         ? {
             street: nonEmpty(addr?.streetAddress),
@@ -144,7 +163,14 @@ export function parseSearchPage(html: string): {
       lat: m?.latitude ?? null,
       lon: m?.longitude ?? null,
       photos: [],
-      raw: { location: text(li.querySelector(".location")) || null },
+      raw: {
+        location: text(li.querySelector(".location")) || null,
+        // Kept for the record when it may be rounded (see exactLdBaths).
+        ...(m?.numberOfBathroomsTotal != null &&
+        exactLdBaths(m.numberOfBathroomsTotal) === null
+          ? { ldBaths: m.numberOfBathroomsTotal }
+          : {}),
+      },
     };
     const parsed = RawListingSchema.safeParse(candidate);
     if (parsed.success) listings.push(parsed.data);
@@ -310,23 +336,31 @@ export function parseDetailPage(html: string, base: RawListing): RawListing {
     /(\d[\d,]*)\s*ft/.exec(text(root.querySelector(".attrgroup")));
   if (sq) out.sqft = Number(sq[1]!.replace(/,/g, ""));
 
-  // Beds/baths the search page did not give (AGE-23): the post's JSON-LD, else "1BR / 1Ba".
+  // Beds/baths (AGE-23, AGE-26): the ad's "2BR / 1.5Ba" line is exact and wins over the
+  // search page and JSON-LD (which rounds half baths up and omits a studio's 0 bedrooms).
+  // Without that line: the post's JSON-LD, else the "/ 1br" housing text.
   const count = (v: unknown) =>
     typeof v === "number" || (typeof v === "string" && v.trim() !== "") ? v : null;
-  const beds = count(ld.numberOfBedrooms) ?? /(\d+)\s*br\b/i.exec(housing)?.[1] ?? null;
-  const baths = count(ld.numberOfBathroomsTotal) ?? /(\d+(?:\.5)?)\s*ba\b/i.exec(housing)?.[1] ?? null;
-  if (out.beds == null && beds !== null) out.beds = beds;
-  if (out.baths == null && baths !== null) out.baths = baths;
+  const exact = housingCounts(root);
+  const beds = exact.beds ?? count(ld.numberOfBedrooms) ?? /(\d+)\s*br\b/i.exec(housing)?.[1] ?? null;
+  const baths = exact.baths ?? exactLdBaths(ld.numberOfBathroomsTotal) ?? /(\d+(?:\.5)?)\s*ba\b/i.exec(housing)?.[1] ?? null;
+  if (beds !== null && (out.beds == null || exact.beds !== null)) out.beds = beds;
+  if (baths !== null && (out.baths == null || exact.baths !== null)) out.baths = baths;
 
   const street =
     nonEmpty(ld.address?.streetAddress) ??
     nonEmpty(text(root.querySelector("div.mapaddress")));
   const postal = nonEmpty(ld.address?.postalCode);
-  if (street || postal) {
+  // City and region only fill a gap: API gap-fill listings carry no address (AGE-26).
+  const city = base.address?.city ? null : nonEmpty(ld.address?.addressLocality);
+  const region = base.address?.region ? null : nonEmpty(ld.address?.addressRegion);
+  if (street || postal || city) {
     out.address = {
       ...base.address,
       ...(street ? { street } : {}),
       ...(postal ? { postal } : {}),
+      ...(city ? { city } : {}),
+      ...(city && region ? { region } : {}),
     };
   }
 

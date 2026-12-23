@@ -39,6 +39,7 @@ describe("CLI file arguments", () => {
         repo: ctx.repo,
         adapters: [],
         geocode: ctx.geocode,
+        reverseGeocodeCity: ctx.reverseGeocodeCity,
         hashPhoto: ctx.hashPhoto,
         readFile: readInputFile,
         now: ctx.now,

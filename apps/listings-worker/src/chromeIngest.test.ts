@@ -54,6 +54,7 @@ function setup() {
     repo: ctx.repo,
     adapters: [],
     geocode: ctx.geocode,
+    reverseGeocodeCity: ctx.reverseGeocodeCity,
     hashPhoto: ctx.hashPhoto,
     readFile: async (p) => JSON.stringify(files[p]),
     now: ctx.now,

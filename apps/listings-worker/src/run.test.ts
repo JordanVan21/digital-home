@@ -35,6 +35,7 @@ function deps(
     repo: ctx.repo,
     adapters: [fakeAdapter(two())],
     geocode: ctx.geocode,
+    reverseGeocodeCity: ctx.reverseGeocodeCity,
     hashPhoto: ctx.hashPhoto,
     readFile: async () => "[]",
     now: () => NOW,
@@ -150,6 +151,25 @@ describe("parseArgs", () => {
       deadlineMinutes: 360,
     });
     expect(() => parseArgs(["dedupe", "--missing-facts"])).toThrow(UsageError);
+  });
+  it("parses backfill-details --recheck-counts and fill-cities (AGE-26)", () => {
+    expect(parseArgs(["backfill-details", "--recheck-counts", "--limit", "500"])).toEqual({
+      kind: "backfill",
+      limit: 500,
+      recheckCounts: true,
+      deadlineMinutes: 360,
+    });
+    expect(() => parseArgs(["backfill-details", "--recheck-counts", "--missing-facts"])).toThrow(UsageError);
+    expect(() => parseArgs(["dedupe", "--recheck-counts"])).toThrow(UsageError);
+    expect(parseArgs(["fill-cities"])).toEqual({ kind: "fill-cities", dryRun: false, deadlineMinutes: 360 });
+    expect(parseArgs(["fill-cities", "--dry-run", "--limit", "5"])).toEqual({
+      kind: "fill-cities",
+      dryRun: true,
+      limit: 5,
+      deadlineMinutes: 360,
+    });
+    for (const bad of [["fill-cities", "--limit", "0"], ["fill-cities", "--source", "craigslist"], ["fill-cities", "x"]])
+      expect(() => parseArgs(bad)).toThrow(UsageError);
   });
   it("parses split --exclude-file and backfill-facts", () => {
     expect(parseArgs(["split", "--dry-run", "--exclude-file", "keep.txt"])).toEqual({
@@ -396,6 +416,18 @@ describe("execute backfill-facts", () => {
     const { d } = deps({ lock });
     const r = await execute({ kind: "backfill-facts", deadlineMinutes: 360 }, d);
     expect(r).toMatchObject({ exitCode: 0, facts: { counts: { selected: 0, filled: 0 } } });
+    expect(events).toEqual([]);
+  });
+});
+
+describe("execute fill-cities (AGE-26)", () => {
+  it("fills cities without taking a source lock", async () => {
+    const { lock, events } = fakeLock();
+    const { d, repo } = deps({ lock, reverseGeocodeCity: vi.fn(async () => "Fremont") });
+    const unit = await repo.createUnit(normalizeRaw(rawListing({ address: null })), null, null);
+    const r = await execute({ kind: "fill-cities", dryRun: false, deadlineMinutes: 360 }, d);
+    expect(r).toMatchObject({ exitCode: 0, cities: { counts: { selected: 1, filled: 1 } } });
+    expect(repo.inspect().units.find((u) => u.id === unit)!.city).toBe("Fremont");
     expect(events).toEqual([]);
   });
 });

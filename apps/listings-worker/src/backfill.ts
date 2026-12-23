@@ -19,6 +19,8 @@ export type BackfillCounts = {
   failed: number;
   /** Units that had at least one missing field filled. */
   unitsFilled: number;
+  /** `--recheck-counts` only: postings whose (or whose unit's) beds/baths were corrected (AGE-26). */
+  corrected?: number;
 };
 
 export type BackfillResult = { counts: BackfillCounts; stopped?: string };
@@ -60,6 +62,8 @@ export async function backfillDetails(
     unitsSince?: Date;
     /** Read the pages of postings with no sourced beds (photos or not), not only those without photos (AGE-24). */
     missingFacts?: boolean;
+    /** Re-read the pages of postings whose beds/baths may be wrong and correct them (AGE-26). */
+    recheckCounts?: boolean;
     deadlineMinutes?: number;
   },
 ): Promise<BackfillResult> {
@@ -68,12 +72,27 @@ export async function backfillDetails(
     opts.deadlineMinutes === undefined
       ? Infinity
       : clock() + opts.deadlineMinutes * 60_000;
-  const counts = emptyBackfillCounts();
+  const counts: BackfillCounts = {
+    ...emptyBackfillCounts(),
+    ...(opts.recheckCounts ? { corrected: 0 } : {}),
+  };
+  // Both modes read a page for its facts, photos or not, and mark it read either way.
+  const factsMode = opts.missingFacts || opts.recheckCounts;
+  const markRead = (p: PostingWithoutPhotos) =>
+    opts.recheckCounts
+      ? deps.repo.markCountsChecked(p)
+      : opts.missingFacts
+        ? deps.repo.markFactsChecked(p)
+        : Promise.resolve();
   const postings = await deps.repo.postingsWithoutPhotos({
     limit: opts.limit,
     ...(opts.source ? { source: opts.source } : {}),
     ...(opts.unitsSince ? { unitsSince: opts.unitsSince } : {}),
-    ...(opts.missingFacts ? { missingFacts: true } : {}),
+    ...(opts.recheckCounts
+      ? { recheckCounts: true }
+      : opts.missingFacts
+        ? { missingFacts: true }
+        : {}),
   });
   counts.selected = postings.length;
 
@@ -98,7 +117,7 @@ export async function backfillDetails(
     } catch (err) {
       if (err instanceof DetailError && err.gone) {
         await deps.repo.markDetailsChecked(posting, "gone");
-        if (opts.missingFacts) await deps.repo.markFactsChecked(posting);
+        await markRead(posting);
         counts.gone++;
         failuresInARow = 0;
         continue;
@@ -117,15 +136,60 @@ export async function backfillDetails(
     if (detail.photos.length > 0) {
       await deps.repo.setPostingPhotos(posting.id, detail.photos);
       counts.updated++;
-    } else if (!opts.missingFacts) {
+    } else if (!factsMode) {
       await deps.repo.markDetailsChecked(posting, "no_photos");
       counts.noPhotos++;
     }
+    if (opts.recheckCounts && (await correctCounts(deps, posting, detail)))
+      counts.corrected!++;
     if ((await fillUnit(deps, posting, detail)).length > 0)
       counts.unitsFilled++;
-    if (opts.missingFacts) await deps.repo.markFactsChecked(posting);
+    await markRead(posting);
   }
   return { counts };
+}
+
+/**
+ * The unit's beds/baths given what one of its ads says exactly (AGE-26), or null where it
+ * stays: unknown beds/baths take the ad's; a whole number of baths that is the ad's half
+ * bath rounded up (JSON-LD's 2 for "1.5Ba") becomes the half. Any other difference is left:
+ * another ad of the unit may say it.
+ */
+export function correctedUnitCounts(
+  unit: { beds: number | null; baths: number | null },
+  exact: { beds: number | null; baths: number | null },
+): { beds: number | null; baths: number | null } {
+  const beds = exact.beds !== null && unit.beds === null ? exact.beds : null;
+  const roundedUp =
+    exact.baths !== null &&
+    unit.baths !== null &&
+    !Number.isInteger(exact.baths) &&
+    unit.baths === Math.ceil(exact.baths);
+  const baths =
+    exact.baths !== null && (unit.baths === null || roundedUp) ? exact.baths : null;
+  return { beds, baths };
+}
+
+/** Correct the posting's beds/baths to its page's, and its unit's where `correctedUnitCounts` says. */
+async function correctCounts(
+  deps: BackfillDeps,
+  posting: PostingWithoutPhotos,
+  detail: RawListing,
+): Promise<boolean> {
+  let n;
+  try {
+    n = normalizeRaw(detail);
+  } catch {
+    return false;
+  }
+  const own = structuredFacts(n); // title-derived counts are not the ad's own facts
+  const exact = { beds: own.beds, baths: own.baths };
+  const cols = await deps.repo.correctPostingCounts(posting.id, exact, "detail");
+  const unit = await deps.repo.unitById(posting.unitId);
+  const fix = unit ? correctedUnitCounts(unit, exact) : { beds: null, baths: null };
+  if (fix.beds !== null || fix.baths !== null)
+    await deps.repo.setUnitCounts(posting.unitId, fix);
+  return cols.length > 0 || fix.beds !== null || fix.baths !== null;
 }
 
 /** The stored posting as the listing a detail fetch starts from. */
@@ -167,6 +231,7 @@ async function fillUnit(
     "detail",
   );
   return deps.repo.fillUnit(posting.unitId, {
+    city: n.city,
     beds: n.beds,
     baths: n.baths,
     sqft: n.sqft,
@@ -189,6 +254,9 @@ export function formatBackfill(r: BackfillResult): string {
     ["gone", r.counts.gone],
     ["failed", r.counts.failed],
     ["units_filled", r.counts.unitsFilled],
+    ...(r.counts.corrected === undefined
+      ? []
+      : ([["corrected", r.counts.corrected]] as [string, number][])),
   ];
   const width = Math.max(...rows.map(([k]) => k.length)) + 2;
   const lines = rows.map(([k, v]) => `${k.padEnd(width)}${v}`);

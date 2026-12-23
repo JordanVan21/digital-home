@@ -4,6 +4,8 @@
 //   pnpm listings ingest <file.json> --source <src> [--complete]   (relative paths: from where pnpm ran)
 //   pnpm listings ingest --skip <src> --reason "<text>"
 //   pnpm listings backfill-details [--limit N] [--source <src>]   re-read detail pages of postings without photos
+//   pnpm listings backfill-details --recheck-counts [--limit N]   re-read pages whose beds/baths may be wrong, correct them (AGE-26)
+//   pnpm listings fill-cities [--dry-run] [--limit N]              city from the map pin for units with none (AGE-26)
 //   pnpm listings backfill-facts [--limit N]                      fill postings' own facts from stored data, no network (AGE-24)
 //   pnpm listings dedupe [--dry-run] [--limit N]                  merge duplicate units (AGE-22)
 //   pnpm listings split [--dry-run] [--exclude-file <path>]                               split units holding unrelated ads (AGE-23)
@@ -16,8 +18,9 @@ import { createClient } from "@supabase/supabase-js";
 import { formatBackfill } from "./backfill";
 import { formatFacts } from "./backfillFacts";
 import { formatDedupe } from "./dedupe";
+import { formatFillCities } from "./fillCities";
 import { formatSplit } from "./split";
-import { geocode } from "./geocode";
+import { geocode, reverseGeocodeCity } from "./geocode";
 import { acquireSourceLock } from "./lock";
 import { stamp, trimLog } from "./logs";
 import { readInputFile } from "./inputFile";
@@ -62,10 +65,11 @@ try {
     );
   }
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
-  const { rows, exitCode, backfill, facts, dedupe, split } = await execute(cmd, {
+  const { rows, exitCode, backfill, facts, dedupe, split, cities } = await execute(cmd, {
     repo: createSupabaseRepository(db),
     adapters: [craigslistAdapter],
     geocode,
+    reverseGeocodeCity,
     hashPhoto: hashPhotoUrl,
     readFile: readInputFile,
     lock: (source, command) => acquireSourceLock(source, command),
@@ -74,6 +78,7 @@ try {
   else if (facts) console.log(formatFacts(facts));
   else if (dedupe) console.log(formatDedupe(dedupe));
   else if (split) console.log(formatSplit(split));
+  else if (cities) console.log(formatFillCities(cities));
   else console.log(rows.length ? formatTable(rows) : "No active searches.");
   finish(exitCode);
 } catch (err) {

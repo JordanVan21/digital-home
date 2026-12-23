@@ -660,6 +660,28 @@ export function runRepositoryContract(
       });
     });
 
+    it("correctPostingCounts overwrites beds/baths with the page's, marking the source (AGE-26)", async () => {
+      await setup();
+      const u = await h.repo.createUnit(posting({ location: { lat: BASE.lat + 13, lon: BASE.lon } }), null, null);
+      await h.repo.upsertPosting(u, posting({ location: null, beds: 2, baths: 2, sqft: null, street: null }));
+      const id = (await h.repo.postingsOfUnit(u))[0]!.id;
+      expect(await h.repo.correctPostingCounts(id, { beds: 2, baths: 1.5 }, "detail")).toEqual(["baths"]);
+      expect(await h.repo.correctPostingCounts(id, { beds: null, baths: 1.5 }, "detail")).toEqual([]);
+      expect((await h.repo.postingsOfUnit(u))[0]).toMatchObject({
+        beds: 2,
+        baths: 1.5,
+        factsSource: { beds: "structured", baths: "detail" },
+      });
+    });
+
+    it("fillUnit fills a missing city, never a known one (AGE-26)", async () => {
+      await setup();
+      const none = await h.repo.createUnit(posting({ city: null, location: { lat: BASE.lat + 14, lon: BASE.lon } }), null, null);
+      expect(await h.repo.fillUnit(none, { city: "San Jose" })).toEqual(["city"]);
+      expect(await h.repo.fillUnit(none, { city: "Milpitas" })).toEqual([]);
+      expect((await h.repo.unitById(none))!.city).toBe("San Jose");
+    });
+
     it("postingsMissingFacts only offers real postings (AGE-24)", async () => {
       await setup();
       const rows = await h.repo.postingsMissingFacts({ limit: 5 });

@@ -66,16 +66,18 @@ export const NOW = new Date("2026-12-22T18:00:00Z");
 export type TestContext = IngestContext & {
   repo: MemoryRepository;
   geocode: ReturnType<typeof vi.fn<(address: string) => Promise<GeocodeHit | null>>>;
+  reverseGeocodeCity: ReturnType<typeof vi.fn<(lat: number, lon: number) => Promise<string | null>>>;
   hashPhoto: ReturnType<typeof vi.fn<(url: string) => Promise<bigint | null>>>;
 };
 
-/** Memory repo, the default search, a geocoder that never matches and photos that never hash. */
+/** Memory repo, the default search, geocoders that never match and photos that never hash. */
 export function makeCtx(over: Partial<IngestContext> = {}): TestContext {
   const repo = createMemoryRepository({ searches: [SEARCH], now: () => NOW });
   return {
     repo,
     search: SEARCH,
     geocode: vi.fn<(address: string) => Promise<GeocodeHit | null>>(async () => null),
+    reverseGeocodeCity: vi.fn<(lat: number, lon: number) => Promise<string | null>>(async () => null),
     hashPhoto: vi.fn<(url: string) => Promise<bigint | null>>(async () => null),
     now: () => NOW,
     ...over,

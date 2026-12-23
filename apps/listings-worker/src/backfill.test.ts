@@ -216,6 +216,54 @@ describe("backfillDetails", () => {
     expect(again.counts.selected).toBe(0);
   });
 
+  describe("--recheck-counts (AGE-26)", () => {
+    const fx = (name: string) =>
+      readFileSync(new URL(`./sources/__fixtures__/${name}`, import.meta.url), "utf8");
+    const halfBath = fx("craigslist-detail-half-bath.html"); // "2BR / 1.5Ba", JSON-LD says 2
+    const studio = fx("craigslist-detail-studio.html"); // "0BR / 1Ba", JSON-LD has no beds
+
+    it("corrects a rounded-up half bath and a studio's unknown beds on posting and unit", async () => {
+      const repo = createMemoryRepository();
+      const half = await seed(repo, posting("half", { beds: 2, baths: 2 }));
+      const stud = await seed(repo, posting("stud", { beds: null, baths: 1 }));
+      pages = { half: halfBath, stud: studio };
+      const r = await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
+      expect(r.counts).toMatchObject({ selected: 2, fetched: 2, corrected: 2 });
+      const s = repo.inspect();
+      expect(s.units.find((u) => u.id === half)).toMatchObject({ beds: 2, baths: 1.5 });
+      expect(s.units.find((u) => u.id === stud)).toMatchObject({ beds: 0, baths: 1 });
+      const hp = s.postings.find((p) => p.sourceListingId === "half")!;
+      expect(hp).toMatchObject({ baths: 1.5 });
+      expect(hp.factsSource.baths).toBe("detail");
+      expect(s.postings.find((p) => p.sourceListingId === "stud")).toMatchObject({ beds: 0 });
+      // Read once: a rerun selects nothing.
+      expect((await backfillDetails(deps(repo), { limit: 10, recheckCounts: true })).counts.selected).toBe(0);
+    });
+
+    it("selects only postings that may be wrong: unknown beds or baths, or 2+ whole baths; not gone ones", async () => {
+      const repo = createMemoryRepository();
+      await seed(repo, posting("one", { beds: 1, baths: 1 }));
+      await seed(repo, posting("onehalf", { beds: 1, baths: 1.5 }));
+      await seed(repo, posting("two", { beds: 2, baths: 2 }));
+      await seed(repo, posting("nobeds", { beds: null, baths: 1 }));
+      await seed(repo, posting("gone", { beds: null, raw: { detailsChecked: { outcome: "gone" } } }));
+      const r = await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
+      expect(r.counts.selected).toBe(2);
+      expect(vi.mocked(http.politeFetch).mock.calls.map((c) => c[0].split("/").pop()).sort()).toEqual(["nobeds", "two"]);
+    });
+
+    it("leaves a unit's different count alone (another ad may say it), but fixes the posting", async () => {
+      const repo = createMemoryRepository();
+      const unit = await seed(repo, posting("other", { beds: 2, baths: 1 }));
+      await repo.upsertPosting(unit, posting("half", { beds: 2, baths: 2 }));
+      pages = { half: halfBath };
+      await backfillDetails(deps(repo), { limit: 10, recheckCounts: true });
+      const s = repo.inspect();
+      expect(s.units[0]).toMatchObject({ beds: 2, baths: 1 });
+      expect(s.postings.find((p) => p.sourceListingId === "half")).toMatchObject({ baths: 1.5 });
+    });
+  });
+
   it("takes the oldest postings first, honours --limit and skips fixtures, postings with photos and other sources", async () => {
     const repo = createMemoryRepository();
     await seed(repo, posting("old"));

@@ -5,6 +5,8 @@ import {
   geocode,
   normalizeGeocodeQuery,
   resetGeocodeThrottle,
+  reverseGeocodeCity,
+  reverseGeocodeKey,
 } from "./geocode.js";
 
 const json = (body: unknown, status = 200) =>
@@ -208,5 +210,76 @@ describe("geocode", () => {
     await vi.advanceTimersByTimeAsync(600);
     await second;
     expect(nominatimCalls()).toHaveLength(2);
+  });
+});
+
+describe("reverseGeocodeCity (AGE-26)", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    resetGeocodeThrottle();
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const place = (layer: string, basename: string) => ({
+    result: { geographies: { [layer]: [{ BASENAME: basename, NAME: `${basename} city` }] } },
+  });
+
+  it("keys the cache by the pin rounded to 4 decimals (about 11 m)", () => {
+    expect(reverseGeocodeKey(37.4260004, -121.97361)).toBe("reverse:37.4260,-121.9736");
+  });
+
+  it("asks Census for the incorporated place and caches the city", async () => {
+    const { cache, store } = memoryCache();
+    fetchMock.mockResolvedValueOnce(json(place("Incorporated Places", "San José")));
+    expect(await reverseGeocodeCity(37.426, -121.9736, cache)).toBe("San Jose");
+    const u = new URL(fetchMock.mock.calls[0]![0] as string);
+    expect(u.host).toBe("geocoding.geo.census.gov");
+    expect(u.pathname).toBe("/geocoder/geographies/coordinates");
+    expect(u.searchParams.get("x")).toBe("-121.9736");
+    expect(u.searchParams.get("y")).toBe("37.426");
+    expect(store.get("reverse:37.4260,-121.9736")).toEqual({
+      lat: 37.426,
+      lon: -121.9736,
+      city: "San Jose",
+      provider: "census",
+    });
+    // Second call: cached, no request.
+    expect(await reverseGeocodeCity(37.42601, -121.97359, cache)).toBe("San Jose");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses a census-designated place for unincorporated towns", async () => {
+    const { cache } = memoryCache();
+    fetchMock.mockResolvedValueOnce(json(place("Census Designated Places", "Castro Valley")));
+    expect(await reverseGeocodeCity(37.6954, -122.0772, cache)).toBe("Castro Valley");
+  });
+
+  it("falls back to Nominatim reverse when Census has no place", async () => {
+    const { cache } = memoryCache();
+    fetchMock
+      .mockResolvedValueOnce(json({ result: { geographies: {} } }))
+      .mockResolvedValueOnce(json({ address: { town: "SUNOL" } }));
+    expect(await reverseGeocodeCity(37.59, -121.88, cache)).toBe("Sunol");
+    const [nUrl, nInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const u = new URL(nUrl);
+    expect(u.host + u.pathname).toBe("nominatim.openstreetmap.org/reverse");
+    expect(u.searchParams.get("lat")).toBe("37.59");
+    expect((nInit.headers as Record<string, string>)["User-Agent"]).toMatch(/^DigitalHomeBot/);
+  });
+
+  it("caches a definitive miss, but not a network failure", async () => {
+    const { cache, store } = memoryCache();
+    fetchMock
+      .mockResolvedValueOnce(json({ result: { geographies: {} } }))
+      .mockResolvedValueOnce(json({ error: "Unable to geocode" }));
+    expect(await reverseGeocodeCity(1, 2, cache)).toBeNull();
+    expect(store.get("reverse:1.0000,2.0000")).toBeNull();
+    fetchMock.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(json({}));
+    expect(await reverseGeocodeCity(3, 4, cache)).toBeNull();
+    expect(store.has("reverse:3.0000,4.0000")).toBe(false);
   });
 });

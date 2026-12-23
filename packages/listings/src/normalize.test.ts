@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RawListing } from "@house/contracts";
-import { normalizeRaw, splitUnit } from "./normalize";
+import { normalizeCity, normalizeRaw, splitUnit } from "./normalize";
 
 const raw = (over: Partial<RawListing> = {}): RawListing => ({
   source: "craigslist",
@@ -84,5 +84,34 @@ describe("splitUnit", () => {
   });
   it("leaves a plain street alone", () => {
     expect(splitUnit("1 Main St")).toEqual({ street: "1 Main St", unit: null });
+  });
+});
+
+describe("normalizeCity (AGE-26)", () => {
+  it("title-cases one-case names and drops accents", () => {
+    expect(normalizeCity("SAN JOSE")).toBe("San Jose");
+    expect(normalizeCity("  san   josé ")).toBe("San Jose");
+    expect(normalizeCity("San José")).toBe("San Jose");
+    expect(normalizeCity("south san francisco")).toBe("South San Francisco");
+  });
+
+  it("keeps deliberate mixed case and gives null for nothing", () => {
+    expect(normalizeCity("McKinleyville")).toBe("McKinleyville");
+    expect(normalizeCity("  ")).toBeNull();
+    expect(normalizeCity(null)).toBeNull();
+  });
+
+  it("is applied to a posting's city", () => {
+    expect(normalizeRaw(raw({ address: { city: "San José" } })).city).toBe("San Jose");
+  });
+});
+
+describe("normalizeRaw counts (AGE-26)", () => {
+  it("keeps half baths and a studio's 0 bedrooms, unflagged", () => {
+    const n = normalizeRaw(raw({ beds: 0, baths: 1.5 }));
+    expect(n).toMatchObject({ beds: 0, baths: 1.5 });
+    expect(n.flags).not.toContain("beds_unknown");
+    expect(n.flags).not.toContain("baths_unknown");
+    expect(normalizeRaw(raw({ beds: "0", baths: "2.5" }))).toMatchObject({ beds: 0, baths: 2.5 });
   });
 });

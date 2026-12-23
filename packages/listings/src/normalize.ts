@@ -22,6 +22,18 @@ function parseSqft(v: RawListing["sqft"]): number | null {
   return Number.isFinite(n) && n >= 0 && v.trim() !== "" ? n : null;
 }
 
+/**
+ * A city name as shown and filtered on (AGE-26): spaces squashed, accents dropped
+ * ("San José" -> "San Jose", the spelling the city filter and most sources use), and an
+ * all-caps or all-lowercase name title-cased. Deliberate mixed case ("McKinleyville") stays.
+ */
+export function normalizeCity(s: string | null | undefined): string | null {
+  const t = s?.normalize("NFD").replace(/\p{M}/gu, "").replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  if (t !== t.toUpperCase() && t !== t.toLowerCase()) return t;
+  return t.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (_, sep: string, c: string) => sep + c.toUpperCase());
+}
+
 /** Turn untrusted scraper output into a clean posting. Missing data becomes null plus a flag. */
 export function normalizeRaw(raw: RawListing): NormalizedPosting {
   const price = parsePrice(raw.priceText);
@@ -63,7 +75,7 @@ export function normalizeRaw(raw: RawListing): NormalizedPosting {
     sqft: parseSqft(raw.sqft),
     street,
     unit,
-    city: clean(raw.address?.city),
+    city: normalizeCity(raw.address?.city),
     region: clean(raw.address?.region),
     postal: clean(raw.address?.postal),
     location,

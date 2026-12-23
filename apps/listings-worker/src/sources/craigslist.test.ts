@@ -106,6 +106,21 @@ describe("parseSearchPage", () => {
     expect(out.skipped).toBe(1);
   });
 
+  it("keeps JSON-LD baths only when exact: 2+ may be a rounded-up half bath (AGE-26)", () => {
+    const ld = JSON.stringify({
+      itemListElement: [
+        { position: "0", item: { name: "A", numberOfBathroomsTotal: 1 } },
+        { position: "1", item: { name: "B", numberOfBathroomsTotal: 2 } },
+      ],
+    });
+    const li = (t: string) =>
+      `<li class="cl-static-search-result" title="${t}"><a href="https://www.craigslist.org/view/d/x/${t}"><div class="title">${t}</div></a></li>`;
+    const out = parseSearchPage(`<script id="ld_searchpage_results">${ld}</script><ol>${li("A")}${li("B")}</ol>`).listings;
+    expect(out[0]).toMatchObject({ baths: 1 });
+    expect(out[1]!.baths).toBeNull();
+    expect(out[1]!.raw).toMatchObject({ ldBaths: 2 });
+  });
+
   it("keeps a result whose JSON-LD is missing, without coordinates", () => {
     const html = `<ol><li class="cl-static-search-result" title="T"><a href="https://www.craigslist.org/view/d/x/abc123"><div class="title">T</div><div class="details"><div class="price">$1,000</div><div class="location">here</div></div></a></li></ol>`;
     const out = parseSearchPage(html).listings;
@@ -245,6 +260,31 @@ describe("parseDetailPage", () => {
 
   it("returns the base unchanged for an empty page", () => {
     expect(parseDetailPage("<html></html>", base)).toEqual(base);
+  });
+
+  // AGE-26: JSON-LD rounds half baths up ("2BR / 1.5Ba" has numberOfBathroomsTotal 2)
+  // and leaves numberOfBedrooms out for a studio ("0BR / 1Ba"). The "NBR / NBa" line is exact.
+  it("reads half baths from the BR/Ba line, over a rounded JSON-LD or search-page value", () => {
+    const html = fixture("craigslist-detail-half-bath.html");
+    expect(parseDetailPage(html, base)).toMatchObject({ beds: 2, baths: 1.5 });
+    expect(parseDetailPage(html, { ...base, beds: 2, baths: 2 })).toMatchObject({ beds: 2, baths: 1.5 });
+  });
+
+  it("reads a studio (0BR) as 0 bedrooms", () => {
+    const out = parseDetailPage(fixture("craigslist-detail-studio.html"), base);
+    expect(out).toMatchObject({ beds: 0, baths: 1, sqft: 540 });
+  });
+
+  it("takes the city and region from the page when the listing has none", () => {
+    const html = fixture("craigslist-detail-city.html");
+    expect(parseDetailPage(html, base).address).toMatchObject({
+      street: "755 E. Capitol Ave.",
+      city: "San Jose",
+      region: "CA",
+      postal: "95131",
+    });
+    const named = { ...base, address: { city: "Milpitas" } };
+    expect(parseDetailPage(html, named).address?.city).toBe("Milpitas");
   });
 });
 

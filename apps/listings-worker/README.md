@@ -15,6 +15,8 @@ pnpm listings ingest --skip zillow --reason "blocked by captcha"
 pnpm listings backfill-details [--limit 100] [--source craigslist]
 pnpm listings backfill-details --units-since 2026-12-23T09:46:53Z   # only units made since then
 pnpm listings backfill-details --missing-facts [--limit N]   # read pages of postings with no sourced beds, photos or not (AGE-24)
+pnpm listings backfill-details --recheck-counts [--limit N]   # re-read pages whose beds/baths may be wrong, correct them (AGE-26)
+pnpm listings fill-cities [--dry-run] [--limit N]   # city from the map pin for units with none; no listing site (AGE-26)
 pnpm listings dedupe [--dry-run] [--limit 50] [--exclude <unitId,unitId>]
 pnpm listings backfill-facts [--limit N]   # fill postings' own facts from stored data, no network
 pnpm listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]
@@ -65,6 +67,17 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   values. Ingest and `backfill-details` store structured facts the same way (beds/baths
   read from a title never); `facts_source` records where each came from. A structured
   value replaces one of unknown source and is never overwritten by null or a title.
+- **Beds/baths and city** (AGE-26). Craigslist's JSON-LD rounds half baths up (an ad
+  saying "2BR / 1.5Ba" carries `numberOfBathroomsTotal: 2`) and leaves out a studio's 0
+  bedrooms, so the detail page's "2BR / 1.5Ba" line wins over it and over the search page,
+  and a search-page JSON-LD bath count of 2 or more is not used (kept in `raw.ldBaths`).
+  `backfill-details --recheck-counts` re-reads the pages of postings whose counts may be
+  wrong (beds or baths unknown, or 2+ whole baths; not gone), overwrites the posting's
+  beds/baths with the page's and corrects the unit where it was unknown or the rounded-up
+  half; it marks each posting (`raw.countsChecked`) so a rerun skips it. A posting with a
+  pin and no city gets the city the pin lies in (Census, Nominatim fallback, cached by
+  rounded pin) at ingest, but the address fingerprint keeps the ad's own locality;
+  `fill-cities` does the same for stored units (a dry run looks up but writes nothing).
 - **split** (AGE-23, AGE-24) re-checks every unit holding 2+ postings for unrelated ads.
   The anchor is the oldest posting with the most data; every other posting must match the
   anchor (or the anchor of a group formed so far) under the current `matchScore`; a

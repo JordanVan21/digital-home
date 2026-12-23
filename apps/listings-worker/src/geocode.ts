@@ -1,3 +1,5 @@
+import { normalizeCity } from "@house/listings";
+
 /**
  * Keyless geocoder: US Census one-line address first, Nominatim (OSM) fallback.
  * Results, including "no match", are cached by normalised query text. A network
@@ -34,8 +36,6 @@ export function normalizeGeocodeQuery(q: string): string {
   return q.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-const titleCase = (s: string) =>
-  s.toLowerCase().replace(/\b\p{L}/gu, (c) => c.toUpperCase());
 
 /** "answered" with a hit/null, or "failed" when the provider could not be reached. */
 type Outcome = { failed: false; hit: GeocodeHit | null } | { failed: true };
@@ -73,7 +73,7 @@ async function viaCensus(q: string): Promise<Outcome> {
       hit: {
         lat: y,
         lon: x,
-        city: city ? titleCase(city) : null,
+        city: normalizeCity(city),
         provider: "census",
       },
     };
@@ -82,15 +82,20 @@ async function viaCensus(q: string): Promise<Outcome> {
   }
 }
 
-async function viaNominatim(q: string): Promise<Outcome> {
-  const url =
-    "https://nominatim.openstreetmap.org/search" +
-    `?q=${encodeURIComponent(q)}&format=jsonv2&addressdetails=1&limit=1&countrycodes=us`;
+/** Wait for this caller's Nominatim slot (at most one request per second, process-wide). */
+async function nominatimTurn(): Promise<void> {
   // Reserve the slot synchronously so concurrent callers queue behind each other.
   const now = Date.now();
   const start = Math.max(now, nextNominatimSlot);
   nextNominatimSlot = start + NOMINATIM_MIN_INTERVAL_MS;
   if (start > now) await sleep(start - now);
+}
+
+async function viaNominatim(q: string): Promise<Outcome> {
+  const url =
+    "https://nominatim.openstreetmap.org/search" +
+    `?q=${encodeURIComponent(q)}&format=jsonv2&addressdetails=1&limit=1&countrycodes=us`;
+  await nominatimTurn();
   try {
     const body = (await getJson(url, {
       "User-Agent": NOMINATIM_USER_AGENT,
@@ -110,7 +115,7 @@ async function viaNominatim(q: string): Promise<Outcome> {
       hit: {
         lat,
         lon,
-        city: a?.city ?? a?.town ?? a?.village ?? null,
+        city: normalizeCity(a?.city ?? a?.town ?? a?.village),
         provider: "nominatim",
       },
     };
@@ -157,5 +162,74 @@ export async function geocode(
   }
   // Only a definitive "no match" from both providers is worth remembering.
   if (!census.failed && !nominatim.failed) await safeSet(cache, q, null);
+  return null;
+}
+
+/** Cache key of a reverse lookup: the pin rounded to 4 decimals (about 11 m). */
+export const reverseGeocodeKey = (lat: number, lon: number) =>
+  `reverse:${lat.toFixed(4)},${lon.toFixed(4)}`;
+
+type CityOutcome = { failed: false; city: string | null } | { failed: true };
+
+type CensusPlace = { BASENAME?: string };
+
+/** Census: the incorporated place (city/town) at the pin, else the census-designated place. */
+async function reverseViaCensus(lat: number, lon: number): Promise<CityOutcome> {
+  const url =
+    "https://geocoding.geo.census.gov/geocoder/geographies/coordinates" +
+    `?x=${lon}&y=${lat}&benchmark=Public_AR_Current&vintage=Current_Current` +
+    `&layers=${encodeURIComponent("Incorporated Places,Census Designated Places")}&format=json`;
+  try {
+    const body = (await getJson(url)) as {
+      result?: { geographies?: Record<string, CensusPlace[] | undefined> };
+    };
+    const g = body.result?.geographies ?? {};
+    const name =
+      g["Incorporated Places"]?.[0]?.BASENAME ??
+      g["Census Designated Places"]?.[0]?.BASENAME;
+    return { failed: false, city: normalizeCity(name) };
+  } catch {
+    return { failed: true };
+  }
+}
+
+async function reverseViaNominatim(lat: number, lon: number): Promise<CityOutcome> {
+  const url =
+    "https://nominatim.openstreetmap.org/reverse" +
+    `?lat=${lat}&lon=${lon}&format=jsonv2&zoom=10&addressdetails=1`;
+  await nominatimTurn();
+  try {
+    const body = (await getJson(url, { "User-Agent": NOMINATIM_USER_AGENT })) as {
+      address?: { city?: string; town?: string; village?: string; hamlet?: string };
+    };
+    const a = body.address;
+    return { failed: false, city: normalizeCity(a?.city ?? a?.town ?? a?.village ?? a?.hamlet) };
+  } catch {
+    return { failed: true };
+  }
+}
+
+/**
+ * The city a map pin lies in (AGE-26), for units whose ads name no city: Census first,
+ * Nominatim fallback, cached in the geocode cache by rounded pin. As with `geocode`, a
+ * definitive "no city" is cached and a provider failure is not.
+ */
+export async function reverseGeocodeCity(
+  lat: number,
+  lon: number,
+  cache: GeocodeCache,
+): Promise<string | null> {
+  const key = reverseGeocodeKey(lat, lon);
+  const cached = await safeGet(cache, key);
+  if (cached !== undefined) return cached?.city ?? null;
+  const census = await reverseViaCensus(lat, lon);
+  const answer =
+    !census.failed && census.city ? census : await reverseViaNominatim(lat, lon);
+  if (!answer.failed && answer.city) {
+    const provider = answer === census ? "census" : "nominatim";
+    await safeSet(cache, key, { lat, lon, city: answer.city, provider });
+    return answer.city;
+  }
+  if (!census.failed && !answer.failed) await safeSet(cache, key, null);
   return null;
 }
