@@ -63,6 +63,15 @@ describe("normalizeRaw", () => {
   });
 });
 
+describe("titleDerived (AGE-24)", () => {
+  it("names the counts read from the title, not from structured data", () => {
+    const t = normalizeRaw(raw({ title: "Sunny 2 BR 1 BA", beds: null, baths: 3 }));
+    expect(t).toMatchObject({ beds: 2, baths: 3, titleDerived: ["beds"] });
+    expect(normalizeRaw(raw({ title: "x", beds: 1, baths: 1 })).titleDerived).toBeUndefined();
+    expect(normalizeRaw(raw({ title: "2 BR 1 BA", beds: null, baths: null })).titleDerived).toEqual(["beds", "baths"]);
+  });
+});
+
 describe("splitUnit", () => {
   it.each([
     ["1 Main St Apt 5", "1 Main St", "5"],

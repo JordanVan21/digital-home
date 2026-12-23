@@ -167,6 +167,17 @@ describe("ingestListing", () => {
     });
   });
 
+  it("beds/baths read from the title are not stored on the posting, and never replace structured ones (AGE-24)", async () => {
+    const ctx = makeCtx();
+    const raw = rawListing({ title: "Sunny 3 BR 2 BA", beds: null, baths: null });
+    await ingestListing(raw, ctx);
+    expect(ctx.repo.inspect().postings[0]).toMatchObject({ beds: null, baths: null, factsSource: { sqft: "structured" } });
+    // A page then gives structured counts; a later title-only sighting must not undo them.
+    await ingestListing({ ...raw, beds: 2, baths: 1 }, ctx);
+    await ingestListing(raw, ctx);
+    expect(ctx.repo.inspect().postings[0]).toMatchObject({ beds: 2, baths: 1 });
+  });
+
   it("a score-merged posting keeps its own facts apart from the unit's (AGE-24)", async () => {
     const ctx = makeCtx();
     ctx.hashPhoto.mockResolvedValue(0xf00dn);

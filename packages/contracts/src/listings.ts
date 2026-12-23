@@ -109,6 +109,8 @@ export const NormalizedPostingSchema = z.object({
   postedAt: z.string().nullable(),
   flags: z.array(ListingFlagSchema),
   raw: z.unknown(),
+  /** Which of beds/baths were read from the title, not from structured data (AGE-24: never stored as the posting's own facts). */
+  titleDerived: z.array(z.enum(["beds", "baths"])).optional(),
 });
 export type NormalizedPosting = z.infer<typeof NormalizedPostingSchema>;
 

@@ -4,7 +4,7 @@ import type {
   NormalizedPosting,
   SearchCriteria,
 } from "@house/contracts";
-import { haversineMiles, type PostingFacts, type UnitCandidate } from "@house/listings";
+import { haversineMiles, structuredFacts, type PostingFacts, type UnitCandidate } from "@house/listings";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { GeocodeCache, GeocodeHit } from "./geocode";
 
@@ -88,6 +88,8 @@ export type StoredFacts = PostingFacts & { photoHash: bigint | null };
 
 /** A posting as stored, with the facts it keeps of its own (null where the ad did not say). */
 export type StoredPosting = StoredFacts & {
+  /** Where each stored fact came from (beds, baths, sqft, street, unit, pin, photo_hash); a missing key means unknown. */
+  factsSource: Record<string, string>;
   id: string;
   unitId: string;
   source: ListingSource;
@@ -99,13 +101,6 @@ export type StoredPosting = StoredFacts & {
   flags: string[];
   raw: unknown;
   firstSeenAt: Date;
-};
-
-/** A posting `backfill-facts` may fill, with its unit's own values and how many postings the unit holds. */
-export type PostingToFill = {
-  posting: StoredPosting;
-  unit: PostingFacts & { primaryPhoto: string | null; photoHash: bigint | null };
-  unitPostings: number;
 };
 
 /** A unit the split pass re-checks, with its postings oldest first. */
@@ -142,7 +137,8 @@ export interface ListingRepository {
    * Insert or refresh a posting. An empty `photos` never replaces stored photos, and a
    * null price never replaces a stored one (nor flags it unknown). The ad's own facts
    * (beds, baths, size, street, unit, pin, and the first photo's hash when given) are
-   * stored as well, and a null never replaces a known value (AGE-24).
+   * stored as well, and a null never replaces a known value (AGE-24). Only structured
+   * facts are kept: beds/baths read from the title (`p.titleDerived`) are not.
    */
   upsertPosting(
     unitId: string,
@@ -213,12 +209,16 @@ export interface ListingRepository {
   /** Every posting of a unit, oldest first. */
   postingsOfUnit(unitId: string): Promise<StoredPosting[]>;
   /**
-   * Real postings still missing one of their own facts (beds, baths, size, street, pin,
-   * photo hash), in id order, with their unit's values; `limit` caps how many.
+   * Real postings still missing one of their own facts (beds, baths, size, street, pin),
+   * in id order; `limit` caps how many.
    */
-  postingsMissingFacts(opts?: { limit?: number }): Promise<PostingToFill[]>;
-  /** Fill (never overwrite) a posting's missing facts; returns the columns filled. */
-  fillPostingFacts(postingId: string, facts: Partial<StoredFacts>): Promise<string[]>;
+  postingsMissingFacts(opts?: { limit?: number }): Promise<StoredPosting[]>;
+  /**
+   * Store structured facts a backfill found, atomically: a fact is set when the posting
+   * has none or only one of unknown source, and recorded as coming from `source`. A
+   * known, sourced value stays. Returns the columns written ('lat' and 'lon' together).
+   */
+  fillPostingFacts(postingId: string, facts: Partial<StoredFacts>, source: string): Promise<string[]>;
   /** Non-fixture units that hold postings but have no search match (e.g. an interrupted split). */
   unitsWithoutMatches(): Promise<DedupeUnit[]>;
   /** Overwrite the unit's beds and/or baths; a null leaves that one as it is. */
@@ -300,7 +300,7 @@ const toDedupeUnit = (r: DedupeRow): DedupeUnit => ({
   firstSeenAt: new Date(r.first_seen_at),
 });
 
-const POSTING_FACT_COLS = "beds, baths, sqft, street, unit, lat, lon, photo_hash::text";
+const POSTING_FACT_COLS = "beds, baths, sqft, street, unit, lat, lon, photo_hash::text, facts_source";
 type PostingFactRow = {
   beds: number | string | null;
   baths: number | string | null;
@@ -310,6 +310,7 @@ type PostingFactRow = {
   lat: number | null;
   lon: number | null;
   photo_hash: string | null;
+  facts_source: Record<string, string> | null;
 };
 const toFacts = (r: PostingFactRow): StoredFacts => ({
   beds: num(r.beds),
@@ -348,23 +349,33 @@ const toStoredPosting = (r: StoredPostingRow): StoredPosting => ({
   flags: r.flags ?? [],
   raw: r.raw,
   firstSeenAt: new Date(r.first_seen_at),
+  factsSource: r.facts_source ?? {},
   ...toFacts(r),
 });
 
-/** The columns a posting write sets: only known facts, so a null never erases a stored value. */
-function factColumns(p: NormalizedPosting, photoHash: bigint | null | undefined): Record<string, unknown> {
+/** The fact columns a sighting sets: only known, structured facts, so a null never erases a stored value. */
+function factColumns(p: NormalizedPosting, photoHash: bigint | null | undefined) {
+  const f = structuredFacts(p);
   const cols: Record<string, unknown> = {
-    beds: p.beds,
-    baths: p.baths,
-    sqft: p.sqft,
-    street: p.street,
-    unit: p.unit,
-    lat: p.location?.lat ?? null,
-    lon: p.location?.lon ?? null,
+    beds: f.beds,
+    baths: f.baths,
+    sqft: f.sqft,
+    street: f.street,
+    unit: f.unit,
+    lat: f.lat,
+    lon: f.lon,
     photo_hash: photoHash == null ? null : hashToWire(photoHash),
   };
-  return Object.fromEntries(Object.entries(cols).filter(([, v]) => v !== null));
+  const known = Object.fromEntries(Object.entries(cols).filter(([, v]) => v !== null));
+  // Source keys: a pin's lat and lon are one fact.
+  const keys = Object.keys(known).map((k) => (k === "lat" || k === "lon" ? "pin" : k));
+  return { columns: known, sourceKeys: [...new Set(keys)] };
 }
+/** `prev` sources with every key just written marked as structured. */
+const withSources = (prev: Record<string, string> | null | undefined, keys: string[]) => ({
+  ...(prev ?? {}),
+  ...Object.fromEntries(keys.map((k) => [k, "structured"])),
+});
 
 function ok<T>(res: {
   data: T;
@@ -645,13 +656,14 @@ export function createSupabaseRepository(
         await retry("upsertPosting", () =>
           db
             .from("listing_postings")
-            .select("price_cents")
+            .select("price_cents, facts_source")
             .eq("source", p.source)
             .eq("source_listing_id", p.sourceListingId)
             .maybeSingle(),
         ),
       );
       const price: number | null = p.priceCents ?? prev?.price_cents ?? null;
+      const facts = factColumns(p, photoHash);
       const row = must(
         await retry("upsertPosting", () =>
           db
@@ -671,7 +683,10 @@ export function createSupabaseRepository(
                 flags: keptPriceFlags(p, price),
                 raw: p.raw ?? null,
                 last_seen_at: new Date().toISOString(),
-                ...factColumns(p, photoHash),
+                ...facts.columns,
+                ...(facts.sourceKeys.length > 0
+                  ? { facts_source: withSources(prev?.facts_source as Record<string, string> | null, facts.sourceKeys) }
+                  : {}),
               },
               { onConflict: "source,source_listing_id" },
             )
@@ -1059,9 +1074,7 @@ export function createSupabaseRepository(
               .select(`${STORED_POSTING_COLS}, listing_units!inner(is_fixture)`)
               .eq("listing_units.is_fixture", false)
               .neq("source", "fixture")
-              .or(
-                "beds.is.null,baths.is.null,sqft.is.null,street.is.null,lat.is.null,photo_hash.is.null",
-              )
+              .or("beds.is.null,baths.is.null,sqft.is.null,street.is.null,lat.is.null")
               .order("id", { ascending: true })
               .range(from, to),
           ),
@@ -1069,81 +1082,27 @@ export function createSupabaseRepository(
         rows.push(...batch);
         if (batch.length < to - from + 1) break;
       }
-      // The units' own values, and how many postings each holds.
-      const unitIds = [...new Set(rows.map((r) => r.unit_id))];
-      const unitRows = new Map<string, CandidateRow & { primary_photo: string | null }>();
-      const counts = new Map<string, number>();
-      for (let i = 0; i < unitIds.length; i += 100) {
-        const ids = unitIds.slice(i, i + 100);
-        const units = ok(
-          await retry("postingsMissingFacts", () =>
-            db.from("listing_units").select(`${CANDIDATE_COLS}, primary_photo`).in("id", ids),
-          ),
-        ) as unknown as (CandidateRow & { primary_photo: string | null })[];
-        for (const u of units) unitRows.set(u.id, u);
-        for (let from = 0; ; from += PAGE) {
-          const batch = ok(
-            await retry("postingsMissingFacts", () =>
-              db
-                .from("listing_postings")
-                .select("id, unit_id")
-                .in("unit_id", ids)
-                .order("id", { ascending: true })
-                .range(from, from + PAGE - 1),
-            ),
-          ) as unknown as { unit_id: string }[];
-          for (const r of batch) counts.set(r.unit_id, (counts.get(r.unit_id) ?? 0) + 1);
-          if (batch.length < PAGE) break;
-        }
-      }
-      return rows.map((r) => {
-        const u = unitRows.get(r.unit_id)!;
-        return {
-          posting: toStoredPosting(r),
-          unit: {
-            beds: num(u.beds),
-            baths: num(u.baths),
-            sqft: u.sqft,
-            street: u.street,
-            unit: u.unit,
-            lat: u.lat,
-            lon: u.lon,
-            primaryPhoto: u.primary_photo,
-            photoHash: hashFromWire(u.photo_hash),
-          },
-          unitPostings: counts.get(r.unit_id) ?? 0,
-        };
-      });
+      return rows.map(toStoredPosting);
     },
 
-    async fillPostingFacts(postingId, f) {
-      const cur = ok(
-        await retry("fillPostingFacts", () =>
-          db
-            .from("listing_postings")
-            .select(POSTING_FACT_COLS)
-            .eq("id", postingId)
-            .single(),
-        ),
-      ) as unknown as PostingFactRow;
-      const patch: Record<string, unknown> = {};
-      const fill = (col: keyof PostingFactRow, v: unknown) => {
-        if (cur[col] === null && v !== null && v !== undefined) patch[col] = v;
+    async fillPostingFacts(postingId, f, source) {
+      const facts = {
+        beds: f.beds ?? null,
+        baths: f.baths ?? null,
+        sqft: f.sqft ?? null,
+        street: f.street ?? null,
+        unit: f.unit ?? null,
+        lat: f.lat ?? null,
+        lon: f.lon ?? null,
+        photo_hash: f.photoHash == null ? null : hashToWire(f.photoHash),
       };
-      for (const k of ["beds", "baths", "sqft", "street", "unit"] as const) fill(k, f[k]);
-      if (cur.lat === null && cur.lon === null && f.lat != null && f.lon != null) {
-        patch.lat = f.lat;
-        patch.lon = f.lon;
-      }
-      fill("photo_hash", f.photoHash == null ? null : hashToWire(f.photoHash));
-      const cols = Object.keys(patch);
-      if (cols.length === 0) return [];
-      ok(
+      const given = Object.fromEntries(Object.entries(facts).filter(([, v]) => v !== null));
+      if (Object.keys(given).length === 0) return [];
+      return ok(
         await retry("fillPostingFacts", () =>
-          db.from("listing_postings").update(patch).eq("id", postingId),
+          db.rpc("fill_posting_facts", { p_id: postingId, p_facts: given, p_source: source }),
         ),
-      );
-      return cols;
+      ) as string[];
     },
 
     async movePostings(fromUnitId, toUnitId, postingIds) {
@@ -1266,6 +1225,7 @@ type MemUnit = {
   lastSeenAt: number;
 };
 type MemPosting = StoredFacts & {
+  factsSource: Record<string, string>;
   id: string;
   unitId: string;
   source: ListingSource;
@@ -1367,6 +1327,7 @@ export function createMemoryRepository(
       lat: p.lat,
       lon: p.lon,
       photoHash: p.photoHash,
+      factsSource: { ...p.factsSource },
     };
   };
 
@@ -1542,16 +1503,24 @@ export function createMemoryRepository(
         priceCents: price,
         firstSeenAt: existing?.firstSeenAt ?? now().getTime(),
         lastSeenAt: now().getTime(),
-        // A null never replaces a known fact (AGE-24).
-        beds: p.beds ?? existing?.beds ?? null,
-        baths: p.baths ?? existing?.baths ?? null,
-        sqft: p.sqft ?? existing?.sqft ?? null,
-        street: p.street ?? existing?.street ?? null,
-        unit: p.unit ?? existing?.unit ?? null,
-        lat: p.location?.lat ?? existing?.lat ?? null,
-        lon: p.location?.lon ?? existing?.lon ?? null,
-        photoHash:
-          photoHash == null ? (existing?.photoHash ?? null) : BigInt.asUintN(64, photoHash),
+        // Structured facts only; a null never replaces a known one (AGE-24).
+        ...(() => {
+          const f = factColumns(p, photoHash);
+          const c = f.columns;
+          const old = existing;
+          return {
+            beds: (c.beds as number | undefined) ?? old?.beds ?? null,
+            baths: (c.baths as number | undefined) ?? old?.baths ?? null,
+            sqft: (c.sqft as number | undefined) ?? old?.sqft ?? null,
+            street: (c.street as string | undefined) ?? old?.street ?? null,
+            unit: (c.unit as string | undefined) ?? old?.unit ?? null,
+            lat: (c.lat as number | undefined) ?? old?.lat ?? null,
+            lon: (c.lon as number | undefined) ?? old?.lon ?? null,
+            photoHash:
+              photoHash == null ? (old?.photoHash ?? null) : BigInt.asUintN(64, photoHash),
+            factsSource: withSources(old?.factsSource, f.sourceKeys),
+          };
+        })(),
       });
       return { postingId: id, priceChanged };
     },
@@ -1753,57 +1722,44 @@ export function createMemoryRepository(
     },
 
     async postingsMissingFacts(opts = {}) {
-      const out: PostingToFill[] = [];
+      const out: StoredPosting[] = [];
       const byId = [...postings.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
       for (const p of byId) {
         if (out.length >= (opts.limit ?? Infinity)) break;
-        const u = units.get(p.unitId)!;
-        if (p.source === "fixture" || fixtureUnits.has(u.id)) continue;
-        if (
-          p.beds !== null && p.baths !== null && p.sqft !== null &&
-          p.street !== null && p.lat !== null && p.photoHash !== null
-        )
-          continue;
-        out.push({
-          posting: stored(p),
-          unit: {
-            beds: u.beds,
-            baths: u.baths,
-            sqft: u.sqft,
-            street: u.street,
-            unit: u.unit,
-            lat: u.lat,
-            lon: u.lon,
-            primaryPhoto: u.primaryPhoto,
-            photoHash: u.photoHash,
-          },
-          unitPostings: [...postings.values()].filter((x) => x.unitId === u.id).length,
-        });
+        if (p.source === "fixture" || fixtureUnits.has(p.unitId)) continue;
+        if (p.beds !== null && p.baths !== null && p.sqft !== null && p.street !== null && p.lat !== null) continue;
+        out.push(stored(p));
       }
       return out;
     },
 
-    async fillPostingFacts(postingId, f) {
+    async fillPostingFacts(postingId, f, source) {
       const p = postings.get(postingId);
       if (!p) throw new Error(`unknown posting ${postingId}`);
-      const filled: string[] = [];
-      const fill = <K extends "beds" | "baths" | "sqft" | "street" | "unit">(k: K) => {
-        if (p[k] === null && f[k] != null) {
-          p[k] = f[k] as never;
-          filled.push(k);
+      const written: string[] = [];
+      // Set when null or of unknown source, as the Postgres function does.
+      const open = (key: string, cur: unknown) => cur === null || p.factsSource[key] === undefined;
+      const set = (key: string, col: "beds" | "baths" | "sqft" | "street" | "unit") => {
+        const v = f[col];
+        if (v != null && open(key, p[col])) {
+          (p as Record<string, unknown>)[col] = v;
+          p.factsSource[key] = source;
+          written.push(col);
         }
       };
-      for (const k of ["beds", "baths", "sqft", "street", "unit"] as const) fill(k);
-      if (p.lat === null && p.lon === null && f.lat != null && f.lon != null) {
+      for (const k of ["beds", "baths", "sqft", "street", "unit"] as const) set(k, k);
+      if (f.lat != null && f.lon != null && ((p.lat === null && p.lon === null) || p.factsSource.pin === undefined)) {
         p.lat = f.lat;
         p.lon = f.lon;
-        filled.push("lat", "lon");
+        p.factsSource.pin = source;
+        written.push("lat", "lon");
       }
-      if (p.photoHash === null && f.photoHash != null) {
+      if (f.photoHash != null && open("photo_hash", p.photoHash)) {
         p.photoHash = BigInt.asUintN(64, f.photoHash);
-        filled.push("photo_hash");
+        p.factsSource.photo_hash = source;
+        written.push("photo_hash");
       }
-      return filled;
+      return written;
     },
 
     async movePostings(fromUnitId, toUnitId, postingIds) {

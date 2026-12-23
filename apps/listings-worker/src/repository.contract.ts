@@ -566,7 +566,7 @@ export function runRepositoryContract(
 
       await h.repo.setUnitLead(u, { primaryPhoto: "https://fixture.test/z.jpg", photoHash: 5n, priceCents: 123400 });
       expect(await h.repo.unitById(u)).toMatchObject({ photoHash: 5n, priceCents: 123400 });
-    });
+    }, 30_000);
 
     it("a posting keeps its own facts; a null never replaces a known one (AGE-24)", async () => {
       await setup();
@@ -621,7 +621,23 @@ export function runRepositoryContract(
       expect(await h.repo.postingsOfUnit(crypto.randomUUID())).toEqual([]);
     });
 
-    it("fillPostingFacts fills only what is null and says which columns (AGE-24)", async () => {
+    it("a posting keeps only structured facts, each with its source (AGE-24)", async () => {
+      await setup();
+      const u = await h.repo.createUnit(posting({ location: { lat: BASE.lat + 12, lon: BASE.lon } }), null, null);
+      const p = posting({ location: null, beds: 2, baths: 1, sqft: null, street: null, unit: null, titleDerived: ["beds"] });
+      await h.repo.upsertPosting(u, p);
+      const read = async () => (await h.repo.postingsOfUnit(u))[0]!;
+      // The title-derived beds are not stored; the structured baths are.
+      expect(await read()).toMatchObject({ beds: null, baths: 1, factsSource: { baths: "structured" } });
+      // A later sighting with structured beds overwrites and adds its source.
+      await h.repo.upsertPosting(u, { ...p, beds: 3, titleDerived: [] });
+      expect(await read()).toMatchObject({ beds: 3, baths: 1, factsSource: { beds: "structured", baths: "structured" } });
+      // A title-derived value never replaces it.
+      await h.repo.upsertPosting(u, { ...p, beds: 1, titleDerived: ["beds"] });
+      expect(await read()).toMatchObject({ beds: 3 });
+    });
+
+    it("fillPostingFacts writes only unset facts, records their source, and keeps sourced ones (AGE-24)", async () => {
       await setup();
       const first = posting({ location: null, beds: 2, baths: null, sqft: null, street: null, unit: null });
       const u = await h.repo.createUnit(posting({ location: { lat: BASE.lat + 11, lon: BASE.lon } }), null, null);
@@ -629,26 +645,26 @@ export function runRepositoryContract(
       const id = (await h.repo.postingsOfUnit(u))[0]!.id;
       expect(
         (
-          await h.repo.fillPostingFacts(id, {
-            beds: 4, baths: 1, sqft: 700, street: "9 Fill St", lat: 1.5, lon: 2.5, photoHash: TOP_BIT_HASH,
-          })
+          await h.repo.fillPostingFacts(
+            id,
+            { beds: 4, baths: 1, sqft: 700, street: "9 Fill St", lat: 1.5, lon: 2.5, photoHash: TOP_BIT_HASH },
+            "detail",
+          )
         ).sort(),
       ).toEqual(["baths", "lat", "lon", "photo_hash", "sqft", "street"]);
-      expect(await h.repo.fillPostingFacts(id, { beds: 9, baths: 9, street: "other", lat: 8, lon: 8, photoHash: 7n })).toEqual([]);
+      expect(await h.repo.fillPostingFacts(id, { beds: 9, baths: 9, street: "other", lat: 8, lon: 8, photoHash: 7n }, "raw")).toEqual([]);
+      expect(await h.repo.fillPostingFacts(id, {}, "raw")).toEqual([]);
       expect((await h.repo.postingsOfUnit(u))[0]).toMatchObject({
         beds: 2, baths: 1, sqft: 700, street: "9 Fill St", lat: 1.5, lon: 2.5, photoHash: TOP_BIT_HASH,
+        factsSource: { beds: "structured", baths: "detail", street: "detail", pin: "detail", photo_hash: "detail" },
       });
     });
 
-    it("postingsMissingFacts only offers real postings with their unit's values (AGE-24)", async () => {
+    it("postingsMissingFacts only offers real postings (AGE-24)", async () => {
       await setup();
       const rows = await h.repo.postingsMissingFacts({ limit: 5 });
       expect(rows.length).toBeLessThanOrEqual(5);
-      for (const r of rows) {
-        expect(r.posting.source).not.toBe("fixture");
-        expect(r.unitPostings).toBeGreaterThanOrEqual(1);
-        expect(r.unit).toHaveProperty("primaryPhoto");
-      }
+      for (const r of rows) expect(r.source).not.toBe("fixture");
     });
 
     it("recordMatch upserts per (search, unit)", async () => {

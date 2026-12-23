@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NormalizedPosting } from "@house/contracts";
-import { bestMatch, hammingDistance, matchScore, sameStreet, SAME_UNIT_THRESHOLD, type UnitCandidate } from "./match";
+import { bestMatch, contradicts, hammingDistance, matchScore, sameStreet, SAME_UNIT_THRESHOLD, type UnitCandidate } from "./match";
 
 const P0 = { lat: 37.5485, lon: -121.9886 };
 /** Offset north by `m` metres. */
@@ -298,5 +298,27 @@ describe("sameStreet", () => {
     expect(sameStreet("123 main st", "123 main ave")).toBe(false);
     expect(sameStreet("123 main", "123 main oak")).toBe(false);
     expect(sameStreet("123", "123 st")).toBe(false); // a bare number is not a street
+  });
+});
+
+describe("contradicts (AGE-24)", () => {
+  const cand = (over: Partial<UnitCandidate> = {}): UnitCandidate => ({
+    id: "c", lat: null, lon: null, beds: null, baths: null, priceCents: null, sqft: null,
+    photoHash: null, street: null, unit: null, ...over,
+  });
+  const post = (over: Partial<NormalizedPosting> = {}) => basePosting(over);
+  it("missing facts never contradict", () => {
+    expect(contradicts(post({ beds: null, street: null }), null, cand({ beds: 2, street: "1 Oak St", photoHash: 5n }))).toBe(false);
+  });
+  it("known differing beds, baths, sizes, units, streets or clearly different photos do", () => {
+    expect(contradicts(post({ beds: 1 }), null, cand({ beds: 2 }))).toBe(true);
+    expect(contradicts(post({ baths: 1 }), null, cand({ baths: 2 }))).toBe(true);
+    expect(contradicts(post({ sqft: 500 }), null, cand({ sqft: 900 }))).toBe(true);
+    expect(contradicts(post({ unit: "2" }), null, cand({ unit: "3" }))).toBe(true);
+    expect(contradicts(post({ street: "2 Elm St" }), null, cand({ street: "1 Oak St" }))).toBe(true);
+    expect(contradicts(post(), 0n, cand({ photoHash: (1n << 40n) - 1n }))).toBe(true);
+  });
+  it("the same street, near sizes and similar photos do not", () => {
+    expect(contradicts(post({ street: "1 Oak", sqft: 880 }), 0n, cand({ street: "1 Oak St", sqft: 900, photoHash: 3n }))).toBe(false);
   });
 });

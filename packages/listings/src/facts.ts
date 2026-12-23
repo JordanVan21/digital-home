@@ -1,6 +1,6 @@
 import { hasHouseNumber, normalizeStreet, normalizeUnit } from "./fingerprint";
 import { sameStreet } from "./match";
-import { bedsBathsFromTitle, parseCount } from "./parse";
+import { parseCount } from "./parse";
 
 /** What one ad says about its apartment (AGE-24). Null where the ad does not say. */
 export type PostingFacts = {
@@ -177,30 +177,26 @@ export function factsFromRaw(raw: unknown): PostingFacts {
 }
 
 /**
- * Facts derivable without the network, filling only what `have` lacks: structured `raw`
- * data first, then the unit's own values when this is the unit's only posting
- * (`soleUnit`; the unit's values came from listing data), and last the title's beds/baths
- * (a title never overrides structured data).
+ * The facts a posting may keep as its own (AGE-24): only structured ones. Beds and baths
+ * read from the title are left out (they stay derivable from the stored title).
  */
-export function deriveFacts(input: {
-  have: PostingFacts;
-  raw: unknown;
-  title: string;
-  soleUnit: PostingFacts | null;
+export function structuredFacts(p: {
+  beds: number | null;
+  baths: number | null;
+  sqft: number | null;
+  street: string | null;
+  unit: string | null;
+  location: { lat: number; lon: number } | null;
+  titleDerived?: readonly ("beds" | "baths")[];
 }): PostingFacts {
-  const fromRaw = factsFromRaw(input.raw);
-  const titled = bedsBathsFromTitle(input.title);
-  const out = { ...input.have };
-  for (const f of ["beds", "baths", "sqft", "street", "unit"] as const) {
-    if (out[f] !== null) continue;
-    const title = f === "beds" || f === "baths" ? titled[f] : null;
-    (out as Record<string, unknown>)[f] = fromRaw[f] ?? input.soleUnit?.[f] ?? title;
-  }
-  // A map pin is a pair: both from one source.
-  if (out.lat === null || out.lon === null) {
-    const pin = [fromRaw, input.soleUnit].find((s) => s && s.lat !== null && s.lon !== null);
-    out.lat = pin?.lat ?? null;
-    out.lon = pin?.lon ?? null;
-  }
-  return out;
+  const titled = new Set(p.titleDerived ?? []);
+  return {
+    beds: titled.has("beds") ? null : p.beds,
+    baths: titled.has("baths") ? null : p.baths,
+    sqft: p.sqft,
+    street: p.street,
+    unit: p.unit,
+    lat: p.location?.lat ?? null,
+    lon: p.location?.lon ?? null,
+  };
 }

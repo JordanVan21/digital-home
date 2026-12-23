@@ -1,5 +1,5 @@
 import type { ListingSource, RawListing } from "@house/contracts";
-import { normalizeRaw } from "@house/listings";
+import { normalizeRaw, structuredFacts } from "@house/listings";
 import type { IngestContext } from "./ingest";
 import type { ListingRepository, PostingWithoutPhotos } from "./repository";
 import { DetailError, type SourceAdapter } from "./sources/types";
@@ -155,16 +155,12 @@ async function fillUnit(
   const photoHash = primaryPhoto ? await deps.hashPhoto(primaryPhoto) : null;
   const first = n.photos[0] ?? null;
   const postingHash = first && first === primaryPhoto ? photoHash : first ? await deps.hashPhoto(first) : null;
-  await deps.repo.fillPostingFacts(posting.id, {
-    beds: n.beds,
-    baths: n.baths,
-    sqft: n.sqft,
-    street: n.street,
-    unit: n.unit,
-    lat: n.location?.lat ?? null,
-    lon: n.location?.lon ?? null,
-    photoHash: postingHash,
-  });
+  // Only structured facts: beds/baths read from the title stay out (AGE-24).
+  await deps.repo.fillPostingFacts(
+    posting.id,
+    { ...structuredFacts(n), photoHash: postingHash },
+    "detail",
+  );
   return deps.repo.fillUnit(posting.unitId, {
     beds: n.beds,
     baths: n.baths,

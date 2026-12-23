@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  deriveFacts,
   emptyFacts,
   factsFromRaw,
   reconcileUnitFacts,
+  structuredFacts,
   unitFactsFromPostings,
   type PostingFacts,
 } from "./facts";
@@ -102,26 +102,16 @@ describe("factsFromRaw", () => {
   });
 });
 
-describe("deriveFacts", () => {
-  const base = { have: emptyFacts(), raw: null, title: "Nice 2BR 1BA" };
-  it("falls back to the title for beds and baths only", () => {
-    expect(deriveFacts({ ...base, soleUnit: null })).toMatchObject({ beds: 2, baths: 1, sqft: null });
-  });
-  it("prefers raw, then the sole unit's values, over the title", () => {
-    expect(deriveFacts({ ...base, raw: { beds: 3 }, soleUnit: f({ beds: 1, baths: 2, sqft: 700 }) })).toMatchObject({
-      beds: 3,
-      baths: 2,
-      sqft: 700,
+describe("structuredFacts", () => {
+  const p = { beds: 2, baths: 1, sqft: 900, street: "1 A St", unit: "3", location: { lat: 1, lon: 2 } };
+  it("keeps everything but title-derived beds and baths", () => {
+    expect(structuredFacts(p)).toEqual({ beds: 2, baths: 1, sqft: 900, street: "1 A St", unit: "3", lat: 1, lon: 2 });
+    expect(structuredFacts({ ...p, titleDerived: ["beds"] })).toMatchObject({ beds: null, baths: 1 });
+    expect(structuredFacts({ ...p, titleDerived: ["beds", "baths"], location: null })).toMatchObject({
+      beds: null,
+      baths: null,
+      lat: null,
+      lon: null,
     });
-  });
-  it("keeps what the posting already has and takes a pin as a pair", () => {
-    const out = deriveFacts({
-      have: f({ beds: 4, lat: 1, lon: 2 }),
-      raw: null,
-      title: "1BR",
-      soleUnit: f({ lat: 9, lon: 9 }),
-    });
-    expect(out).toMatchObject({ beds: 4, lat: 1, lon: 2 });
-    expect(deriveFacts({ ...base, soleUnit: f({ lat: 9, lon: 8 }) })).toMatchObject({ lat: 9, lon: 8 });
   });
 });

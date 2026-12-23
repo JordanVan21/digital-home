@@ -2,6 +2,7 @@ import { LISTING_FLAGS, type ListingFlag, type NormalizedPosting } from "@house/
 import {
   bedsBathsFromTitle,
   bestMatch,
+  contradicts,
   evaluateCriteria,
   hasHouseNumber,
   normalizeStreet,
@@ -144,7 +145,9 @@ function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting 
  * Re-check every unit holding 2+ postings for unrelated ads (AGE-23, AGE-24). The anchor
  * is the oldest posting with the most data; every other posting is re-checked with the
  * current matchScore against the anchor of each group so far (the unit's own group first)
- * and joins the best one it matches, else starts a group of its own. Each posting is
+ * and joins the best one it matches; one that matches none stays on the unit unless
+ * something it says contradicts the unit's anchor (missing facts are not a contradiction),
+ * in which case it starts a group of its own. Each posting is
  * judged on its own facts (beds, baths, size, street, unit, pin, photo hash) where it has
  * them; beds/baths fall back to its title and then to the unit's, the pin to the unit's,
  * and a missing photo hash is fetched. Each group after the first becomes a new unit built
@@ -276,12 +279,13 @@ export async function splitUnits(
     };
     for (const p of postings) {
       if (p === anchor) continue;
-      const best = bestMatch(
-        { ...asPosting(p, unit), ...rooms(p) },
-        hashes.get(p.id) ?? null,
-        groups.map((g, i) => asCandidate(g.anchor, i)),
-      );
+      const asp = { ...asPosting(p, unit), ...rooms(p) };
+      const hash = hashes.get(p.id) ?? null;
+      const best = bestMatch(asp, hash, groups.map((g, i) => asCandidate(g.anchor, i)));
       if (best) groups[Number(best.candidate.id)]!.members.push(p);
+      // No proof it belongs is not proof it does not (AGE-24): a posting with no facts of
+      // its own stays on the unit unless what it does say contradicts the unit's anchor.
+      else if (!contradicts(asp, hash, asCandidate(groups[0]!.anchor, 0))) groups[0]!.members.push(p);
       else groups.push({ anchor: p, members: [p] });
     }
     if (excluded.has(unit.id)) {

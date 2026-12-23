@@ -58,15 +58,17 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   filled, then the unit deleted). It prints one line per pair, `score  kept <= merged`,
   and the totals. `--dry-run` only prints; `--limit` caps the pairs. A real pass holds
   every source's lock (it refuses while a scrape runs); a dry run takes none.
-- **backfill-facts** (AGE-24) fills each posting's own facts (beds, baths, size, street,
-  unit, pin, first-photo hash) without the network: structured data in `raw`, the unit's
-  own values when the unit holds only that posting, and beds/baths from the title only
-  where nothing structured says. Fills only nulls, so it is idempotent and safe beside a
-  running scrape (no source lock). Ingest and `backfill-details` store the same facts on
-  every posting they write, and a null never replaces a known value.
+- **backfill-facts** (AGE-24) stores the structured facts already in postings' `raw`
+  (JSON-LD or API attributes) as the postings' own facts (beds, baths, size, street, unit,
+  pin), with their source, without the network. Nothing from titles or from the unit's own
+  values. Ingest and `backfill-details` store structured facts the same way (beds/baths
+  read from a title never); `facts_source` records where each came from. A structured
+  value replaces one of unknown source and is never overwritten by null or a title.
 - **split** (AGE-23, AGE-24) re-checks every unit holding 2+ postings for unrelated ads.
   The anchor is the oldest posting with the most data; every other posting must match the
-  anchor (or the anchor of a group formed so far) under the current `matchScore`, judged
+  anchor (or the anchor of a group formed so far) under the current `matchScore`; a
+  posting that matches none stays on the unit unless something it says contradicts the
+  unit's anchor (missing facts never do), and is judged
   on its own facts where it has them (beds, baths, size, street, unit, pin, photo hash),
   else its title's beds/baths, else the unit's. Photos are fetched and hashed only for
   postings without a stored hash, and only when some posting of the unit has no street of

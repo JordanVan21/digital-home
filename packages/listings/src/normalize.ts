@@ -27,8 +27,14 @@ export function normalizeRaw(raw: RawListing): NormalizedPosting {
   const price = parsePrice(raw.priceText);
   // An ad without structured beds/baths often names them in its title (AGE-23).
   const titled = bedsBathsFromTitle(raw.title);
-  const beds = parseCount(raw.beds, "beds") ?? titled.beds;
-  const baths = parseCount(raw.baths, "baths") ?? titled.baths;
+  const structuredBeds = parseCount(raw.beds, "beds");
+  const structuredBaths = parseCount(raw.baths, "baths");
+  const beds = structuredBeds ?? titled.beds;
+  const baths = structuredBaths ?? titled.baths;
+  const titleDerived: ("beds" | "baths")[] = [
+    ...(structuredBeds === null && beds !== null ? (["beds"] as const) : []),
+    ...(structuredBaths === null && baths !== null ? (["baths"] as const) : []),
+  ];
 
   const loc = LatLonSchema.safeParse({ lat: raw.lat, lon: raw.lon });
   const location = loc.success && !(loc.data.lat === 0 && loc.data.lon === 0) ? loc.data : null;
@@ -65,5 +71,6 @@ export function normalizeRaw(raw: RawListing): NormalizedPosting {
     postedAt: raw.postedAt ?? null,
     flags,
     raw: raw.raw ?? null,
+    ...(titleDerived.length > 0 ? { titleDerived } : {}),
   };
 }
