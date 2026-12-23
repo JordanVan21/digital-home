@@ -1,5 +1,6 @@
 import type { NormalizedPosting } from "@house/contracts";
 import { haversineMiles } from "./filter";
+import { normalizeStreet, normalizeUnit } from "./fingerprint";
 
 export const SAME_UNIT_THRESHOLD = 0.75;
 
@@ -11,6 +12,9 @@ export type UnitCandidate = {
   baths: number | null;
   priceCents: number | null;
   photoHash: bigint | null;
+  /** Street line and unit as stored on the unit (unit already split off the street). */
+  street: string | null;
+  unit: string | null;
 };
 
 const METERS_PER_MILE = 1609.344;
@@ -34,7 +38,8 @@ export function hammingDistance(a: bigint, b: bigint): number {
  *   price:    1 at <= 5% apart, falling linearly to 0 at 15% (unknown: 0.5)
  * With both photo hashes: 0.35 * (that) + 0.65 * photo, so photos can override either way.
  *   photo: 1 at Hamming <= 10, falling linearly to 0 at 24 (> 24 is clearly a different unit)
- * Known, differing beds or baths cap the result at 0.3 whatever else agrees.
+ * Known, differing beds, baths, streets or units cap the result at 0.3 whatever else agrees.
+ * Streets and units are compared in canonical form, so "N First Street" matches "north 1st st".
  */
 export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: UnitCandidate): number {
   const meters =
@@ -56,7 +61,15 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
     score = 0.35 * score + 0.65 * photo;
   }
 
-  const differs = (a: number | null, b: number | null) => a !== null && b !== null && a !== b;
-  if (differs(p.beds, c.beds) || differs(p.baths, c.baths)) score = Math.min(score, 0.3);
+  const differs = <T>(a: T | null, b: T | null) => a !== null && b !== null && a !== b;
+  const street = (s: string | null) => (s ? normalizeStreet(s) || null : null);
+  const unit = (u: string | null) => (u ? normalizeUnit(u) || null : null);
+  if (
+    differs(p.beds, c.beds) ||
+    differs(p.baths, c.baths) ||
+    differs(street(p.street), street(c.street)) ||
+    differs(unit(p.unit), unit(c.unit))
+  )
+    score = Math.min(score, 0.3);
   return clamp01(score);
 }

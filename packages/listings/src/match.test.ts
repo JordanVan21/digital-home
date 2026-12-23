@@ -36,6 +36,8 @@ const cand = (over: Partial<UnitCandidate> = {}): UnitCandidate => ({
   baths: 1,
   priceCents: 309000, // 3% different
   photoHash: null,
+  street: null,
+  unit: null,
   ...over,
 });
 
@@ -78,6 +80,31 @@ describe("matchScore", () => {
       SAME_UNIT_THRESHOLD,
     );
     expect(matchScore(posting(), null, cand({ priceCents: 450000 }))).toBeLessThan(SAME_UNIT_THRESHOLD);
+  });
+  it("different known streets at the same pin are different apartments", () => {
+    const c = cand({ street: "200 Oak Ave", lat: P0.lat, lon: P0.lon, priceCents: 300000 });
+    expect(matchScore(posting({ street: "123 Main St" }), null, c)).toBeLessThanOrEqual(0.3);
+    expect(matchScore(posting({ street: "123 Main St" }), H, { ...c, photoHash: H })).toBeLessThan(
+      SAME_UNIT_THRESHOLD,
+    );
+  });
+  it("the same street spelled differently still matches", () => {
+    expect(
+      matchScore(posting({ street: "123 N First Street" }), null, cand({ street: "123 north 1st st." })),
+    ).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+  });
+  it("an unknown street on either side does not affect the score", () => {
+    const base = matchScore(posting(), null, cand());
+    expect(matchScore(posting({ street: "123 Main St" }), null, cand())).toBe(base);
+    expect(matchScore(posting(), null, cand({ street: "123 Main St" }))).toBe(base);
+  });
+  it("different known units on the same street are different apartments", () => {
+    const p = posting({ street: "123 Main St", unit: "4" });
+    expect(matchScore(p, null, cand({ street: "123 Main St", unit: "Apt 7" }))).toBeLessThanOrEqual(0.3);
+    expect(matchScore(p, null, cand({ street: "123 Main St", unit: "#4" }))).toBeGreaterThanOrEqual(
+      SAME_UNIT_THRESHOLD,
+    );
+    expect(matchScore(p, null, cand({ street: "123 Main St" }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
   });
   it("does not confirm on unknowns alone and stays within 0..1", () => {
     const s = matchScore(posting({ location: null, priceCents: null }), null, cand({ lat: null, lon: null, priceCents: null }));

@@ -22,7 +22,8 @@ export function normalizeStreet(street: string): string {
     .join(" ");
 }
 
-const normalizeUnit = (unit: string): string =>
+/** Canonical unit designator: "Apt 4", "#4" and "unit 4" all become "4". */
+export const normalizeUnit = (unit: string): string =>
   unit
     .toLowerCase()
     .replace(/^\s*(?:apt|apartment|unit|ste|suite)\b/, "")

@@ -61,6 +61,7 @@ export interface ListingRepository {
     unitId: string,
     distanceMiles: number | null,
   ): Promise<void>;
+  /** A new run row per attempt: a failed retry never overwrites an earlier ok run. */
   startRun(searchId: string, source: ListingSource): Promise<string>;
   finishRun(
     runId: string,
@@ -68,8 +69,10 @@ export interface ListingRepository {
     counts: RunCounts,
     error?: string,
   ): Promise<void>;
-  /** Counts of the most recently finished ok run for this search and source, if any. */
+  /** Counts of the most recently started run that finished ok for this search and source, if any. */
   lastOkRun(searchId: string, source: ListingSource): Promise<RunCounts | null>;
+  /** Whether an attempt with today's local run date (America/Los_Angeles) finished ok. */
+  ranOkToday(searchId: string, source: ListingSource): Promise<boolean>;
   /** Units of `source` that no source has shown since `notSeenSince` become possibly_gone. */
   markStale(source: ListingSource, notSeenSince: Date): Promise<number>;
   geocodeCache: GeocodeCache;
@@ -95,7 +98,7 @@ const hashToWire = (h: bigint | null): string | null =>
 const hashFromWire = (s: string | null): bigint | null =>
   s === null || s === undefined ? null : BigInt.asUintN(64, BigInt(s));
 
-const CANDIDATE_COLS = "id, lat, lon, beds, baths, price_cents, photo_hash::text";
+const CANDIDATE_COLS = "id, lat, lon, beds, baths, price_cents, photo_hash::text, street, unit";
 
 type CandidateRow = {
   id: string;
@@ -105,6 +108,8 @@ type CandidateRow = {
   baths: number | string | null;
   price_cents: number | null;
   photo_hash: string | null;
+  street: string | null;
+  unit: string | null;
 };
 const num = (v: number | string | null): number | null =>
   v === null ? null : Number(v);
@@ -116,6 +121,8 @@ const toCandidate = (r: CandidateRow): UnitCandidate => ({
   baths: num(r.baths),
   priceCents: r.price_cents,
   photoHash: hashFromWire(r.photo_hash),
+  street: r.street,
+  unit: r.unit,
 });
 
 function ok<T>(res: { data: T; error: { message: string; code?: string } | null }): T {
@@ -349,19 +356,13 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
       const row = must(
         await db
           .from("scrape_runs")
-          .upsert(
-            {
-              search_id: searchId,
-              source,
-              run_date: localRunDate(),
-              status: "running",
-              counts: null,
-              error: null,
-              started_at: new Date().toISOString(),
-              finished_at: null,
-            },
-            { onConflict: "search_id,source,run_date" },
-          )
+          .insert({
+            search_id: searchId,
+            source,
+            run_date: localRunDate(),
+            status: "running",
+            started_at: new Date().toISOString(),
+          })
           .select("id")
           .single(),
       );
@@ -390,11 +391,25 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
           .eq("search_id", searchId)
           .eq("source", source)
           .eq("status", "ok")
-          .order("finished_at", { ascending: false, nullsFirst: false })
+          .order("started_at", { ascending: false })
           .limit(1)
           .maybeSingle(),
       );
       return (row?.counts as RunCounts | null | undefined) ?? null;
+    },
+
+    async ranOkToday(searchId, source) {
+      const rows = ok(
+        await db
+          .from("scrape_runs")
+          .select("id")
+          .eq("search_id", searchId)
+          .eq("source", source)
+          .eq("run_date", localRunDate())
+          .eq("status", "ok")
+          .limit(1),
+      );
+      return (rows ?? []).length > 0;
     },
 
     async markStale(source, notSeenSince) {
@@ -450,6 +465,7 @@ export type MemoryState = {
     id: string;
     searchId: string;
     source: ListingSource;
+    runDate: string;
     status: "running" | "ok" | "skipped" | "failed";
     counts: RunCounts | null;
     error: string | null;
@@ -472,9 +488,7 @@ export function createMemoryRepository(
   const searches = opts.searches ?? [];
   const units = new Map<string, MemUnit>();
   const postings = new Map<string, MemPosting>();
-  const runIds = new Map<string, string>(); // "search|source|date" -> run id
   const runs = new Map<string, MemoryState["runs"][number]>();
-  const runFinishedSeq = new Map<string, number>(); // run id -> finish order
   const matches = new Map<string, MemoryState["matches"][number]>();
   const priceHistory: MemoryState["priceHistory"] = [];
   const reviews: MemoryState["reviews"] = [];
@@ -493,6 +507,8 @@ export function createMemoryRepository(
     baths: u.baths,
     priceCents: u.priceCents,
     photoHash: u.photoHash,
+    street: u.street,
+    unit: u.unit,
   });
 
   return {
@@ -635,10 +651,9 @@ export function createMemoryRepository(
     },
 
     async startRun(searchId, source) {
-      const key = `${searchId}|${source}|${localRunDate(now())}`;
-      let id = runIds.get(key);
-      if (!id) runIds.set(key, (id = nextId("run")));
-      runs.set(id, { id, searchId, source, status: "running", counts: null, error: null });
+      const id = nextId("run");
+      const runDate = localRunDate(now());
+      runs.set(id, { id, searchId, source, runDate, status: "running", counts: null, error: null });
       return id;
     },
 
@@ -648,16 +663,22 @@ export function createMemoryRepository(
       r.status = status;
       r.counts = structuredClone(counts);
       r.error = error ?? null;
-      runFinishedSeq.set(runId, ++n);
     },
 
     async lastOkRun(searchId, source) {
+      // Map order is start order, so the last match is the latest attempt.
       let best: MemoryState["runs"][number] | undefined;
-      for (const r of runs.values()) {
-        if (r.searchId !== searchId || r.source !== source || r.status !== "ok") continue;
-        if (!best || runFinishedSeq.get(r.id)! > runFinishedSeq.get(best.id)!) best = r;
-      }
+      for (const r of runs.values())
+        if (r.searchId === searchId && r.source === source && r.status === "ok") best = r;
       return best?.counts ? structuredClone(best.counts) : null;
+    },
+
+    async ranOkToday(searchId, source) {
+      const today = localRunDate(now());
+      for (const r of runs.values())
+        if (r.searchId === searchId && r.source === source && r.runDate === today && r.status === "ok")
+          return true;
+      return false;
     },
 
     async markStale(source, notSeenSince) {

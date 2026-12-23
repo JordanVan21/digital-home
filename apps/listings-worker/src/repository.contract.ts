@@ -95,6 +95,8 @@ export function runRepositoryContract(
         baths: 1,
         priceCents: 250000,
         photoHash: TOP_BIT_HASH,
+        street: "1 Fixture Way",
+        unit: null,
       });
       expect(await h.repo.unitByFingerprint(fp("nope"))).toBeNull();
     });
@@ -173,6 +175,14 @@ export function runRepositoryContract(
       const cand = (await h.repo.unitCandidates(query)).find((c) => c.id === near)!;
       expect(cand.photoHash).toBe(TOP_BIT_HASH);
       expect(cand.priceCents).toBe(250000);
+      expect(cand).toMatchObject({ street: "1 Fixture Way", unit: null });
+      const withUnit = await h.repo.createUnit(
+        posting({ location: at(0), unit: "4B" }),
+        fp("c-unit"),
+        null,
+      );
+      const unitCand = (await h.repo.unitCandidates(query)).find((c) => c.id === withUnit)!;
+      expect(unitCand).toMatchObject({ street: "1 Fixture Way", unit: "4B" });
 
       const nullQuery = posting({ location: at(DLAT_50M), beds: null, priceCents: null });
       const nullIds = (await h.repo.unitCandidates(nullQuery)).map((c) => c.id);
@@ -248,11 +258,11 @@ export function runRepositoryContract(
       expect(Number(rows[0]!.distanceMiles)).toBe(1.5);
     });
 
-    it("startRun is idempotent per (search, source, day); finishRun records the outcome", async () => {
+    it("startRun records a new row per attempt; finishRun records the outcome", async () => {
       await setup();
       const a = await h.repo.startRun(h.searchId, "fixture");
       const b = await h.repo.startRun(h.searchId, "fixture");
-      expect(b).toBe(a);
+      expect(b).not.toBe(a);
       expect(await h.inspect.run(a)).toMatchObject({ status: "running", counts: null, error: null });
       const counts = {
         ...emptyRunCounts(),
@@ -263,22 +273,47 @@ export function runRepositoryContract(
       };
       await h.repo.finishRun(a, "ok", counts);
       expect(await h.inspect.run(a)).toEqual({ status: "ok", counts, error: null, finished: true });
-      await h.repo.finishRun(a, "failed", emptyRunCounts(), "boom");
-      expect(await h.inspect.run(a)).toMatchObject({ status: "failed", counts: emptyRunCounts(), error: "boom" });
+      // A later attempt does not touch the earlier one.
+      await h.repo.finishRun(b, "failed", emptyRunCounts(), "boom");
+      expect(await h.inspect.run(b)).toMatchObject({ status: "failed", counts: emptyRunCounts(), error: "boom" });
+      expect(await h.inspect.run(a)).toMatchObject({ status: "ok", counts });
     });
 
-    it("lastOkRun returns the counts of the latest ok run for that search and source", async () => {
+    it("lastOkRun returns the latest ok attempt; later failed attempts do not erase it", async () => {
       await setup();
-      // Its own source, so the startRun test's fixture run does not interfere.
-      expect(await h.repo.lastOkRun(h.searchId, "apartments_com")).toBeNull();
-      const id = await h.repo.startRun(h.searchId, "apartments_com");
-      expect(await h.repo.lastOkRun(h.searchId, "apartments_com")).toBeNull();
-      const counts = { ...emptyRunCounts(), found: 42, new: 3 };
-      await h.repo.finishRun(id, "ok", counts);
-      expect(await h.repo.lastOkRun(h.searchId, "apartments_com")).toEqual(counts);
+      // Its own source, so the startRun test's fixture runs do not interfere.
+      const src = "apartments_com" as const;
+      expect(await h.repo.lastOkRun(h.searchId, src)).toBeNull();
+      const first = await h.repo.startRun(h.searchId, src);
+      expect(await h.repo.lastOkRun(h.searchId, src)).toBeNull();
+      const ten = { ...emptyRunCounts(), found: 10, new: 3 };
+      await h.repo.finishRun(first, "ok", ten);
+      expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(ten);
       expect(await h.repo.lastOkRun(h.searchId, "zillow")).toBeNull();
-      await h.repo.finishRun(id, "failed", emptyRunCounts(), "boom");
-      expect(await h.repo.lastOkRun(h.searchId, "apartments_com")).toBeNull();
+
+      const retry = await h.repo.startRun(h.searchId, src);
+      expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(ten);
+      await h.repo.finishRun(retry, "failed", { ...emptyRunCounts(), found: 4 }, "too few");
+      expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(ten);
+
+      const again = await h.repo.startRun(h.searchId, src);
+      const twelve = { ...emptyRunCounts(), found: 12 };
+      await h.repo.finishRun(again, "ok", twelve);
+      expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(twelve);
+    });
+
+    it("ranOkToday is true only once an attempt today finished ok", async () => {
+      await setup();
+      const src = "zillow" as const;
+      expect(await h.repo.ranOkToday(h.searchId, src)).toBe(false);
+      const failed = await h.repo.startRun(h.searchId, src);
+      await h.repo.finishRun(failed, "failed", emptyRunCounts(), "boom");
+      expect(await h.repo.ranOkToday(h.searchId, src)).toBe(false);
+      const ok = await h.repo.startRun(h.searchId, src);
+      expect(await h.repo.ranOkToday(h.searchId, src)).toBe(false);
+      await h.repo.finishRun(ok, "ok", emptyRunCounts());
+      expect(await h.repo.ranOkToday(h.searchId, src)).toBe(true);
+      expect(await h.repo.ranOkToday(h.searchId, "craigslist")).toBe(false);
     });
 
     it("geocodeCache distinguishes miss, negative and hit", async () => {

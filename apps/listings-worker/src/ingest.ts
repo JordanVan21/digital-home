@@ -187,7 +187,7 @@ export async function runSource(
   const details = opts.details ?? true;
   const counts = emptyRunCounts();
 
-  // Read before startRun: re-running today resets today's row to "running".
+  // The baseline is the last *ok* attempt; failed retries never replace it.
   const last = await repo.lastOkRun(search.id, adapter.source);
   const runId = await repo.startRun(search.id, adapter.source);
 

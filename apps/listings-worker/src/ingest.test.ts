@@ -67,6 +67,14 @@ describe("ingestListing", () => {
     expect(ctx.repo.inspect().units).toHaveLength(2);
   });
 
+  it("different known streets at the same pin and size are two units", async () => {
+    const ctx = makeCtx();
+    ctx.hashPhoto.mockResolvedValue(0xabcn); // even identical photos do not override the street
+    expect(await ingestListing(rawListing({ address: { street: "123 Main St", city: "Fremont" } }), ctx)).toBe("new");
+    expect(await ingestListing(rawListing({ address: { street: "200 Oak Ave", city: "Fremont" } }), ctx)).toBe("new");
+    expect(ctx.repo.inspect().units).toHaveLength(2);
+  });
+
   it("over budget is filtered and nothing is stored", async () => {
     const ctx = makeCtx();
     expect(await ingestListing(rawListing({ priceText: "$3,500" }), ctx)).toEqual({
@@ -249,22 +257,28 @@ describe("runSource", () => {
     expect(s.staleCalls).toEqual([]);
   });
 
-  it("fewer than half the last ok run's results fails as suspicious; half or more is fine", async () => {
+  it("fewer than half the last ok run's results fails; failed retries never erase that baseline", async () => {
     const ctx = makeCtx();
     await runSource(fakeAdapter(listings(10)), SEARCH, ctx);
     expect(ctx.repo.inspect().staleCalls).toHaveLength(1);
 
-    await expect(runSource(fakeAdapter(listings(4)), SEARCH, ctx)).rejects.toThrow(
-      "suspiciously few results (4 vs 10 last time)",
-    );
-    let s = ctx.repo.inspect();
-    expect(s.runs[0]).toMatchObject({ status: "failed", error: "suspiciously few results (4 vs 10 last time)" });
-    expect(s.runs[0]!.counts!.found).toBe(4);
+    const msg = "suspiciously few results (4 vs 10 last time)";
+    await expect(runSource(fakeAdapter(listings(4)), SEARCH, ctx)).rejects.toThrow(msg);
+    // The retry is compared with the last *ok* run, not the failed attempt before it.
+    await expect(runSource(fakeAdapter(listings(4)), SEARCH, ctx)).rejects.toThrow(msg);
+    const s = ctx.repo.inspect();
+    expect(s.runs.map((r) => r.status)).toEqual(["ok", "failed", "failed"]);
+    expect(s.runs[1]).toMatchObject({ error: msg, counts: { found: 4 } });
+    expect(s.runs[2]).toMatchObject({ error: msg, counts: { found: 4 } });
     expect(s.staleCalls).toHaveLength(1);
+  });
 
-    await runSource(fakeAdapter(listings(5)), SEARCH, ctx);
-    s = ctx.repo.inspect();
-    expect(s.runs[0]!.status).toBe("ok");
+  it("exactly half the last ok run's results is fine", async () => {
+    const ctx = makeCtx();
+    await runSource(fakeAdapter(listings(10)), SEARCH, ctx);
+    await expect(runSource(fakeAdapter(listings(5)), SEARCH, ctx)).resolves.toMatchObject({ found: 5 });
+    const s = ctx.repo.inspect();
+    expect(s.runs.map((r) => r.status)).toEqual(["ok", "ok"]);
     expect(s.staleCalls).toHaveLength(2);
   });
 
