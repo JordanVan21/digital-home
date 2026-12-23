@@ -1,0 +1,279 @@
+import {
+  LISTING_SOURCES,
+  RawListingSchema,
+  type ListingSource,
+  type RawListing,
+} from "@house/contracts";
+import { RunFailedError, runSource, type IngestContext } from "./ingest";
+import {
+  emptyRunCounts,
+  type ListingRepository,
+  type RunCounts,
+  type SearchWithId,
+} from "./repository";
+import type { SourceAdapter, SourceGap } from "./sources/types";
+
+export type Command =
+  | { kind: "once"; force: boolean }
+  | { kind: "ingest"; file: string; source: ListingSource; force: boolean }
+  | { kind: "skip"; source: ListingSource; reason: string };
+
+export const USAGE = `Usage:
+  listings once [--force]
+  listings ingest <file.json> --source <source> [--force]
+  listings ingest --skip <source> --reason "<text>"
+Sources: ${LISTING_SOURCES.join(", ")}`;
+
+export class UsageError extends Error {
+  constructor(message: string) {
+    super(`${message}\n${USAGE}`);
+    this.name = "UsageError";
+  }
+}
+
+function asSource(value: string | undefined, flag: string): ListingSource {
+  if (!value || !(LISTING_SOURCES as readonly string[]).includes(value))
+    throw new UsageError(`${flag} needs one of: ${LISTING_SOURCES.join(", ")}`);
+  return value as ListingSource;
+}
+
+/** Parse `once` / `ingest ...` arguments (everything after the script name). */
+export function parseArgs(argv: string[]): Command {
+  const args = argv.filter((a) => a !== "--");
+  const [name, ...rest] = args;
+  const positional: string[] = [];
+  const flags = new Map<string, string | true>();
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i]!;
+    if (a === "--force") flags.set("force", true);
+    else if (a === "--source" || a === "--skip" || a === "--reason") {
+      const v = rest[++i];
+      if (v === undefined || v.startsWith("--"))
+        throw new UsageError(`${a} needs a value`);
+      flags.set(a.slice(2), v);
+    } else if (a.startsWith("--")) throw new UsageError(`Unknown option ${a}`);
+    else positional.push(a);
+  }
+  const force = flags.has("force");
+
+  if (name === "once") {
+    if (positional.length > 0 || flags.size > (force ? 1 : 0))
+      throw new UsageError("once takes only --force");
+    return { kind: "once", force };
+  }
+  if (name === "ingest") {
+    if (flags.has("skip")) {
+      const reason = flags.get("reason");
+      if (typeof reason !== "string" || reason.trim() === "")
+        throw new UsageError("--skip needs --reason");
+      if (positional.length > 0 || flags.has("source"))
+        throw new UsageError("--skip takes no file or --source");
+      return {
+        kind: "skip",
+        source: asSource(flags.get("skip") as string, "--skip"),
+        reason,
+      };
+    }
+    if (positional.length !== 1)
+      throw new UsageError("ingest needs exactly one file");
+    return {
+      kind: "ingest",
+      file: positional[0]!,
+      source: asSource(flags.get("source") as string | undefined, "--source"),
+      force,
+    };
+  }
+  throw new UsageError(name ? `Unknown command ${name}` : "Missing command");
+}
+
+export type RunRow = {
+  search: string;
+  source: ListingSource;
+  status: "ok" | "failed" | "skipped";
+  counts: RunCounts;
+  durationMs: number;
+  note?: string;
+};
+
+export type RunDeps = {
+  repo: ListingRepository;
+  /** Traditional sources run by `once`. */
+  adapters: SourceAdapter[];
+  geocode: IngestContext["geocode"];
+  hashPhoto: IngestContext["hashPhoto"];
+  readFile: (path: string) => Promise<string>;
+  clock?: () => number;
+  now?: () => Date;
+};
+
+export type RunResult = { rows: RunRow[]; exitCode: number };
+
+const sum = (o: Record<string, number | undefined>) =>
+  Object.values(o).reduce<number>((a, n) => a + (n ?? 0), 0);
+
+/** Wrap an already-parsed array as a source. Bad and wrong-source elements become parse-failure gaps. */
+export function fileAdapter(
+  source: ListingSource,
+  json: unknown,
+): SourceAdapter {
+  return {
+    source,
+    async *search(_c, onGap?: (g: SourceGap) => void) {
+      if (!Array.isArray(json)) {
+        throw new Error("file must contain a JSON array of listings");
+      }
+      for (const [i, el] of json.entries()) {
+        const parsed = RawListingSchema.safeParse(el);
+        if (!parsed.success) {
+          onGap?.({
+            kind: "parse_failure",
+            detail: `element ${i}: ${parsed.error.issues[0]?.message ?? "invalid"}`,
+            count: 1,
+          });
+        } else if (parsed.data.source !== source) {
+          onGap?.({
+            kind: "parse_failure",
+            detail: `element ${i}: source ${parsed.data.source} is not ${source}`,
+            count: 1,
+          });
+        } else yield parsed.data as RawListing;
+      }
+    },
+  };
+}
+
+async function runOne(
+  deps: RunDeps,
+  adapter: SourceAdapter,
+  search: SearchWithId,
+  details: boolean,
+): Promise<RunRow> {
+  const clock = deps.clock ?? Date.now;
+  const started = clock();
+  const base = { search: search.center.label, source: adapter.source };
+  try {
+    const counts = await runSource(
+      adapter,
+      search,
+      {
+        repo: deps.repo,
+        geocode: deps.geocode,
+        hashPhoto: deps.hashPhoto,
+        now: deps.now,
+      },
+      { details },
+    );
+    return { ...base, status: "ok", counts, durationMs: clock() - started };
+  } catch (err) {
+    return {
+      ...base,
+      status: "failed",
+      counts: err instanceof RunFailedError ? err.counts : emptyRunCounts(),
+      durationMs: clock() - started,
+      note: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
+  const searches = await deps.repo.activeSearches();
+  const clock = deps.clock ?? Date.now;
+  const rows: RunRow[] = [];
+
+  if (cmd.kind === "skip") {
+    for (const s of searches) {
+      const started = clock();
+      const runId = await deps.repo.startRun(s.id, cmd.source);
+      await deps.repo.finishRun(runId, "skipped", emptyRunCounts(), cmd.reason);
+      rows.push({
+        search: s.center.label,
+        source: cmd.source,
+        status: "skipped",
+        counts: emptyRunCounts(),
+        durationMs: clock() - started,
+        note: cmd.reason,
+      });
+    }
+    return { rows, exitCode: 0 };
+  }
+
+  if (cmd.kind === "once") {
+    for (const s of searches)
+      for (const adapter of deps.adapters) {
+        if (!cmd.force && (await deps.repo.ranOkToday(s.id, adapter.source))) {
+          rows.push({
+            search: s.center.label,
+            source: adapter.source,
+            status: "skipped",
+            counts: emptyRunCounts(),
+            durationMs: 0,
+            note: "already ran ok today",
+          });
+          continue;
+        }
+        rows.push(await runOne(deps, adapter, s, true));
+      }
+  } else {
+    let json: unknown;
+    try {
+      json = JSON.parse(await deps.readFile(cmd.file));
+    } catch (err) {
+      throw new UsageError(
+        `Cannot read ${cmd.file} as JSON: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    // Same-day skip does not apply: a file ingest is deliberate and re-ingesting is idempotent.
+    const adapter = fileAdapter(cmd.source, json);
+    for (const s of searches) rows.push(await runOne(deps, adapter, s, false));
+  }
+  return { rows, exitCode: rows.some((r) => r.status === "failed") ? 1 : 0 };
+}
+
+const COLUMNS = [
+  "search",
+  "source",
+  "status",
+  "found",
+  "new",
+  "updated",
+  "merged",
+  "filtered",
+  "gaps",
+  "parse_fail",
+  "skipped_details",
+  "duration",
+] as const;
+
+export function formatTable(rows: RunRow[]): string {
+  const body = rows.map((r) => [
+    r.search,
+    r.source,
+    r.status,
+    String(r.counts.found),
+    String(r.counts.new),
+    String(r.counts.updated),
+    String(r.counts.merged),
+    String(sum(r.counts.filtered)),
+    String(sum(r.counts.gaps)),
+    String(r.counts.parseFailures),
+    String(r.counts.skippedDetails),
+    `${(r.durationMs / 1000).toFixed(1)}s`,
+  ]);
+  const all = [[...COLUMNS] as string[], ...body];
+  const widths = COLUMNS.map((_, i) =>
+    Math.max(...all.map((row) => row[i]!.length)),
+  );
+  const line = (row: string[]) =>
+    row
+      .map((c, i) => c.padEnd(widths[i]!))
+      .join("  ")
+      .trimEnd();
+  const notes = rows
+    .filter((r) => r.note)
+    .map((r) => `  ${r.search} / ${r.source}: ${r.note}`);
+  return [
+    line(all[0]!),
+    ...body.map(line),
+    ...(notes.length ? ["", ...notes] : []),
+  ].join("\n");
+}

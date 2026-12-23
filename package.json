@@ -19,7 +19,9 @@
     "test:pipeline": "pnpm --filter @house/scan-import --filter @house/asset-service test && pnpm --filter @house/render-agent exec tsx --test src/render.test.ts",
     "typecheck:pipeline": "pnpm --filter @house/scan-import --filter @house/asset-service --filter @house/render-agent --filter @house/worker typecheck",
     "worker": "pnpm --filter @house/worker start",
-    "worker:once": "pnpm --filter @house/worker once"
+    "worker:once": "pnpm --filter @house/worker once",
+    "listings": "pnpm --filter @house/listings-worker start",
+    "listings:once": "pnpm --filter @house/listings-worker once"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

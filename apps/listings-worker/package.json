@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "run": "tsx --env-file=../../.env src/main.ts",
-    "ingest": "tsx --env-file=../../.env src/main.ts ingest",
+    "start": "tsx --env-file=../../.env src/main.ts",
+    "once": "tsx --env-file=../../.env src/main.ts once",
+    "seed-search": "tsx --env-file=../../.env scripts/seed-search.ts",
     "test": "vitest run --root ../.. apps/listings-worker",
     "typecheck": "tsc --noEmit"
   },
