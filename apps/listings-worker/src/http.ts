@@ -25,7 +25,10 @@ export function resetPoliteFetch(): void {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** Reserve the next start slot for a host (concurrent callers queue behind each other). */
+/**
+ * Reserve the next start slot for a host (concurrent callers queue behind each other).
+ * Callers mixing different intervals for one host overwrite each other's spacing.
+ */
 async function waitForSlot(host: string, intervalMs: number): Promise<void> {
   const now = Date.now();
   const start = Math.max(now, nextSlotByHost.get(host) ?? 0);

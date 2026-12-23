@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SEARCH, type RawListing } from "@house/contracts";
 import * as http from "../http.js";
+import type { SourceGap } from "./types.js";
 import {
   craigslistAdapter,
   apiUrl,
@@ -82,7 +83,27 @@ describe("parseSearchPage", () => {
       parseSearchPage(
         "<html><body><ol class='cl-static-search-results'></ol></body></html>",
       ),
-    ).toEqual({ listings: [], total: null });
+    ).toEqual({ listings: [], total: null, skipped: 0 });
+  });
+
+  it("resolves a relative href against the search origin", () => {
+    const html = `<ol><li class="cl-static-search-result" title="T"><a href="/view/d/x/abc123"><div class="title">T</div></a></li></ol>`;
+    expect(parseSearchPage(html).listings[0]).toMatchObject({
+      url: "https://www.craigslist.org/view/d/x/abc123",
+      sourceListingId: "abc123",
+    });
+  });
+
+  it("counts a result that fails schema validation", () => {
+    const ld = JSON.stringify({
+      itemListElement: [
+        { position: "0", item: { name: "T", numberOfBedrooms: { bad: 1 } } },
+      ],
+    });
+    const html = `<script id="ld_searchpage_results">${ld}</script><ol><li class="cl-static-search-result" title="T"><a href="https://www.craigslist.org/view/d/x/abc"><div class="title">T</div></a></li></ol>`;
+    const out = parseSearchPage(html);
+    expect(out.listings).toHaveLength(0);
+    expect(out.skipped).toBe(1);
   });
 
   it("keeps a result whose JSON-LD is missing, without coordinates", () => {
@@ -156,8 +177,27 @@ describe("parseApiResults", () => {
     });
   });
 
+  it("counts items it cannot turn into listings", () => {
+    const bad = JSON.stringify({
+      data: {
+        items: [
+          [1, 2, 1, 5, "1:1:1~1~2", [13, "ok"], [5, { weird: true }, 1], "T"],
+          [1, 2, 1, 5, "1:1:1~1~2", [6, "no-id"], "No id"],
+          "not an array",
+        ],
+      },
+    });
+    const out = parseApiResults(bad);
+    expect(out.listings).toHaveLength(0);
+    expect(out.skipped).toBe(3);
+  });
+
   it("is empty for garbage", () => {
-    expect(parseApiResults("nope")).toEqual({ listings: [], total: null });
+    expect(parseApiResults("nope")).toEqual({
+      listings: [],
+      total: null,
+      skipped: 0,
+    });
   });
 
   it("apiUrl carries the same search", () => {
@@ -279,6 +319,85 @@ describe("craigslistAdapter", () => {
     );
     const out = await collect();
     expect(out.map((l) => l.sourceListingId)).toEqual(["a", "b", "hidden"]);
+  });
+
+  it("reports supplement_failed when the API host is exhausted, still yielding HTML listings", async () => {
+    vi.mocked(http.politeFetch).mockImplementation(async (url) =>
+      url.includes("sapi.")
+        ? { status: 429, text: "", url }
+        : { status: 200, text: page(["a", "b"]), url },
+    );
+    const gaps: SourceGap[] = [];
+    const out: RawListing[] = [];
+    for await (const l of craigslistAdapter.search(DEFAULT_SEARCH, (g) =>
+      gaps.push(g),
+    ))
+      out.push(l);
+    expect(out.map((l) => l.sourceListingId)).toEqual(["a", "b"]);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ kind: "supplement_failed", count: 1 });
+    expect(gaps[0]!.detail).toContain("429");
+  });
+
+  it("reports parse_failure for a schema-failing API item", async () => {
+    const badApi = JSON.stringify({
+      data: { items: [[1, 2, 1, 5, "1:1:1~1~2", [13, "z"], [5, {}, 1], "T"]] },
+    });
+    vi.mocked(http.politeFetch).mockImplementation(async (url) =>
+      url.includes("sapi.")
+        ? { status: 200, text: badApi, url }
+        : { status: 200, text: page(["a"]), url },
+    );
+    const gaps: SourceGap[] = [];
+    for await (const _ of craigslistAdapter.search(DEFAULT_SEARCH, (g) =>
+      gaps.push(g),
+    ))
+      void _;
+    expect(gaps).toEqual([
+      { kind: "parse_failure", detail: expect.any(String), count: 1 },
+    ]);
+  });
+
+  it("reports band_saturated for a full single-price band", async () => {
+    const full = Array.from({ length: 300 }, (_, i) => `id${i}`);
+    vi.mocked(http.politeFetch).mockImplementation(
+      route(
+        () => full,
+        () => full,
+      ),
+    );
+    const gaps: SourceGap[] = [];
+    const out: RawListing[] = [];
+    for await (const l of craigslistAdapter.search(
+      { ...DEFAULT_SEARCH, maxRentCents: 50 },
+      (g) => gaps.push(g),
+    ))
+      out.push(l);
+    expect(out).toHaveLength(300);
+    expect(gaps).toEqual([
+      { kind: "band_saturated", detail: expect.any(String), count: 300 },
+    ]);
+  });
+
+  it("rejects when an HTML page fails mid-search", async () => {
+    const full = Array.from({ length: 300 }, (_, i) => `id${i}`);
+    let htmlCalls = 0;
+    vi.mocked(http.politeFetch).mockImplementation(async (url) => {
+      if (url.includes("sapi."))
+        return { status: 200, text: apiPage(full), url };
+      htmlCalls++;
+      return htmlCalls === 1
+        ? { status: 200, text: page(full), url }
+        : { status: 503, text: "", url };
+    });
+    const got: string[] = [];
+    await expect(
+      (async () => {
+        for await (const l of craigslistAdapter.search(DEFAULT_SEARCH))
+          got.push(l.sourceListingId);
+      })(),
+    ).rejects.toThrow(/503/);
+    expect(got).toHaveLength(300);
   });
 
   it("keeps going when the API gap-fill fails", async () => {

@@ -5,9 +5,9 @@ import {
   type SearchCriteria,
 } from "@house/contracts";
 import { politeFetch } from "../http.js";
-import type { SourceAdapter } from "./types.js";
+import type { SourceAdapter, SourceGap } from "./types.js";
 
-export type { SourceAdapter } from "./types.js";
+export type { GapKind, SourceAdapter, SourceGap } from "./types.js";
 
 /**
  * Craigslist serves ~360 results per search page and ignores offset parameters
@@ -93,15 +93,28 @@ const nonEmpty = (v: unknown) =>
 export function parseSearchPage(html: string): {
   listings: RawListing[];
   total: number | null;
+  /** Results that failed schema validation (dropped, but counted). */
+  skipped: number;
 } {
   const root = parse(html);
   const ld = readLdResults(root);
   const listings: RawListing[] = [];
+  let skipped = 0;
   const items = root.querySelectorAll("li.cl-static-search-result");
 
   items.forEach((li, i) => {
-    const href = li.querySelector("a")?.getAttribute("href");
-    if (!href) return;
+    const rawHref = li.querySelector("a")?.getAttribute("href");
+    if (!rawHref) {
+      skipped++;
+      return;
+    }
+    let href: string;
+    try {
+      href = new URL(rawHref, SEARCH_ORIGIN).href;
+    } catch {
+      skipped++;
+      return;
+    }
     const title =
       text(li.querySelector(".title")) || (li.getAttribute("title") ?? "");
     // JSON-LD aligns by position; trust it only when the names agree.
@@ -134,10 +147,10 @@ export function parseSearchPage(html: string): {
     };
     const parsed = RawListingSchema.safeParse(candidate);
     if (parsed.success) listings.push(parsed.data);
-    else console.warn(`craigslist: skipped unparseable result ${href}`);
+    else skipped++;
   });
 
-  return { listings, total: null };
+  return { listings, total: null, skipped };
 }
 
 interface ApiResponse {
@@ -188,18 +201,27 @@ export function apiUrl(c: SearchCriteria, band: PriceBand = {}): string {
 export function parseApiResults(json: string): {
   listings: RawListing[];
   total: number | null;
+  /** Items that could not be turned into a listing (counted, not silent). */
+  skipped: number;
 } {
   const data = readApi(json);
   const listings: RawListing[] = [];
+  let skipped = 0;
   for (const item of data?.items ?? []) {
-    if (!Array.isArray(item)) continue;
+    if (!Array.isArray(item)) {
+      skipped++;
+      continue;
+    }
     const tagged = new Map<number, unknown[]>();
     for (const part of item.slice(5)) {
       if (Array.isArray(part) && typeof part[0] === "number")
         tagged.set(part[0], part.slice(1));
     }
     const id = tagged.get(13)?.[0];
-    if (typeof id !== "string" || id === "") continue;
+    if (typeof id !== "string" || id === "") {
+      skipped++;
+      continue;
+    }
     const slug = tagged.get(6)?.[0];
     const [, latText, lonText] =
       typeof item[4] === "string" ? item[4].split("~") : [];
@@ -225,8 +247,9 @@ export function parseApiResults(json: string): {
       raw: { source: "sapi" },
     });
     if (parsed.success) listings.push(parsed.data);
+    else skipped++;
   }
-  return { listings, total: parseSiteTotal(json) };
+  return { listings, total: parseSiteTotal(json), skipped };
 }
 
 /** Best-effort site-reported result count for the whole search (one request). */
@@ -300,13 +323,10 @@ export function parseDetailPage(html: string, base: RawListing): RawListing {
 
   if (out.lat == null || out.lon == null) {
     const map = root.querySelector("#map");
-    const lat = Number(map?.getAttribute("data-latitude") ?? ld.latitude);
-    const lon = Number(map?.getAttribute("data-longitude") ?? ld.longitude);
-    if (
-      Number.isFinite(lat) &&
-      Number.isFinite(lon) &&
-      map?.getAttribute("data-latitude") !== undefined
-    ) {
+    const num = (v: unknown) => (v == null || v === "" ? NaN : Number(v));
+    const lat = num(map?.getAttribute("data-latitude") ?? ld.latitude);
+    const lon = num(map?.getAttribute("data-longitude") ?? ld.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
       out.lat = lat;
       out.lon = lon;
     }
@@ -326,23 +346,42 @@ export function parseDetailPage(html: string, base: RawListing): RawListing {
 async function fetchBand(
   c: SearchCriteria,
   band: PriceBand,
+  onGap: (g: SourceGap) => void,
 ): Promise<RawListing[]> {
   const url = searchUrl(c, band);
   const res = await politeFetch(url);
   if (res.status !== 200)
     throw new Error(`craigslist search failed: HTTP ${res.status} for ${url}`);
-  const listings = parseSearchPage(res.text).listings;
+  const page = parseSearchPage(res.text);
+  const listings = page.listings;
+  if (page.skipped > 0)
+    onGap({
+      kind: "parse_failure",
+      detail: `search page ${url}`,
+      count: page.skipped,
+    });
 
-  // Gap-fill: postings the static page omits. Best-effort, never fatal.
+  // Gap-fill: postings the static page omits. Not fatal, but a failure is reported.
   try {
     const api = await politeFetch(apiUrl(c, band));
     if (api.status !== 200) throw new Error(`HTTP ${api.status}`);
+    const parsed = parseApiResults(api.text);
     const have = new Set(listings.map((l) => l.sourceListingId));
-    for (const l of parseApiResults(api.text).listings) {
+    for (const l of parsed.listings) {
       if (!have.has(l.sourceListingId)) listings.push(l);
     }
+    if (parsed.skipped > 0)
+      onGap({
+        kind: "parse_failure",
+        detail: `API items for ${url}`,
+        count: parsed.skipped,
+      });
   } catch (err) {
-    console.warn(`craigslist: API gap-fill failed for ${url}: ${String(err)}`);
+    onGap({
+      kind: "supplement_failed",
+      detail: `API gap-fill for ${url}: ${String(err)}`,
+      count: 1,
+    });
   }
   return listings;
 }
@@ -350,14 +389,14 @@ async function fetchBand(
 export const craigslistAdapter: SourceAdapter = {
   source: "craigslist",
 
-  async *search(c) {
+  async *search(c, onGap = () => {}) {
     const seen = new Set<string>();
     const pending: PriceBand[] = [
       { min: 0, max: Math.floor(c.maxRentCents / 100) },
     ];
     while (pending.length > 0) {
       const band = pending.shift()!;
-      const listings = await fetchBand(c, band);
+      const listings = await fetchBand(c, band, onGap);
       for (const l of listings) {
         if (seen.has(l.sourceListingId)) continue;
         seen.add(l.sourceListingId);
@@ -367,9 +406,11 @@ export const craigslistAdapter: SourceAdapter = {
       const hi = band.max ?? 0;
       if (listings.length >= FULL_PAGE) {
         if (lo >= hi) {
-          console.warn(
-            `craigslist: $${lo} band returned ${listings.length} results and cannot be split; some may be missed`,
-          );
+          onGap({
+            kind: "band_saturated",
+            detail: `$${lo} band returned ${listings.length} results and cannot be split`,
+            count: listings.length,
+          });
           continue;
         }
         const mid = Math.floor((lo + hi) / 2);

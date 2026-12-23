@@ -8,6 +8,7 @@ import { DEFAULT_SEARCH } from "@house/contracts";
 import {
   craigslistAdapter,
   fetchSiteTotal,
+  type SourceGap,
 } from "../src/sources/craigslist.js";
 
 const started = Date.now();
@@ -16,7 +17,10 @@ let count = 0;
 let noLatLon = 0;
 let noPrice = 0;
 
-for await (const l of craigslistAdapter.search(DEFAULT_SEARCH)) {
+const gaps: SourceGap[] = [];
+for await (const l of craigslistAdapter.search(DEFAULT_SEARCH, (g) =>
+  gaps.push(g),
+)) {
   count++;
   ids.add(l.sourceListingId);
   if (l.lat == null || l.lon == null) noLatLon++;
