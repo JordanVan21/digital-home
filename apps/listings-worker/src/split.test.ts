@@ -172,6 +172,24 @@ describe("splitUnits beds/baths from titles (AGE-23)", () => {
     expect(beds).toEqual([1, 2]);
   });
 
+  it("photo-identical reposts whose titles name no beds stay together on the unit's beds", async () => {
+    const { repo, hashPhoto, seedUnit } = setup({ [photo("n1")]: H, [photo("n2")]: flip(H, 2) });
+    const title = "Nice San Leandro Apartment...Available Now!";
+    await seedUnit([
+      posting({ title, beds: 2, photos: [photo("n1")] }),
+      posting({ title, photos: [photo("n2")] }),
+    ]);
+    const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(r.counts).toMatchObject({ checked: 1, split: 0 });
+  });
+
+  it("--exclude keeps a unit whole", async () => {
+    const { repo, hashPhoto, seedUnit } = setup({ [photo("e1")]: H });
+    const unit = await seedUnit([posting({ photos: [photo("e1")] }), posting({ title: "other" })]);
+    const r = await splitUnits({ repo, hashPhoto, searches: [SEARCH] }, { dryRun: false, exclude: [unit] });
+    expect(r.counts).toMatchObject({ split: 0, created: 0 });
+  });
+
   it("the kept unit takes the beds its remaining postings' titles agree on", async () => {
     const { repo, hashPhoto, seedUnit } = setup({ [photo("s1")]: H, [photo("s2")]: H });
     // The unit says 2 beds (from an ad that does not belong); its studio ads stay.

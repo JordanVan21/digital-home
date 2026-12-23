@@ -59,6 +59,8 @@ export type Command =
       kind: "split";
       /** Only report how units would split. */
       dryRun: boolean;
+      /** Units not to regroup (their beds/baths may still be filled from titles). */
+      exclude?: string[];
       deadlineMinutes: number;
     };
 
@@ -71,7 +73,7 @@ export const USAGE = `Usage:
   listings ingest --skip <source> --reason "<text>"
   listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--deadline-minutes <n>]
   listings dedupe [--dry-run] [--limit <n>] [--exclude <unitId,unitId>]
-  listings split [--dry-run]
+  listings split [--dry-run] [--exclude <unitId,unitId>]
 Sources: ${LISTING_SOURCES.join(", ")}`;
 
 export class UsageError extends Error {
@@ -132,20 +134,26 @@ export function parseArgs(argv: string[]): Command {
     throw new UsageError("--dry-run is only for dedupe and split");
   flags.delete("dry-run");
 
-  if (name === "split") {
-    if (positional.length > 0 || flags.size > 0)
-      throw new UsageError("split takes only --dry-run");
-    return { kind: "split", dryRun, deadlineMinutes };
-  }
+
 
   const rawExclude = flags.get("exclude");
-  if (rawExclude !== undefined && name !== "dedupe")
-    throw new UsageError("--exclude is only for dedupe");
+  if (rawExclude !== undefined && name !== "dedupe" && name !== "split")
+    throw new UsageError("--exclude is only for dedupe and split");
   flags.delete("exclude");
+  const exclude =
+    typeof rawExclude === "string"
+      ? rawExclude.split(",").map((x) => x.trim()).filter(Boolean)
+      : undefined;
   const rawSince = flags.get("units-since");
   if (rawSince !== undefined && name !== "backfill-details")
     throw new UsageError("--units-since is only for backfill-details");
   flags.delete("units-since");
+
+  if (name === "split") {
+    if (positional.length > 0 || flags.size > 0)
+      throw new UsageError("split takes only --dry-run and --exclude");
+    return { kind: "split", dryRun, ...(exclude ? { exclude } : {}), deadlineMinutes };
+  }
 
   if (name === "dedupe") {
     const rawLimit = flags.get("limit");
@@ -155,10 +163,6 @@ export function parseArgs(argv: string[]): Command {
     flags.delete("limit");
     if (positional.length > 0 || flags.size > 0)
       throw new UsageError("dedupe takes only --dry-run, --limit and --exclude");
-    const exclude =
-      typeof rawExclude === "string"
-        ? rawExclude.split(",").map((x) => x.trim()).filter(Boolean)
-        : undefined;
     return {
       kind: "dedupe",
       dryRun,
@@ -558,7 +562,7 @@ const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
           hashPhoto: spaced(deps.hashPhoto, deps.photoGapMs ?? SPLIT_PHOTO_GAP_MS),
           searches: await deps.repo.activeSearches(),
         },
-        { dryRun: cmd.dryRun },
+        { dryRun: cmd.dryRun, ...(cmd.exclude ? { exclude: cmd.exclude } : {}) },
       );
       return { rows: [], exitCode: 0, split };
     },

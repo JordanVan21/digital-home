@@ -13,8 +13,9 @@ pnpm listings:once --force         # ... even if that source already ran ok toda
 pnpm listings ingest results.json --source zillow [--complete]
 pnpm listings ingest --skip zillow --reason "blocked by captcha"
 pnpm listings backfill-details [--limit 100] [--source craigslist]
-pnpm listings dedupe [--dry-run] [--limit 50]
-pnpm listings split [--dry-run]
+pnpm listings backfill-details --units-since 2026-12-23T09:46:53Z   # only units made since then
+pnpm listings dedupe [--dry-run] [--limit 50] [--exclude <unitId,unitId>]
+pnpm listings split [--dry-run] [--exclude <unitId,unitId>]
 pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 ```
 
@@ -65,10 +66,16 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   the unit's own lead photo hash is reused). Each other group becomes a new unit at the
   unit's pin, with unknown beds/baths/size, and gets search matches from
   `evaluateCriteria`. Reviews stay on the kept unit. `--dry-run` prints the groups.
-  Locks as `dedupe` does.
+  Locks as `dedupe` does. Beds/baths for the re-check come from each posting's title,
+  else the unit's own; afterwards the kept unit takes the beds/baths its remaining
+  postings' titles agree on, and one-posting address-less units fill unknown beds/baths
+  from their title. `--exclude` keeps named units whole.
 - **Merges need evidence (AGE-23).** `matchScore` caps a pair below the threshold unless
-  both streets are known and the same (suffix-tolerant) or the photos match (Hamming
-  ≤ 10). Fingerprints are address keys only; a map pin never is one.
+  both streets are known and the same (suffix-tolerant), or the photos match (Hamming
+  ≤ 10) and the size agrees (equal known beds, or known sqft within 10%): a landlord's
+  building photo is often shared by every plan. Fingerprints are address keys only; a
+  map pin never is one. Ads without structured beds/baths take them from the title
+  ("2 BR", "1BD/1BA", "2x1", "Studio", "estudio"); detail pages fill them too.
 - **One Craigslist job at a time.** `once` (per search, for the Craigslist source) and
   `backfill-details` take a cross-process lock, `~/Library/Caches/digital-home/craigslist.lock`
   (`{pid, command, startedAt}`, created exclusively, removed on exit, error, SIGINT or

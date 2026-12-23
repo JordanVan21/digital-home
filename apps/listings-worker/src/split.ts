@@ -126,7 +126,11 @@ function asPosting(p: StoredPosting, u: UnitToSplit["unit"]): NormalizedPosting 
  * matches are recorded. Interrupted, the worst left behind is an empty unit with no
  * matches (invisible in the app); a rerun re-checks what is still on the old unit.
  */
-export async function splitUnits(deps: SplitDeps, opts: { dryRun: boolean }): Promise<SplitResult> {
+export async function splitUnits(
+  deps: SplitDeps,
+  opts: { dryRun: boolean; exclude?: string[] },
+): Promise<SplitResult> {
+  const excluded = new Set(opts.exclude ?? []);
   const { repo } = deps;
   const counts: SplitCounts = { checked: 0, split: 0, created: 0, moved: 0, hashed: 0, matches: 0, countsSet: 0 };
   const reports: SplitUnitReport[] = [];
@@ -171,11 +175,17 @@ export async function splitUnits(deps: SplitDeps, opts: { dryRun: boolean }): Pr
     const groups: { anchor: StoredPosting; members: StoredPosting[] }[] = [
       { anchor, members: [anchor] },
     ];
+    // In the re-check, a title that names no beds/baths falls back to the unit's own: one
+    // of its postings' listing data gave them. A title naming other counts still clashes.
+    const rooms = (p: StoredPosting) => {
+      const t = bedsBathsFromTitle(p.title);
+      return { beds: t.beds ?? unit.beds, baths: t.baths ?? unit.baths };
+    };
     const asCandidate = (a: StoredPosting, i: number): UnitCandidate => ({
       id: String(i),
       lat: unit.lat,
       lon: unit.lon,
-      ...bedsBathsFromTitle(a.title),
+      ...rooms(a),
       priceCents: a.priceCents,
       sqft: null,
       photoHash: hashes.get(a.id) ?? null,
@@ -185,12 +195,21 @@ export async function splitUnits(deps: SplitDeps, opts: { dryRun: boolean }): Pr
     for (const p of postings) {
       if (p === anchor) continue;
       const best = bestMatch(
-        asPosting(p, unit),
+        { ...asPosting(p, unit), ...rooms(p) },
         hashes.get(p.id) ?? null,
         groups.map((g, i) => asCandidate(g.anchor, i)),
       );
       if (best) groups[Number(best.candidate.id)]!.members.push(p);
       else groups.push({ anchor: p, members: [p] });
+    }
+    if (excluded.has(unit.id)) {
+      // A person kept it whole: its postings' titles may still fill unknown beds/baths.
+      const t = titleCounts(postings);
+      await updateCounts(unit, {
+        beds: unit.beds === null ? t.beds : null,
+        baths: unit.baths === null ? t.baths : null,
+      });
+      continue;
     }
     // The kept unit's beds/baths may have come from a posting that leaves it (or from
     // none of its postings, AGE-24): take what the remaining postings' titles agree on.

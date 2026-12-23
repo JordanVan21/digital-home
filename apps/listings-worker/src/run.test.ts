@@ -129,6 +129,12 @@ describe("parseArgs", () => {
   it("parses split with --dry-run", () => {
     expect(parseArgs(["split"])).toEqual({ kind: "split", dryRun: false, deadlineMinutes: 360 });
     expect(parseArgs(["split", "--dry-run"])).toEqual({ kind: "split", dryRun: true, deadlineMinutes: 360 });
+    expect(parseArgs(["split", "--exclude", "u1"])).toEqual({
+      kind: "split",
+      dryRun: false,
+      exclude: ["u1"],
+      deadlineMinutes: 360,
+    });
     for (const bad of [["split", "--limit", "3"], ["split", "x"], ["split", "--force"]])
       expect(() => parseArgs(bad)).toThrow(UsageError);
   });
