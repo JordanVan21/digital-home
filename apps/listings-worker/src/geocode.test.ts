@@ -148,6 +148,50 @@ describe("geocode", () => {
     expect(cache.set).not.toHaveBeenCalled();
   });
 
+  describe("cache errors", () => {
+    beforeEach(() => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("treats a rejecting get as not cached", async () => {
+      const { cache } = memoryCache();
+      cache.get = vi.fn().mockRejectedValue(new Error("db down"));
+      fetchMock.mockResolvedValueOnce(json(censusMatch));
+      const hit = await geocode("100 Pine St", cache);
+      expect(hit?.provider).toBe("census");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("treats a synchronously throwing get as not cached", async () => {
+      const { cache } = memoryCache();
+      cache.get = vi.fn(() => {
+        throw new Error("boom");
+      });
+      fetchMock.mockResolvedValueOnce(json(censusMatch));
+      expect((await geocode("100 Pine St", cache))?.provider).toBe("census");
+    });
+
+    it("still returns the hit when set rejects", async () => {
+      const { cache } = memoryCache();
+      cache.set = vi.fn().mockRejectedValue(new Error("db down"));
+      fetchMock.mockResolvedValueOnce(json(censusMatch));
+      expect((await geocode("100 Pine St", cache))?.city).toBe("Seattle");
+    });
+
+    it("returns null when set rejects after both providers miss", async () => {
+      const { cache } = memoryCache();
+      cache.set = vi.fn().mockRejectedValue(new Error("db down"));
+      fetchMock
+        .mockResolvedValueOnce(json(censusMiss))
+        .mockResolvedValueOnce(json([]));
+      expect(await geocode("Zzz", cache)).toBeNull();
+      expect(cache.set).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("spaces Nominatim requests at least 1 s apart", async () => {
     vi.useFakeTimers();
     const { cache } = memoryCache();

@@ -119,25 +119,43 @@ async function viaNominatim(q: string): Promise<Outcome> {
   }
 }
 
+/** Cache failures must never break geocoding: a bad `get` is a miss, a bad `set` is dropped. */
+async function safeGet(cache: GeocodeCache, q: string) {
+  try {
+    return await cache.get(q);
+  } catch (err) {
+    console.warn("geocode cache get failed", err);
+    return undefined;
+  }
+}
+
+async function safeSet(cache: GeocodeCache, q: string, hit: GeocodeHit | null) {
+  try {
+    await cache.set(q, hit);
+  } catch (err) {
+    console.warn("geocode cache set failed", err);
+  }
+}
+
 export async function geocode(
   address: string,
   cache: GeocodeCache,
 ): Promise<GeocodeHit | null> {
   const q = normalizeGeocodeQuery(address);
-  const cached = await cache.get(q);
+  const cached = await safeGet(cache, q);
   if (cached !== undefined) return cached;
 
   const census = await viaCensus(q);
   if (!census.failed && census.hit) {
-    await cache.set(q, census.hit);
+    await safeSet(cache, q, census.hit);
     return census.hit;
   }
   const nominatim = await viaNominatim(q);
   if (!nominatim.failed && nominatim.hit) {
-    await cache.set(q, nominatim.hit);
+    await safeSet(cache, q, nominatim.hit);
     return nominatim.hit;
   }
   // Only a definitive "no match" from both providers is worth remembering.
-  if (!census.failed && !nominatim.failed) await cache.set(q, null);
+  if (!census.failed && !nominatim.failed) await safeSet(cache, q, null);
   return null;
 }
