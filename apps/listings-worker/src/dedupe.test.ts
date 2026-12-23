@@ -130,6 +130,18 @@ describe("dedupeUnits", () => {
     expect((await dedupeUnits(repo, { dryRun: false })).counts.merged).toBe(2);
   });
 
+  it("merges a repost that leads with a different photo at the same numbered street (AGE-35)", async () => {
+    // 100 Callan St.: the same studio, $2,695, 480 sq ft, photos 28+ bits apart.
+    const { repo, seed } = setup();
+    const at = { street: "100 Callan St.", city: "San Leandro", beds: 0, baths: 1, sqft: 480, priceCents: 269500 };
+    const older = await seed(at, 0n);
+    const newer = await seed({ ...at, location: { lat: HOME.lat + 5 * DLAT_PER_M, lon: HOME.lon } }, 0xffffffffffffffffn);
+    // Another plan at the address, also with its own photo, stays apart.
+    await seed({ ...at, sqft: 419, beds: null, priceCents: 235100 }, 0x0f0f0f0f0f0f0f0fn);
+    const r = await dedupeUnits(repo, { dryRun: true });
+    expect(r.pairs.map((p) => [p.keep.id, p.drop.id])).toEqual([[older, newer]]);
+  });
+
   it("merges a street spelled without its suffix", async () => {
     const { repo, seed } = setup();
     const older = await seed({ street: "42000 Osgood Rd" });

@@ -290,6 +290,69 @@ describe("matchScore", () => {
   });
 });
 
+describe("matchScore: a repost leading with another photo (AGE-35)", () => {
+  // Live pairs from the 2026-12-23 re-run: the same ad reposted, each time with a different lead photo.
+  const pairs: [string, Partial<NormalizedPosting>, Partial<UnitCandidate>, number][] = [
+    ["100 Callan St.", { beds: 0, baths: 1, sqft: 480, priceCents: 269500, location: { lat: 37.7255, lon: -122.1557 } },
+      { beds: 0, baths: 1, sqft: 480, priceCents: 269500, lat: 37.725529, lon: -122.155676 }, 28],
+    ["39867 Fremont Blvd", { sqft: 744, priceCents: 259900, location: { lat: 37.5419605908765, lon: -121.97655069683 } },
+      { sqft: 744, priceCents: 259900, lat: 37.541961, lon: -121.976552 }, 42],
+    ["321 Oxford Way", { sqft: 550, priceCents: 250000, location: { lat: 37.5285906207278, lon: -122.274360980694 } },
+      { sqft: 550, priceCents: 265000, lat: 37.528591, lon: -122.274356 }, 32],
+    ["405 Rancho Arroyo Pkwy", { sqft: 630, priceCents: 224500, location: { lat: 37.5801, lon: -121.994 } },
+      { sqft: 630, priceCents: 224500, lat: 37.580085, lon: -121.994038 }, 30],
+    ["1755 Trinity Ave", { sqft: 625, priceCents: 249800, location: { lat: 37.9010200630364, lon: -122.065343112253 } },
+      { sqft: 625, priceCents: 254900, lat: 37.90102, lon: -122.065346 }, 29],
+  ];
+  it.each(pairs)("%s with photos %i bits apart is the same apartment", (street, p, c, bits) => {
+    expect(matchScore(posting({ ...p, street }), H, cand({ ...c, street, photoHash: flip(H, bits) }))).toBeGreaterThanOrEqual(
+      SAME_UNIT_THRESHOLD,
+    );
+  });
+  it("the same numbered street, no contradiction and a price within 10% match even with pins 100 m apart", () => {
+    const street = "100 Callan St.";
+    const far = cand({ street, lat: north(100).lat, lon: north(100).lon, priceCents: 320000, photoHash: flip(H, 40) });
+    expect(matchScore(posting({ street }), H, far)).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore(posting({ street }), null, far)).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    // More than 10% apart in price: no guaranteed match.
+    expect(matchScore(posting({ street }), H, { ...far, priceCents: 340000 })).toBeLessThan(SAME_UNIT_THRESHOLD);
+    // An unknown price is not "within 10%".
+    expect(matchScore(posting({ street, priceCents: null }), H, far)).toBeLessThan(SAME_UNIT_THRESHOLD);
+  });
+  it("a contradiction still keeps them apart, whatever the photo", () => {
+    // 405 Rancho Arroyo Pkwy: 630 vs 710 sq ft share the building photo (Hamming 0).
+    const street = "405 Rancho Arroyo Pkwy";
+    const p = posting({ street, sqft: 630, priceCents: 224500 });
+    expect(matchScore(p, H, cand({ street, sqft: 710, priceCents: 232500, photoHash: H }))).toBeLessThanOrEqual(0.3);
+    expect(matchScore(p, H, cand({ street, beds: 2, priceCents: 232500, photoHash: flip(H, 40) }))).toBeLessThanOrEqual(0.3);
+    expect(matchScore({ ...p, unit: "3" }, H, cand({ street, unit: "7", priceCents: 232500 }))).toBeLessThanOrEqual(0.3);
+  });
+  it("without a shared numbered street, the positive-evidence gate stays", () => {
+    // No street: a different photo is no evidence; the same pin and price stay below.
+    const here = cand({ lat: P0.lat, lon: P0.lon, priceCents: 300000, photoHash: flip(H, 40) });
+    expect(matchScore(posting(), H, here)).toBeLessThanOrEqual(0.5);
+    expect(matchScore(posting({ street: "Callan Ave" }), H, { ...here, street: "Callan Ave" })).toBeLessThanOrEqual(0.5);
+    // A numbered street on one side only is not a shared street.
+    expect(matchScore(posting({ street: "100 Callan St" }), H, here)).toBeLessThanOrEqual(0.5);
+  });
+  it("a photo mismatch never scores below the same pair with photos unknown", () => {
+    const streets = [null, "1 Oak St", "Oak St"];
+    const offsets = [0, 60, 120, 180];
+    const prices = [300000, 315000, 330000, null];
+    for (const ps of streets)
+      for (const cs of streets)
+        for (const m of offsets)
+          for (const price of prices)
+            for (const beds of [1, null])
+              for (const bits of [0, 8, 12, 20, 30, 64]) {
+                const p = posting({ street: ps, beds });
+                const c = cand({ street: cs, lat: north(m).lat, lon: north(m).lon, priceCents: price });
+                const without = matchScore(p, null, c);
+                expect(matchScore(p, H, { ...c, photoHash: flip(H, bits) })).toBeGreaterThanOrEqual(without);
+              }
+  });
+});
+
 describe("sameStreet", () => {
   it("is equal canonical streets, or one with its trailing suffix dropped", () => {
     expect(sameStreet("42000 osgood", "42000 osgood rd")).toBe(true);

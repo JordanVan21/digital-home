@@ -562,6 +562,23 @@ describe("fingerprint merges obey the contradiction rules (AGE-30)", () => {
     expect(s.units.filter((u) => u.fingerprint !== null)).toHaveLength(1);
   });
 
+  it("a second plan's repost leading with another photo joins that plan's unit (AGE-35)", async () => {
+    // 39867 Fremont Blvd: the 880 sq ft plan holds the address key; the 744 sq ft plan is
+    // reposted daily, each time with a different lead photo.
+    const ctx = makeCtx();
+    ctx.hashPhoto
+      .mockResolvedValueOnce(0x0123456789abcdefn)
+      .mockResolvedValueOnce(0n)
+      .mockResolvedValueOnce(0xffffffffffffffffn);
+    expect(await ingestListing(plan(880), ctx)).toBe("new");
+    expect(await ingestListing(plan(744), ctx)).toBe("new");
+    const second = ctx.repo.inspect().units[1]!.id;
+    expect(await ingestListing({ ...plan(744), lat: HOME.lat + 80 * DLAT_PER_M, priceText: "$2,600" }, ctx)).toBe("merged");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(2);
+    expect(s.postings.filter((p) => p.unitId === second)).toHaveLength(2);
+  });
+
   it("a fingerprint hit that contradicts nothing still merges", async () => {
     const ctx = makeCtx();
     expect(await ingestListing(plan(700), ctx)).toBe("new");

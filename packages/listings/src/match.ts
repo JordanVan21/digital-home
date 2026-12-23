@@ -62,8 +62,10 @@ export function sameStreet(a: string, b: string): boolean {
  * Without photos: 0.6 * distance + 0.4 * price.
  *   distance: 1 at <= 50 m, falling linearly to 0 at 200 m (unknown: 0.5)
  *   price:    1 at <= 5% apart, falling linearly to 0 at 15% (unknown: 0.5)
- * With both photo hashes: 0.35 * (that) + 0.65 * photo, so photos can override either way.
- *   photo: 1 at Hamming <= 10, falling linearly to 0 at 24 (> 24 is clearly a different unit)
+ * With both photo hashes: the larger of that and 0.35 * (that) + 0.65 * photo, so a matching
+ * photo lifts the score but a different one never lowers it (AGE-35: a repost often leads
+ * with another shot).
+ *   photo: 1 at Hamming <= 10, falling linearly to 0 at 24
  * Without positive identity evidence the result is capped at 0.5, below the threshold,
  * however close the pin and price (AGE-23). Evidence is either
  *   - both streets known with a house number and the same; where neither side has a unit
@@ -72,6 +74,8 @@ export function sameStreet(a: string, b: string): boolean {
  *   - photos within Hamming 10 together with equal known beds or known sizes within 10%
  *     (a building photo is often shared by every floor plan).
  * A street without a house number counts as unknown.
+ * Address evidence with both prices known and within 10% (relative to the larger) scores at
+ * least the threshold, whatever the pins and photos (AGE-35).
  * Known, differing beds, baths, streets or units cap the result at 0.3 whatever else agrees,
  * as do known sizes more than 10% apart (relative to the larger): different floor plans in
  * one building often share a building photo, a pin and a near price (AGE-22).
@@ -96,12 +100,13 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
   let score = 0.6 * distance + 0.4 * price;
   const hamming =
     photoHash !== null && c.photoHash !== null ? hammingDistance(photoHash, c.photoHash) : null;
+  // Photos are positive evidence only (AGE-35): a landlord reposting one apartment leads
+  // with a different shot each time, so a mismatch never scores below photos unknown.
   if (hamming !== null) {
     const photo = clamp01((24 - hamming) / 14);
-    score = 0.35 * score + 0.65 * photo;
+    score = Math.max(score, 0.35 * score + 0.65 * photo);
   }
 
-  const differs = <T>(a: T | null, b: T | null) => a !== null && b !== null && a !== b;
   // A street without a house number ("buena vista", "68th Ave") names no one building:
   // it counts as unknown, neither evidence nor a difference.
   const street = (s: string | null) => {
@@ -128,14 +133,13 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
     unit(p.unit) === null && unit(c.unit) === null && (p.beds === null || c.beds === null);
   const addressProves = sameAddress && (!planUnsure || photoMatch || knownSizesClose);
   if (!addressProves && !samePhoto) score = Math.min(score, NO_EVIDENCE_CAP);
-  if (
-    differs(p.beds, c.beds) ||
-    differs(p.baths, c.baths) ||
-    sizesDiffer(p.sqft, c.sqft) ||
-    (ps !== null && cs !== null && !sameStreet(ps, cs)) ||
-    differs(unit(p.unit), unit(c.unit))
-  )
-    score = Math.min(score, 0.3);
+  // The same numbered street, nothing contradicting and a price within 10% is the same
+  // apartment (AGE-35), however far apart the two pins (a geocoded address vs the ad's pin).
+  // Both prices known and within 10% of the larger (the same test as for sizes).
+  const priceWithin10 =
+    p.priceCents !== null && c.priceCents !== null && !sizesDiffer(p.priceCents, c.priceCents);
+  if (addressProves && priceWithin10) score = Math.max(score, SAME_UNIT_THRESHOLD);
+  if (contradicts(p, c)) score = Math.min(score, 0.3);
   return clamp01(score);
 }
 
