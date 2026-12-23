@@ -48,13 +48,24 @@ describe("normalizeStreet", () => {
 
 describe("fingerprint", () => {
   it("matches the same street+unit across sources", () => {
-    const a = posting({ source: "zillow", street: "1234 N. First Street", unit: "Apt 5" });
-    const b = posting({ source: "craigslist", street: "1234 north 1st st", unit: "#5" });
-    expect(fingerprint(a)).toBe("addr:1234 n 1st st|5");
+    const a = posting({ source: "zillow", street: "1234 N. First Street", unit: "Apt 5", city: "San  Jose" });
+    const b = posting({ source: "craigslist", street: "1234 north 1st st", unit: "#5", city: "san jose" });
+    expect(fingerprint(a)).toBe("addr:san jose|1234 n 1st st|5");
     expect(fingerprint(a)).toBe(fingerprint(b));
   });
+  it("keeps the same street address in different cities apart", () => {
+    const a = fingerprint(posting({ street: "100 Main St", city: "Milpitas" }));
+    const b = fingerprint(posting({ street: "100 Main St", city: "San Jose" }));
+    expect(a).not.toBe(b);
+  });
+  it("uses the zip when city is missing, and geo/null when both are missing", () => {
+    expect(fingerprint(posting({ street: "100 Main St", postal: "95035-1234" }))).toBe("addr:zip:95035|100 main st|");
+    const loc = { lat: 37.5, lon: -121.9 };
+    expect(fingerprint(posting({ street: "100 Main St", location: loc }))).toBe("geo:37.5000,-121.9000|b2|ba1");
+    expect(fingerprint(posting({ street: "100 Main St" }))).toBeNull();
+  });
   it("uses an empty unit for a building with no unit", () => {
-    expect(fingerprint(posting({ street: "1 Main St" }))).toBe("addr:1 main st|");
+    expect(fingerprint(posting({ street: "1 Main St", city: "Fremont" }))).toBe("addr:fremont|1 main st|");
   });
   it("falls back to geo with 4dp rounding when there is no street", () => {
     const p = posting({ location: { lat: 37.548512, lon: -121.988649 } });
@@ -64,7 +75,7 @@ describe("fingerprint", () => {
     );
   });
   it("falls back to geo when the street has no house number", () => {
-    const p = posting({ street: "Main St", location: { lat: 37.5, lon: -121.9 } });
+    const p = posting({ street: "Main St", city: "Fremont", location: { lat: 37.5, lon: -121.9 } });
     expect(fingerprint(p)).toBe("geo:37.5000,-121.9000|b2|ba1");
   });
   it("is null with no street and no location", () => {

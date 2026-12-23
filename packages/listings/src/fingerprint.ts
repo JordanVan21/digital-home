@@ -28,16 +28,25 @@ const normalizeUnit = (unit: string): string =>
     .replace(/^\s*(?:apt|apartment|unit|ste|suite)\b/, "")
     .replace(/[^a-z0-9]/g, "");
 
+/** Normalised city, else `zip:<5 digits>`; null when neither is known. */
+function locality(p: NormalizedPosting): string | null {
+  const city = p.city?.toLowerCase().replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+  if (city) return city;
+  const zip = p.postal ? /\d{5}/.exec(p.postal)?.[0] : undefined;
+  return zip ? `zip:${zip}` : null;
+}
+
 /**
- * Cross-source identity key. Prefers street address + unit; falls back to a
+ * Cross-source identity key. Prefers locality + street address + unit; falls back to a
  * rounded map pin plus beds/baths; null when neither is known.
  */
 export function fingerprint(p: NormalizedPosting): string | null {
   if (p.street) {
     const street = normalizeStreet(p.street);
-    if (/\d/.test(street)) {
+    const where = locality(p);
+    if (where && /\d/.test(street)) {
       const unit = p.unit ?? splitUnit(p.street).unit ?? "";
-      return `addr:${street}|${normalizeUnit(unit)}`;
+      return `addr:${where}|${street}|${normalizeUnit(unit)}`;
     }
   }
   if (p.location) {
