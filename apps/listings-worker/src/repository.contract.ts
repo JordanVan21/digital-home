@@ -267,6 +267,20 @@ export function runRepositoryContract(
       expect(await h.inspect.run(a)).toMatchObject({ status: "failed", counts: emptyRunCounts(), error: "boom" });
     });
 
+    it("lastOkRun returns the counts of the latest ok run for that search and source", async () => {
+      await setup();
+      // Its own source, so the startRun test's fixture run does not interfere.
+      expect(await h.repo.lastOkRun(h.searchId, "apartments_com")).toBeNull();
+      const id = await h.repo.startRun(h.searchId, "apartments_com");
+      expect(await h.repo.lastOkRun(h.searchId, "apartments_com")).toBeNull();
+      const counts = { ...emptyRunCounts(), found: 42, new: 3 };
+      await h.repo.finishRun(id, "ok", counts);
+      expect(await h.repo.lastOkRun(h.searchId, "apartments_com")).toEqual(counts);
+      expect(await h.repo.lastOkRun(h.searchId, "zillow")).toBeNull();
+      await h.repo.finishRun(id, "failed", emptyRunCounts(), "boom");
+      expect(await h.repo.lastOkRun(h.searchId, "apartments_com")).toBeNull();
+    });
+
     it("geocodeCache distinguishes miss, negative and hit", async () => {
       await setup();
       const q = `__contract_test__ ${run}`;

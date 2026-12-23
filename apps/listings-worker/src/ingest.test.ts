@@ -1,0 +1,300 @@
+import type { RawListing } from "@house/contracts";
+import { describe, expect, it, vi } from "vitest";
+import { ingestListing, runSource } from "./ingest";
+import {
+  DLAT_PER_M,
+  HOME,
+  NOW,
+  SEARCH,
+  fakeAdapter,
+  makeCtx,
+  rawListing,
+} from "./ingest.test-helpers";
+import { emptyRunCounts } from "./repository";
+
+const geoOnly = (over: Partial<RawListing> = {}) =>
+  rawListing({ address: null, ...over });
+
+describe("ingestListing", () => {
+  it("the same source ID twice: the second is an update, one unit", async () => {
+    const ctx = makeCtx();
+    const raw = rawListing();
+    expect(await ingestListing(raw, ctx)).toBe("new");
+    expect(await ingestListing(raw, ctx)).toBe("updated");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(1);
+    expect(s.postings).toHaveLength(1);
+  });
+
+  it("a price change on a known posting is recorded in price history", async () => {
+    const ctx = makeCtx();
+    const raw = rawListing();
+    await ingestListing(raw, ctx);
+    expect(await ingestListing({ ...raw, priceText: "$2,400" }, ctx)).toBe("updated");
+    const s = ctx.repo.inspect();
+    expect(s.priceHistory.map((h) => h.priceCents)).toEqual([250000, 240000]);
+    expect(s.units[0]!.priceCents).toBe(240000);
+  });
+
+  it("a repost with a new ID, same street and price +2% merges and keeps the user's Pass", async () => {
+    const ctx = makeCtx();
+    expect(await ingestListing(rawListing(), ctx)).toBe("new");
+    const unitId = ctx.repo.inspect().units[0]!.id;
+    ctx.repo.addReview("user-1", unitId, "pass");
+
+    expect(await ingestListing(rawListing({ priceText: "$2,550" }), ctx)).toBe("merged");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(1);
+    expect(s.postings).toHaveLength(2);
+    expect(s.postings.every((p) => p.unitId === unitId)).toBe(true);
+    expect(s.reviews).toEqual([{ userId: "user-1", unitId, decision: "pass" }]);
+  });
+
+  it("a jittered geo-only repost 60 m away with the same beds/baths merges", async () => {
+    const ctx = makeCtx();
+    expect(await ingestListing(geoOnly(), ctx)).toBe("new");
+    const moved = geoOnly({ lat: HOME.lat + 60 * DLAT_PER_M });
+    expect(await ingestListing(moved, ctx)).toBe("merged");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(1);
+    expect(s.postings).toHaveLength(2);
+  });
+
+  it("a geo-only listing nearby with different beds is a separate unit", async () => {
+    const ctx = makeCtx();
+    await ingestListing(geoOnly(), ctx);
+    expect(await ingestListing(geoOnly({ lat: HOME.lat + 60 * DLAT_PER_M, beds: 3 }), ctx)).toBe("new");
+    expect(ctx.repo.inspect().units).toHaveLength(2);
+  });
+
+  it("over budget is filtered and nothing is stored", async () => {
+    const ctx = makeCtx();
+    expect(await ingestListing(rawListing({ priceText: "$3,500" }), ctx)).toEqual({
+      filtered: "over_budget",
+    });
+    const s = ctx.repo.inspect();
+    expect(s.units).toEqual([]);
+    expect(s.postings).toEqual([]);
+    expect(s.matches).toEqual([]);
+  });
+
+  it("hashPhoto is not called for source-ID updates or fingerprint merges", async () => {
+    const ctx = makeCtx();
+    const raw = rawListing();
+    await ingestListing(raw, ctx);
+    ctx.hashPhoto.mockClear();
+    expect(await ingestListing(raw, ctx)).toBe("updated");
+    expect(await ingestListing(rawListing(), ctx)).toBe("merged");
+    expect(ctx.hashPhoto).not.toHaveBeenCalled();
+  });
+
+  it("a new unit stores its photo hash", async () => {
+    const ctx = makeCtx();
+    ctx.hashPhoto.mockResolvedValue(0xf00dn);
+    const raw = rawListing();
+    expect(await ingestListing(raw, ctx)).toBe("new");
+    expect(ctx.hashPhoto).toHaveBeenCalledWith(raw.photos[0]);
+    expect(ctx.repo.inspect().units[0]!.photoHash).toBe(0xf00dn);
+  });
+
+  it("photos can tell apart two nearby same-size units", async () => {
+    const ctx = makeCtx();
+    ctx.hashPhoto.mockResolvedValueOnce(0n).mockResolvedValueOnce(0xffffffffffffffffn);
+    await ingestListing(geoOnly(), ctx);
+    expect(await ingestListing(geoOnly({ lat: HOME.lat + 60 * DLAT_PER_M }), ctx)).toBe("new");
+    expect(ctx.repo.inspect().units).toHaveLength(2);
+  });
+
+  it("records a search match with the distance for kept listings", async () => {
+    const ctx = makeCtx();
+    await ingestListing(rawListing({ lat: HOME.lat + 0.01 }), ctx);
+    const s = ctx.repo.inspect();
+    expect(s.matches).toHaveLength(1);
+    expect(s.matches[0]).toMatchObject({ searchId: SEARCH.id, unitId: s.units[0]!.id });
+    expect(s.matches[0]!.distanceMiles).toBeCloseTo(0.69, 1);
+  });
+
+  it("a listing whose normalisation throws is a parse failure, nothing stored", async () => {
+    const ctx = makeCtx();
+    const bad = rawListing({ address: { street: 5 } } as unknown as Partial<RawListing>);
+    expect(await ingestListing(bad, ctx)).toBe("parse_failure");
+    expect(ctx.repo.inspect().units).toEqual([]);
+  });
+
+  it("geocodes a located-less listing with a street, filling location and city", async () => {
+    const ctx = makeCtx();
+    ctx.geocode.mockResolvedValue({ lat: HOME.lat, lon: HOME.lon, city: "Fremont", provider: "census" });
+    const raw = rawListing({
+      lat: null,
+      lon: null,
+      address: { street: "123 Main St", region: "CA", postal: "94538" },
+    });
+    expect(await ingestListing(raw, ctx)).toBe("new");
+    expect(ctx.geocode).toHaveBeenCalledWith("123 Main St, CA 94538", ctx.repo.geocodeCache);
+    const u = ctx.repo.inspect().units[0]!;
+    expect(u).toMatchObject({ lat: HOME.lat, lon: HOME.lon, city: "Fremont" });
+    expect(ctx.repo.inspect().matches[0]!.distanceMiles).toBeCloseTo(0, 5);
+  });
+
+  it("a geocode hit outside the radius filters the listing", async () => {
+    const ctx = makeCtx();
+    ctx.geocode.mockResolvedValue({ lat: 34.05, lon: -118.24, city: "Los Angeles", provider: "census" });
+    const raw = rawListing({ lat: null, lon: null });
+    expect(await ingestListing(raw, ctx)).toEqual({ filtered: "outside_radius" });
+    expect(ctx.geocode).toHaveBeenCalledWith("123 Main St, Fremont, CA 94538", ctx.repo.geocodeCache);
+  });
+
+  it("a geocode miss keeps the listing as location_unknown", async () => {
+    const ctx = makeCtx();
+    expect(await ingestListing(rawListing({ lat: null, lon: null }), ctx)).toBe("new");
+    const s = ctx.repo.inspect();
+    expect(s.units[0]!.lat).toBeNull();
+    expect(s.matches[0]!.distanceMiles).toBeNull();
+  });
+
+  it("does not geocode when location is known or no street is given", async () => {
+    const ctx = makeCtx();
+    await ingestListing(rawListing(), ctx);
+    await ingestListing(rawListing({ lat: null, lon: null, address: { city: "Fremont" } }), ctx);
+    expect(ctx.geocode).not.toHaveBeenCalled();
+  });
+
+  it("never deletes units", async () => {
+    const ctx = makeCtx();
+    await ingestListing(rawListing(), ctx);
+    const before = ctx.repo.inspect().units.map((u) => u.id);
+    await ingestListing(rawListing(), ctx);
+    await ingestListing(geoOnly({ lat: HOME.lat + 0.0001 }), ctx);
+    const after = ctx.repo.inspect().units.map((u) => u.id);
+    expect(after).toEqual(expect.arrayContaining(before));
+  });
+});
+
+describe("runSource", () => {
+  /** Distinct apartments: different streets, pins ~1 km apart. */
+  const listings = (n: number) =>
+    Array.from({ length: n }, (_, i) =>
+      rawListing({ address: { street: `${i + 1} Oak St`, city: "Fremont" }, lat: HOME.lat + 0.01 * (i + 1) }),
+    );
+
+  it("a successful run finishes ok and calls markStale once with now - 3 days", async () => {
+    const ctx = makeCtx();
+    const counts = await runSource(fakeAdapter(listings(3)), SEARCH, ctx);
+    expect(counts).toMatchObject({ found: 3, new: 3 });
+    const s = ctx.repo.inspect();
+    expect(s.runs).toHaveLength(1);
+    expect(s.runs[0]).toMatchObject({ status: "ok", counts, error: null });
+    expect(s.staleCalls).toEqual([
+      { source: "craigslist", notSeenSince: new Date(NOW.getTime() - 3 * 24 * 3600 * 1000) },
+    ]);
+  });
+
+  it("an adapter throwing after 5 listings fails the run with partial counts and no markStale", async () => {
+    const ctx = makeCtx();
+    const adapter = fakeAdapter(listings(5), { failWith: new Error("HTTP 503 from craigslist") });
+    await expect(runSource(adapter, SEARCH, ctx)).rejects.toThrow("HTTP 503 from craigslist");
+    const s = ctx.repo.inspect();
+    expect(s.runs[0]).toMatchObject({ status: "failed", error: "HTTP 503 from craigslist" });
+    expect(s.runs[0]!.counts!.found).toBe(5);
+    expect(s.runs[0]!.counts!.new).toBe(5);
+    expect(s.staleCalls).toEqual([]);
+  });
+
+  it("tallies new, updated, merged, filtered and parse failures", async () => {
+    const ctx = makeCtx();
+    const known = rawListing({ address: { street: "9 Elm St", city: "Fremont" } });
+    await ingestListing(known, ctx);
+    const batch = [
+      known, // updated
+      rawListing({ address: { street: "9 Elm St", city: "Fremont" } }), // merged
+      rawListing({ address: { street: "1 Pine St", city: "Fremont" }, lat: HOME.lat + 0.02 }), // new
+      rawListing({ priceText: "$9,000" }), // over_budget
+      rawListing({ lat: 34.05, lon: -118.24 }), // outside_radius
+      rawListing({ address: { street: 5 } } as unknown as Partial<RawListing>), // parse failure
+    ];
+    const counts = await runSource(fakeAdapter(batch), SEARCH, ctx);
+    expect(counts).toEqual({
+      ...emptyRunCounts(),
+      found: 6,
+      new: 1,
+      updated: 1,
+      merged: 1,
+      filtered: { over_budget: 1, outside_radius: 1 },
+      parseFailures: 1,
+    });
+  });
+
+  it("records gaps without failing the run; parse_failure gaps count as parse failures", async () => {
+    const ctx = makeCtx();
+    const adapter = fakeAdapter(listings(2), {
+      gaps: [
+        { kind: "band_saturated", detail: "$2000-2500", count: 1 },
+        { kind: "parse_failure", detail: "bad card", count: 2 },
+        { kind: "band_saturated", detail: "$2500-3000", count: 1 },
+      ],
+    });
+    const counts = await runSource(adapter, SEARCH, ctx);
+    expect(counts.gaps).toEqual({ band_saturated: 2, parse_failure: 2 });
+    expect(counts.parseFailures).toBe(2);
+    expect(ctx.repo.inspect().runs[0]!.status).toBe("ok");
+    expect(ctx.repo.inspect().staleCalls).toHaveLength(1);
+  });
+
+  it("zero results fails the run as suspicious and does not mark stale", async () => {
+    const ctx = makeCtx();
+    await expect(runSource(fakeAdapter([]), SEARCH, ctx)).rejects.toThrow(/suspiciously few results/);
+    const s = ctx.repo.inspect();
+    expect(s.runs[0]).toMatchObject({ status: "failed" });
+    expect(s.runs[0]!.error).toMatch(/^suspiciously few results \(0 /);
+    expect(s.staleCalls).toEqual([]);
+  });
+
+  it("fewer than half the last ok run's results fails as suspicious; half or more is fine", async () => {
+    const ctx = makeCtx();
+    await runSource(fakeAdapter(listings(10)), SEARCH, ctx);
+    expect(ctx.repo.inspect().staleCalls).toHaveLength(1);
+
+    await expect(runSource(fakeAdapter(listings(4)), SEARCH, ctx)).rejects.toThrow(
+      "suspiciously few results (4 vs 10 last time)",
+    );
+    let s = ctx.repo.inspect();
+    expect(s.runs[0]).toMatchObject({ status: "failed", error: "suspiciously few results (4 vs 10 last time)" });
+    expect(s.runs[0]!.counts!.found).toBe(4);
+    expect(s.staleCalls).toHaveLength(1);
+
+    await runSource(fakeAdapter(listings(5)), SEARCH, ctx);
+    s = ctx.repo.inspect();
+    expect(s.runs[0]!.status).toBe("ok");
+    expect(s.staleCalls).toHaveLength(2);
+  });
+
+  it("fetches details only for unknown listings that pass the search", async () => {
+    const ctx = makeCtx();
+    const known = rawListing({ address: { street: "9 Elm St", city: "Fremont" } });
+    await ingestListing(known, ctx);
+    const fresh = rawListing({ address: { street: "1 Pine St", city: "Fremont" }, lat: HOME.lat + 0.02 });
+    const pricey = rawListing({ priceText: "$9,000" });
+    const detail = vi.fn(async (r: RawListing) => ({ ...r, sqft: 1234 }));
+    await runSource(fakeAdapter([known, fresh, pricey], { detail }), SEARCH, ctx);
+    expect(detail.mock.calls.map(([r]) => r.sourceListingId)).toEqual([fresh.sourceListingId]);
+    const unit = ctx.repo.inspect().units.find((u) => u.street === "1 Pine St")!;
+    expect(unit.sqft).toBe(1234);
+  });
+
+  it("skips detail fetches when details: false", async () => {
+    const ctx = makeCtx();
+    const detail = vi.fn(async (r: RawListing) => r);
+    await runSource(fakeAdapter(listings(2), { detail }), SEARCH, ctx, { details: false });
+    expect(detail).not.toHaveBeenCalled();
+  });
+
+  it("a failing detail fetch is counted and the search-page data is ingested", async () => {
+    const ctx = makeCtx();
+    const detail = vi.fn(async (): Promise<RawListing> => {
+      throw new Error("detail 404");
+    });
+    const counts = await runSource(fakeAdapter(listings(2), { detail }), SEARCH, ctx);
+    expect(counts).toMatchObject({ found: 2, new: 2, skippedDetails: 2 });
+    expect(ctx.repo.inspect().runs[0]!.status).toBe("ok");
+  });
+});

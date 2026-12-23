@@ -68,6 +68,8 @@ export interface ListingRepository {
     counts: RunCounts,
     error?: string,
   ): Promise<void>;
+  /** Counts of the most recently finished ok run for this search and source, if any. */
+  lastOkRun(searchId: string, source: ListingSource): Promise<RunCounts | null>;
   /** Units of `source` that no source has shown since `notSeenSince` become possibly_gone. */
   markStale(source: ListingSource, notSeenSince: Date): Promise<number>;
   geocodeCache: GeocodeCache;
@@ -380,6 +382,21 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
       );
     },
 
+    async lastOkRun(searchId, source) {
+      const row = ok(
+        await db
+          .from("scrape_runs")
+          .select("counts")
+          .eq("search_id", searchId)
+          .eq("source", source)
+          .eq("status", "ok")
+          .order("finished_at", { ascending: false, nullsFirst: false })
+          .limit(1)
+          .maybeSingle(),
+      );
+      return (row?.counts as RunCounts | null | undefined) ?? null;
+    },
+
     async markStale(source, notSeenSince) {
       const n = ok(
         await db.rpc("mark_stale_units", {
@@ -457,6 +474,7 @@ export function createMemoryRepository(
   const postings = new Map<string, MemPosting>();
   const runIds = new Map<string, string>(); // "search|source|date" -> run id
   const runs = new Map<string, MemoryState["runs"][number]>();
+  const runFinishedSeq = new Map<string, number>(); // run id -> finish order
   const matches = new Map<string, MemoryState["matches"][number]>();
   const priceHistory: MemoryState["priceHistory"] = [];
   const reviews: MemoryState["reviews"] = [];
@@ -630,6 +648,16 @@ export function createMemoryRepository(
       r.status = status;
       r.counts = structuredClone(counts);
       r.error = error ?? null;
+      runFinishedSeq.set(runId, ++n);
+    },
+
+    async lastOkRun(searchId, source) {
+      let best: MemoryState["runs"][number] | undefined;
+      for (const r of runs.values()) {
+        if (r.searchId !== searchId || r.source !== source || r.status !== "ok") continue;
+        if (!best || runFinishedSeq.get(r.id)! > runFinishedSeq.get(best.id)!) best = r;
+      }
+      return best?.counts ? structuredClone(best.counts) : null;
     },
 
     async markStale(source, notSeenSince) {

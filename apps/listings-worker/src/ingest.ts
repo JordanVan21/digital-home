@@ -1,0 +1,230 @@
+import type { NormalizedPosting, RawListing } from "@house/contracts";
+import {
+  SAME_UNIT_THRESHOLD,
+  evaluateCriteria,
+  fingerprint,
+  matchScore,
+  normalizeRaw,
+  type FilterReason,
+  type UnitCandidate,
+} from "@house/listings";
+import type { geocode as geocodeFn } from "./geocode";
+import {
+  emptyRunCounts,
+  type ListingRepository,
+  type RunCounts,
+  type SearchWithId,
+} from "./repository";
+import type { SourceAdapter, SourceGap } from "./sources/types";
+
+export type IngestContext = {
+  repo: ListingRepository;
+  search: SearchWithId;
+  geocode: typeof geocodeFn;
+  /** Perceptual hash of a photo URL; null when it cannot be fetched or decoded. */
+  hashPhoto: (url: string) => Promise<bigint | null>;
+  /** Clock for the staleness cutoff. Defaults to the real time. */
+  now?: () => Date;
+};
+
+export type IngestOutcome =
+  | "new"
+  | "updated"
+  | "merged"
+  | { filtered: FilterReason }
+  | "parse_failure";
+
+/** A unit not shown by any source for this long becomes possibly_gone (after a healthy run). */
+const STALE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
+/** A run that finds less than this share of the last ok run's listings is treated as broken. */
+const MIN_SHARE_OF_LAST_RUN = 0.5;
+
+type KnownPosting = Awaited<ReturnType<ListingRepository["postingBySourceId"]>>;
+
+/**
+ * Bring one scraped listing into the database, cheapest check first: a posting we
+ * already know is updated in place; otherwise it is filtered by the search, then
+ * merged into an existing unit by fingerprint or by match score, else becomes a new unit.
+ * Units are never deleted: merging only attaches a posting, so Like/Pass survive.
+ */
+export async function ingestListing(
+  raw: RawListing,
+  ctx: IngestContext,
+): Promise<IngestOutcome> {
+  const known = await ctx.repo.postingBySourceId(raw.source, raw.sourceListingId);
+  return ingestWithKnown(raw, ctx, known);
+}
+
+async function ingestWithKnown(
+  raw: RawListing,
+  ctx: IngestContext,
+  known: KnownPosting,
+): Promise<IngestOutcome> {
+  const { repo, search } = ctx;
+  let p: NormalizedPosting;
+  try {
+    p = normalizeRaw(raw);
+  } catch {
+    return "parse_failure";
+  }
+  p = await locate(p, ctx);
+  const verdict = evaluateCriteria(p, search);
+
+  const attach = async (unitId: string) => {
+    await repo.upsertPosting(unitId, p);
+    await repo.touchUnit(unitId, p);
+  };
+
+  if (known) {
+    await attach(known.unitId);
+    // A known posting that no longer fits (e.g. its price rose) is still kept up to date.
+    if (verdict.keep) await repo.recordMatch(search.id, known.unitId, verdict.distanceMiles);
+    return "updated";
+  }
+
+  if (!verdict.keep) return { filtered: verdict.reason! };
+
+  const fp = fingerprint(p);
+  const byFingerprint = fp === null ? null : await repo.unitByFingerprint(fp);
+  if (byFingerprint) {
+    await attach(byFingerprint.id);
+    await repo.recordMatch(search.id, byFingerprint.id, verdict.distanceMiles);
+    return "merged";
+  }
+
+  // Hashed once: compared against candidates, and stored if this becomes a new unit.
+  const photoHash = p.photos[0] ? await ctx.hashPhoto(p.photos[0]) : null;
+  const best = bestCandidate(p, photoHash, await repo.unitCandidates(p));
+  if (best) {
+    await attach(best.id);
+    await repo.recordMatch(search.id, best.id, verdict.distanceMiles);
+    return "merged";
+  }
+
+  const unitId = await repo.createUnit(p, fp, photoHash);
+  await repo.upsertPosting(unitId, p);
+  await repo.recordMatch(search.id, unitId, verdict.distanceMiles);
+  return "new";
+}
+
+function bestCandidate(
+  p: NormalizedPosting,
+  photoHash: bigint | null,
+  candidates: UnitCandidate[],
+): UnitCandidate | null {
+  let best: UnitCandidate | null = null;
+  let bestScore = -1;
+  for (const c of candidates) {
+    const score = matchScore(p, photoHash, c);
+    if (score >= SAME_UNIT_THRESHOLD && score > bestScore) {
+      best = c;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/**
+ * Geocode a posting without a map pin from its street address. A bare street with
+ * neither city nor postal code is not geocoded: it would match some namesake street
+ * anywhere in the country and wrongly filter the listing as outside the radius.
+ */
+async function locate(p: NormalizedPosting, ctx: IngestContext): Promise<NormalizedPosting> {
+  if (p.location || !p.street || !(p.city || p.postal)) return p;
+  const tail = [p.region, p.postal].filter(Boolean).join(" ");
+  const query = [p.street, p.city, tail].filter(Boolean).join(", ");
+  const hit = await ctx.geocode(query, ctx.repo.geocodeCache);
+  if (!hit) return p;
+  return {
+    ...p,
+    location: { lat: hit.lat, lon: hit.lon },
+    city: p.city ?? hit.city,
+    flags: p.flags.filter((f) => f !== "location_unknown"),
+  };
+}
+
+/** Whether a detail page is worth fetching: only for listings the search-page data does not already rule out. */
+function mightMatch(raw: RawListing, search: SearchWithId): boolean {
+  try {
+    return evaluateCriteria(normalizeRaw(raw), search).keep;
+  } catch {
+    return false;
+  }
+}
+
+function tally(counts: RunCounts, outcome: IngestOutcome): void {
+  if (outcome === "parse_failure") counts.parseFailures++;
+  else if (typeof outcome === "object")
+    counts.filtered[outcome.filtered] = (counts.filtered[outcome.filtered] ?? 0) + 1;
+  else counts[outcome]++;
+}
+
+/** A run that ended badly. The run row is already finished as failed when this is thrown. */
+export class RunFailedError extends Error {
+  constructor(
+    message: string,
+    readonly counts: RunCounts,
+  ) {
+    super(message);
+    this.name = "RunFailedError";
+  }
+}
+
+/**
+ * One source for one search, as a recorded run. Only a complete, plausible run marks
+ * unseen units possibly_gone: an adapter error or a suspiciously small result set
+ * finishes the run as failed and rejects, leaving every unit as it was.
+ */
+export async function runSource(
+  adapter: SourceAdapter,
+  search: SearchWithId,
+  ctx: Omit<IngestContext, "search">,
+  opts: { details?: boolean } = {},
+): Promise<RunCounts> {
+  const { repo } = ctx;
+  const ictx: IngestContext = { ...ctx, search };
+  const now = ctx.now ?? (() => new Date());
+  const details = opts.details ?? true;
+  const counts = emptyRunCounts();
+
+  // Read before startRun: re-running today resets today's row to "running".
+  const last = await repo.lastOkRun(search.id, adapter.source);
+  const runId = await repo.startRun(search.id, adapter.source);
+
+  const onGap = (g: SourceGap) => {
+    counts.gaps[g.kind] = (counts.gaps[g.kind] ?? 0) + g.count;
+    if (g.kind === "parse_failure") counts.parseFailures += g.count;
+  };
+
+  try {
+    for await (const listing of adapter.search(search, onGap)) {
+      counts.found++;
+      const known = await repo.postingBySourceId(listing.source, listing.sourceListingId);
+      let raw = listing;
+      if (!known && details && adapter.detail && mightMatch(listing, search)) {
+        try {
+          raw = await adapter.detail(listing);
+        } catch {
+          counts.skippedDetails++;
+        }
+      }
+      tally(counts, await ingestWithKnown(raw, ictx, known));
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await repo.finishRun(runId, "failed", counts, message);
+    throw err;
+  }
+
+  if (counts.found === 0 || (last && counts.found < MIN_SHARE_OF_LAST_RUN * last.found)) {
+    const message = last
+      ? `suspiciously few results (${counts.found} vs ${last.found} last time)`
+      : `suspiciously few results (${counts.found} vs no earlier ok run)`;
+    await repo.finishRun(runId, "failed", counts, message);
+    throw new RunFailedError(message, counts);
+  }
+
+  await repo.finishRun(runId, "ok", counts);
+  await repo.markStale(adapter.source, new Date(now().getTime() - STALE_AFTER_MS));
+  return counts;
+}
