@@ -54,8 +54,11 @@ const HOME_SIGNAL = new RegExp(
  * the home it wants. Words that offer ("available", "for rent", "rent out") make it not a seeker's.
  */
 const SEEKER =
-  /^\W*(?:wanted|wtb|iso)\b|\bwanted:|\blooking to rent(?! out)\b|\blooking for (?:a |an )?(?:room|place|apartment|studio|house|home|\d)\b|\bseeking (?:a |an )?(?:room|apartment|place|studio|house|home|\d)|\bin search of (?:a |an )?(?:room|apartment|place|home)\b|\bneed(?:ed)? (?:a|an) (?:room|apartment|place to)\b/;
+  /^\W*(?:wanted|wtb|iso)\b|\bwanted:|\blooking to rent\b(?! out)|\blooking for (?:a |an )?(?:room|place|apartment|studio|house|home|\d)\b|\bseeking\b (?:a |an )?(?:room|apartment|place|studio|house|home|\d)\b|\bin search of (?:a |an )?(?:room|apartment|place|home)\b|\bneed(?:ed)? (?:a|an) (?:room|apartment|place to)\b/;
 const OFFERING = /\brent(?:ing)? out\b|\bavailable\b|\bfor rent\b|\bfor lease\b|\boffering\b|\bnow leasing\b/;
+/** A landlord looking for a tenant, or a household looking for a roommate, is offering a place. */
+const TENANT = /\btenants?\b|\blessees?\b/;
+const HOUSEMATE = /\broom ?mates?\b|\broommates?\b|\bhouse ?mates?\b|\bflat ?mates?\b/;
 
 /** Solicitations from property managers: explicit enough that a home word cannot rescue them. */
 const SERVICE =
@@ -79,7 +82,7 @@ const NOT_A_UNIT = String.raw`(?!\s*(?:\/|or |and )?\s*(?:apartment|condo|studio
 const ROOM_EXPLICIT: RegExp[] = [
   new RegExp(String.raw`\b(?:private|shared|furnished|spare|temporary_)\s+(?:bed)?rooms?\b${NOT_A_UNIT}`),
   /\broom in (?:a |an |the |my |our |\d|two |three |shared|house|home|townhome)/,
-  /\brent(?:ing)? (?:a |out a )?rooms?\b|\bshared (?:house|home|apt|apartment|townhome|townhouse|housing)\b|\(shared house\)|\bco-?living\b|\broom ?mates?\b|\broomates?\b|\bsub-?let(?:ting)? (?:a )?room\b/,
+  /\bmaster bed(?:room)? (?:for rent|available) in\b|\brent(?:ing)? (?:a |out a )?rooms?\b|\bshared (?:house|home|apt|apartment|townhome|townhouse|housing)\b|\(shared house\)|\bco-?living\b|\broom ?mates?\b|\broomates?\b|\bsub-?let(?:ting)? (?:a )?room\b/,
   // "One bedroom in a house" is a room; "2 bedroom in a house" is not.
   /(?<!\b[2-9] )(?<!\b[2-9]-)(?<!two )(?<!three )(?<!four )\bbed(?:room)? (?:available |for rent )?in (?:a |our |the )?(?:shared|house|home|townhome)\b/,
   // Spanish: "cuarto" is a bedroom after a count ("1 cuartos"), a room to rent otherwise.
@@ -104,7 +107,8 @@ function roomFromTitle(title: string): boolean {
 function kindFromTitle(rawTitle: string): ListingKind {
   const title = norm(rawTitle);
   if (!title) return "apartment";
-  if (SEEKER.test(title) && !OFFERING.test(title)) return "not_housing";
+  if (HOUSEMATE.test(title)) return "room";
+  if (SEEKER.test(title) && !OFFERING.test(title) && !TENANT.test(title)) return "not_housing";
   if (SERVICE.test(title)) return "not_housing";
   if (!HOME_SIGNAL.test(title) && NOT_HOUSING.some((re) => re.test(title))) return "not_housing";
   return roomFromTitle(title) ? "room" : "apartment";

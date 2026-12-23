@@ -216,6 +216,10 @@ export function runRepositoryContract(
       await h.repo.upsertPosting(aptUnit, apt);
 
       expect(await h.repo.unitByFingerprint(fp("kind-room"), "fixture")).toBeNull();
+      // The room's fingerprint was cleared, so a new unit may take it; the room is not attached to.
+      const taker = posting({ beds: 1 });
+      const takerUnit = await h.repo.createUnit(taker, fp("kind-room"), null);
+      expect(takerUnit).not.toBe(roomUnit);
       expect((await h.repo.unitByFingerprint(fp("kind-apt"), "fixture"))?.id).toBe(aptUnit);
       const near = await h.repo.unitCandidates(posting({ beds: 1 }));
       expect(near.map((u) => u.id)).toContain(aptUnit);

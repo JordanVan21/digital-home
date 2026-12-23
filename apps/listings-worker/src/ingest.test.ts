@@ -525,4 +525,23 @@ describe("listing kinds (AGE-27)", () => {
     expect(counts).toMatchObject({ found: 3, new: 1, filtered: { not_housing: 2 } });
     expect(detail).toHaveBeenCalledTimes(1);
   });
+
+  it("an apartment ad whose fingerprint a now-room unit once held gets its own unit; the room is untouched (AGE-27)", async () => {
+    const ctx = makeCtx();
+    // Same address, beds and baths: the same fingerprint as the apartment below.
+    const shared = { address: { street: "9 Shared Way", city: "Fremont", region: "CA", postal: "94538" } };
+    await ingestListing(rawListing({ ...shared, title: "Sunny 2BR near BART" }), ctx);
+    const first = ctx.repo.inspect();
+    const unitId = first.units[0]!.id;
+    // Later knowledge says that posting is a room: the unit becomes a room and loses its fingerprint.
+    await ctx.repo.setPostingKind(first.postings[0]!.id, "room");
+    expect(await ctx.repo.unitKind(unitId)).toBe("room");
+    expect(await ingestListing(rawListing({ ...shared, title: "Lovely 2BR apartment" }), ctx)).toBe("new");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(2);
+    expect(await ctx.repo.unitKind(unitId)).toBe("room");
+    expect(s.postings.filter((p) => p.unitId === unitId)).toHaveLength(1);
+    const apt = s.units.find((u) => u.id !== unitId)!;
+    expect(await ctx.repo.unitKind(apt.id)).toBe("apartment");
+  });
 });

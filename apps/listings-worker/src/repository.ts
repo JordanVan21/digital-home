@@ -855,17 +855,20 @@ export function createSupabaseRepository(
       );
       if (isPkeyConflict(res.error)) return id;
       if (res.error?.code === "23505" && fp !== null) {
-        // Lost a race with another writer of the same fingerprint: use theirs.
+        // Lost a race with another writer of the same fingerprint: use theirs, if it is an
+        // apartment. A room or not-housing unit is never attached to (AGE-27): the new unit
+        // is made without a fingerprint instead.
         const existing = must(
           await retry("createUnit", () =>
             db
               .from("listing_units")
-              .select("id")
+              .select("id, kind")
               .eq("fingerprint", fp)
               .single(),
           ),
         );
-        return existing.id as string;
+        if (existing.kind === "apartment") return existing.id as string;
+        return this.createUnit(p, null, photoHash);
       }
       return must(res).id as string;
     },
@@ -1660,6 +1663,12 @@ export function createMemoryRepository(
     return "apartment";
   };
 
+  /** As the Postgres trigger does: a non-apartment unit holds no fingerprint. */
+  const dropFingerprint = (unitId: string) => {
+    const u = units.get(unitId);
+    if (u && unitKindOf(unitId) !== "apartment") u.fingerprint = null;
+  };
+
   const stored = (p: MemPosting): StoredPosting => {
     const meta = postingMeta.get(p.id)!;
     return {
@@ -1817,7 +1826,11 @@ export function createMemoryRepository(
 
     async createUnit(p, fp, photoHash) {
       if (fp !== null) {
-        for (const u of units.values()) if (u.fingerprint === fp) return u.id;
+        for (const u of units.values())
+          if (u.fingerprint === fp) {
+            if (unitKindOf(u.id) === "apartment") return u.id;
+            return this.createUnit(p, null, photoHash); // never attach to a room (AGE-27)
+          }
       }
       const id = nextId("unit");
       if (p.source === "fixture") fixtureUnits.add(id);
@@ -1926,6 +1939,7 @@ export function createMemoryRepository(
           };
         })(),
       });
+      dropFingerprint(unitId);
       return { postingId: id, priceChanged };
     },
 
@@ -2179,6 +2193,7 @@ export function createMemoryRepository(
       if (!p) throw new Error(`unknown posting ${postingId}`);
       if (p.kind === kind) return false;
       p.kind = kind;
+      dropFingerprint(p.unitId);
       return true;
     },
 

@@ -164,3 +164,23 @@ describe("adversarial titles", () => {
     expect(kind("Private room for rent", "house")).toBe("room");
   });
 });
+
+describe("seekers, tenants and roommates (AGE-27 round 2)", () => {
+  it.each([
+    "Wanted: tenant for 2BR house",
+    "ISO tenant for my condo",
+    "Wanted - responsible tenant for studio",
+  ])("landlord seeking a tenant is an apartment: %s", (t) => expect(kind(t)).toBe("apartment"));
+  it.each([
+    "Seeking roommate for 3BR house",
+    "Seeking a roommate for 2BR apt",
+    "Wanted: roommate for 2BR",
+    "Seeking housemate for 2BR",
+    "ISO roommate, private room",
+    "Master bedroom for rent in 3BR house",
+  ])("room: %s", (t) => expect(kind(t)).toBe("room"));
+  it("a seeker is still not housing", () => {
+    expect(kind("Seeking a 1 bedroom in San Jose")).toBe("not_housing");
+    expect(kind("Wanted: 2 bedroom near BART")).toBe("not_housing");
+  });
+});
