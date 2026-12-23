@@ -1,0 +1,49 @@
+import type { NormalizedPosting } from "@house/contracts";
+import { splitUnit } from "./normalize";
+
+const WORDS: Record<string, string> = {
+  north: "n", south: "s", east: "e", west: "w",
+  northeast: "ne", northwest: "nw", southeast: "se", southwest: "sw",
+  first: "1st", second: "2nd", third: "3rd", fourth: "4th", fifth: "5th",
+  sixth: "6th", seventh: "7th", eighth: "8th", ninth: "9th", tenth: "10th",
+  street: "st", avenue: "ave", boulevard: "blvd", drive: "dr", road: "rd",
+  lane: "ln", court: "ct", place: "pl", circle: "cir", parkway: "pkwy",
+  expressway: "expy",
+};
+
+/** Canonical street line (no unit): lowercase, no punctuation, abbreviated directionals/ordinals/suffixes. */
+export function normalizeStreet(street: string): string {
+  return splitUnit(street)
+    .street.toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => WORDS[w] ?? w)
+    .join(" ");
+}
+
+const normalizeUnit = (unit: string): string =>
+  unit
+    .toLowerCase()
+    .replace(/^\s*(?:apt|apartment|unit|ste|suite)\b/, "")
+    .replace(/[^a-z0-9]/g, "");
+
+/**
+ * Cross-source identity key. Prefers street address + unit; falls back to a
+ * rounded map pin plus beds/baths; null when neither is known.
+ */
+export function fingerprint(p: NormalizedPosting): string | null {
+  if (p.street) {
+    const street = normalizeStreet(p.street);
+    if (/\d/.test(street)) {
+      const unit = p.unit ?? splitUnit(p.street).unit ?? "";
+      return `addr:${street}|${normalizeUnit(unit)}`;
+    }
+  }
+  if (p.location) {
+    const lat = p.location.lat.toFixed(4);
+    const lon = p.location.lon.toFixed(4);
+    return `geo:${lat},${lon}|b${p.beds ?? "?"}|ba${p.baths ?? "?"}`;
+  }
+  return null;
+}

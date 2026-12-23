@@ -22,6 +22,38 @@ describe("listing contracts", () => {
     expect(parsed.photos).toEqual([]);
   });
 
+  it("accepts address: null, numeric address fields and numeric-string coordinates", () => {
+    const base = {
+      source: "craigslist",
+      sourceListingId: "1",
+      url: "https://sfbay.craigslist.org/a/1.html",
+      title: "x",
+    };
+    expect(RawListingSchema.parse({ ...base, address: null }).address).toBeNull();
+    const parsed = RawListingSchema.parse({
+      ...base,
+      address: { street: "1 Main St", postal: 94538 },
+      lat: "37.5485",
+      lon: " -121.9886 ",
+    });
+    expect(parsed.address?.postal).toBe("94538");
+    expect(parsed.lat).toBe(37.5485);
+    expect(parsed.lon).toBe(-121.9886);
+  });
+
+  it("turns non-numeric coordinate strings into null instead of rejecting", () => {
+    const parsed = RawListingSchema.parse({
+      source: "craigslist",
+      sourceListingId: "1",
+      url: "https://sfbay.craigslist.org/a/1.html",
+      title: "x",
+      lat: "n/a",
+      lon: "",
+    });
+    expect(parsed.lat).toBeNull();
+    expect(parsed.lon).toBeNull();
+  });
+
   it("rejects a raw listing with no url", () => {
     expect(
       RawListingSchema.safeParse({

@@ -205,6 +205,12 @@ importers:
         specifier: ^3.25.76
         version: 3.25.76
 
+  packages/listings:
+    dependencies:
+      '@house/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
   packages/render-agent:
     dependencies:
       '@house/asset-service':

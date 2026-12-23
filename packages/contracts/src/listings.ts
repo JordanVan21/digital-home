@@ -44,6 +44,23 @@ export const DEFAULT_SEARCH: SearchCriteria = {
   maxRentCents: 300000,
 };
 
+/** Scraped addresses sometimes carry numbers (a numeric postal code); coerce to string. */
+const addressText = z.preprocess(
+  (v) => (typeof v === "number" ? String(v) : v),
+  z.string().nullable().optional(),
+);
+
+/** Scraped coordinates may be numeric strings; anything unusable becomes null, never a rejection. */
+const looseCoordinate = z.preprocess((v) => {
+  if (typeof v === "string") {
+    const t = v.trim();
+    const n = t === "" ? NaN : Number(t);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof v === "number" && !Number.isFinite(v)) return null;
+  return v;
+}, z.number().nullable().optional());
+
 /** Untrusted scraped output, validated at the adapter boundary. */
 export const RawListingSchema = z.object({
   source: ListingSourceSchema,
@@ -56,15 +73,16 @@ export const RawListingSchema = z.object({
   sqft: z.union([z.number(), z.string()]).nullable().optional(),
   address: z
     .object({
-      street: z.string().nullable().optional(),
-      unit: z.string().nullable().optional(),
-      city: z.string().nullable().optional(),
-      region: z.string().nullable().optional(),
-      postal: z.string().nullable().optional(),
+      street: addressText,
+      unit: addressText,
+      city: addressText,
+      region: addressText,
+      postal: addressText,
     })
+    .nullable()
     .optional(),
-  lat: z.number().nullable().optional(),
-  lon: z.number().nullable().optional(),
+  lat: looseCoordinate,
+  lon: looseCoordinate,
   photos: z.array(z.string()).default([]),
   postedAt: z.string().nullable().optional(),
   raw: z.unknown().optional(),

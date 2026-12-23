@@ -5,6 +5,7 @@
     "apps/web/src",
     "packages/aesthetic-planner/src",
     "packages/contracts/src",
+    "packages/listings/src",
     "packages/scene-engine/src",
     "vitest.config.ts",
     "playwright.config.ts",
