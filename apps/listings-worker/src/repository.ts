@@ -1,0 +1,582 @@
+import type {
+  ListingSource,
+  NormalizedPosting,
+  SearchCriteria,
+} from "@house/contracts";
+import {
+  haversineMiles,
+  type FilterReason,
+  type UnitCandidate,
+} from "@house/listings";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { GeocodeCache, GeocodeHit } from "./geocode";
+import type { GapKind } from "./sources/types";
+
+export type RunCounts = {
+  found: number;
+  new: number;
+  updated: number;
+  merged: number;
+  filtered: Partial<Record<FilterReason, number>>;
+  parseFailures: number;
+  skippedDetails: number;
+  gaps: Partial<Record<GapKind, number>>;
+};
+
+export const emptyRunCounts = (): RunCounts => ({
+  found: 0,
+  new: 0,
+  updated: 0,
+  merged: 0,
+  filtered: {},
+  parseFailures: 0,
+  skippedDetails: 0,
+  gaps: {},
+});
+
+export type SearchWithId = SearchCriteria & { id: string };
+
+export interface ListingRepository {
+  activeSearches(): Promise<SearchWithId[]>;
+  postingBySourceId(
+    source: ListingSource,
+    id: string,
+  ): Promise<{ id: string; unitId: string; priceCents: number | null } | null>;
+  unitByFingerprint(fp: string): Promise<UnitCandidate | null>;
+  /** Existing units within 100 m with the same beds/baths and a compatible price. */
+  unitCandidates(p: NormalizedPosting): Promise<UnitCandidate[]>;
+  createUnit(
+    p: NormalizedPosting,
+    fp: string | null,
+    photoHash: bigint | null,
+  ): Promise<string>;
+  upsertPosting(
+    unitId: string,
+    p: NormalizedPosting,
+  ): Promise<{ postingId: string; priceChanged: boolean }>;
+  /** Mark seen now, reactivate, refresh price, and fill (never overwrite) missing fields. */
+  touchUnit(unitId: string, p: NormalizedPosting): Promise<void>;
+  recordMatch(
+    searchId: string,
+    unitId: string,
+    distanceMiles: number | null,
+  ): Promise<void>;
+  startRun(searchId: string, source: ListingSource): Promise<string>;
+  finishRun(
+    runId: string,
+    status: "ok" | "skipped" | "failed",
+    counts: RunCounts,
+    error?: string,
+  ): Promise<void>;
+  /** Units of `source` that no source has shown since `notSeenSince` become possibly_gone. */
+  markStale(source: ListingSource, notSeenSince: Date): Promise<number>;
+  geocodeCache: GeocodeCache;
+}
+
+/** Today's date in the user's timezone: one scrape run per search/source per local day. */
+export function localRunDate(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+/**
+ * Photo hashes are unsigned 64-bit in code but a signed bigint column in Postgres.
+ * PostgREST speaks JSON numbers, which lose precision past 2^53, so hashes cross
+ * the wire as decimal strings.
+ */
+const hashToWire = (h: bigint | null): string | null =>
+  h === null ? null : BigInt.asIntN(64, h).toString();
+const hashFromWire = (s: string | null): bigint | null =>
+  s === null || s === undefined ? null : BigInt.asUintN(64, BigInt(s));
+
+const CANDIDATE_COLS = "id, lat, lon, beds, baths, price_cents, photo_hash::text";
+
+type CandidateRow = {
+  id: string;
+  lat: number | null;
+  lon: number | null;
+  beds: number | string | null;
+  baths: number | string | null;
+  price_cents: number | null;
+  photo_hash: string | null;
+};
+const num = (v: number | string | null): number | null =>
+  v === null ? null : Number(v);
+const toCandidate = (r: CandidateRow): UnitCandidate => ({
+  id: r.id,
+  lat: r.lat,
+  lon: r.lon,
+  beds: num(r.beds),
+  baths: num(r.baths),
+  priceCents: r.price_cents,
+  photoHash: hashFromWire(r.photo_hash),
+});
+
+function ok<T>(res: { data: T; error: { message: string; code?: string } | null }): T {
+  if (res.error) throw new Error(`supabase: ${res.error.message}`);
+  return res.data;
+}
+
+/** Like `ok`, for queries that must return a row (insert/upsert ... single). */
+function must<T>(res: {
+  data: T;
+  error: { message: string } | null;
+}): NonNullable<T> {
+  const data = ok(res);
+  if (data === null) throw new Error("supabase: expected a row, got none");
+  return data as NonNullable<T>;
+}
+
+export function createSupabaseRepository(db: SupabaseClient): ListingRepository {
+  const geocodeCache: GeocodeCache = {
+    async get(q) {
+      const row = ok(
+        await db
+          .from("geocode_cache")
+          .select("lat, lon, city, provider")
+          .eq("query", q)
+          .maybeSingle(),
+      );
+      if (!row) return undefined;
+      if (row.lat === null || row.lon === null) return null;
+      return {
+        lat: row.lat,
+        lon: row.lon,
+        city: row.city,
+        provider: row.provider,
+      } as GeocodeHit;
+    },
+    async set(q, hit) {
+      ok(
+        await db.from("geocode_cache").upsert(
+          {
+            query: q,
+            lat: hit?.lat ?? null,
+            lon: hit?.lon ?? null,
+            city: hit?.city ?? null,
+            provider: hit?.provider ?? null,
+          },
+          { onConflict: "query" },
+        ),
+      );
+    },
+  };
+
+  return {
+    geocodeCache,
+
+    async activeSearches() {
+      const rows = ok(
+        await db.from("listing_searches").select("*").eq("active", true),
+      ) as Record<string, unknown>[];
+      return rows.map((r) => ({
+        id: r.id as string,
+        center: {
+          lat: Number(r.center_lat),
+          lon: Number(r.center_lon),
+          label: (r.center_label as string | null) ?? (r.label as string),
+        },
+        radiusMiles: Number(r.radius_miles),
+        maxRentCents: Number(r.max_rent_cents),
+        ...(r.min_beds === null ? {} : { minBeds: Number(r.min_beds) }),
+        ...(r.min_baths === null ? {} : { minBaths: Number(r.min_baths) }),
+      }));
+    },
+
+    async postingBySourceId(source, id) {
+      const row = ok(
+        await db
+          .from("listing_postings")
+          .select("id, unit_id, price_cents")
+          .eq("source", source)
+          .eq("source_listing_id", id)
+          .maybeSingle(),
+      );
+      return row
+        ? { id: row.id, unitId: row.unit_id, priceCents: row.price_cents }
+        : null;
+    },
+
+    async unitByFingerprint(fp) {
+      const row = ok(
+        await db
+          .from("listing_units")
+          .select(CANDIDATE_COLS)
+          .eq("fingerprint", fp)
+          .maybeSingle(),
+      ) as CandidateRow | null;
+      return row ? toCandidate(row) : null;
+    },
+
+    async unitCandidates(p) {
+      if (!p.location) return [];
+      const rows = ok(
+        await db
+          .rpc("listing_unit_candidates", {
+            p_lat: p.location.lat,
+            p_lon: p.location.lon,
+            p_beds: p.beds,
+            p_baths: p.baths,
+            p_price_cents: p.priceCents,
+          })
+          .select(CANDIDATE_COLS),
+      ) as CandidateRow[];
+      return rows.map(toCandidate);
+    },
+
+    async createUnit(p, fp, photoHash) {
+      const res = await db
+        .from("listing_units")
+        .insert({
+          fingerprint: fp,
+          street: p.street,
+          unit: p.unit,
+          city: p.city,
+          region: p.region,
+          postal: p.postal,
+          lat: p.location?.lat ?? null,
+          lon: p.location?.lon ?? null,
+          beds: p.beds,
+          baths: p.baths,
+          sqft: p.sqft,
+          price_cents: p.priceCents,
+          photo_hash: hashToWire(photoHash),
+          primary_photo: p.photos[0] ?? null,
+          is_fixture: p.source === "fixture",
+        })
+        .select("id")
+        .single();
+      if (res.error?.code === "23505" && fp !== null) {
+        // Lost a race with another writer of the same fingerprint: use theirs.
+        const existing = must(
+          await db
+            .from("listing_units")
+            .select("id")
+            .eq("fingerprint", fp)
+            .single(),
+        );
+        return existing.id as string;
+      }
+      return must(res).id as string;
+    },
+
+    async upsertPosting(unitId, p) {
+      const prev = ok(
+        await db
+          .from("listing_postings")
+          .select("price_cents")
+          .eq("source", p.source)
+          .eq("source_listing_id", p.sourceListingId)
+          .maybeSingle(),
+      );
+      const row = must(
+        await db
+          .from("listing_postings")
+          .upsert(
+            {
+              unit_id: unitId,
+              source: p.source,
+              source_listing_id: p.sourceListingId,
+              url: p.url,
+              title: p.title,
+              price_cents: p.priceCents,
+              photos: p.photos,
+              flags: p.flags,
+              raw: p.raw ?? null,
+              last_seen_at: new Date().toISOString(),
+            },
+            { onConflict: "source,source_listing_id" },
+          )
+          .select("id")
+          .single(),
+      );
+      const priceChanged = !prev || prev.price_cents !== p.priceCents;
+      if (priceChanged && p.priceCents !== null) {
+        ok(
+          await db
+            .from("listing_price_history")
+            .insert({ posting_id: row.id, price_cents: p.priceCents }),
+        );
+      }
+      return { postingId: row.id as string, priceChanged };
+    },
+
+    async touchUnit(unitId, p) {
+      const cur = ok(
+        await db.from("listing_units").select("*").eq("id", unitId).single(),
+      ) as Record<string, unknown>;
+      const patch: Record<string, unknown> = {
+        last_seen_at: new Date().toISOString(),
+        status: "active",
+      };
+      if (p.priceCents !== null) patch.price_cents = p.priceCents;
+      const fill = (col: string, v: unknown) => {
+        if (cur[col] === null && v !== null && v !== undefined) patch[col] = v;
+      };
+      fill("street", p.street);
+      fill("unit", p.unit);
+      fill("city", p.city);
+      fill("lat", p.location?.lat ?? null);
+      fill("lon", p.location?.lon ?? null);
+      fill("beds", p.beds);
+      fill("baths", p.baths);
+      fill("sqft", p.sqft);
+      fill("primary_photo", p.photos[0] ?? null);
+      ok(await db.from("listing_units").update(patch).eq("id", unitId));
+    },
+
+    async recordMatch(searchId, unitId, distanceMiles) {
+      ok(
+        await db.from("search_matches").upsert(
+          {
+            search_id: searchId,
+            unit_id: unitId,
+            distance_miles: distanceMiles,
+            last_matched_at: new Date().toISOString(),
+          },
+          { onConflict: "search_id,unit_id" },
+        ),
+      );
+    },
+
+    async startRun(searchId, source) {
+      const row = must(
+        await db
+          .from("scrape_runs")
+          .upsert(
+            {
+              search_id: searchId,
+              source,
+              run_date: localRunDate(),
+              status: "running",
+              counts: null,
+              error: null,
+              started_at: new Date().toISOString(),
+              finished_at: null,
+            },
+            { onConflict: "search_id,source,run_date" },
+          )
+          .select("id")
+          .single(),
+      );
+      return row.id as string;
+    },
+
+    async finishRun(runId, status, counts, error) {
+      ok(
+        await db
+          .from("scrape_runs")
+          .update({
+            status,
+            counts,
+            error: error ?? null,
+            finished_at: new Date().toISOString(),
+          })
+          .eq("id", runId),
+      );
+    },
+
+    async markStale(source, notSeenSince) {
+      const n = ok(
+        await db.rpc("mark_stale_units", {
+          p_source: source,
+          p_cutoff: notSeenSince.toISOString(),
+        }),
+      );
+      return Number(n);
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// In-memory implementation: same behaviour, no database. Used by ingest tests.
+// ---------------------------------------------------------------------------
+
+type MemUnit = {
+  id: string;
+  fingerprint: string | null;
+  street: string | null;
+  unit: string | null;
+  city: string | null;
+  lat: number | null;
+  lon: number | null;
+  beds: number | null;
+  baths: number | null;
+  sqft: number | null;
+  priceCents: number | null;
+  photoHash: bigint | null;
+  primaryPhoto: string | null;
+  status: "active" | "possibly_gone";
+  lastSeenAt: number;
+};
+type MemPosting = {
+  id: string;
+  unitId: string;
+  source: ListingSource;
+  sourceListingId: string;
+  priceCents: number | null;
+  lastSeenAt: number;
+};
+
+const METERS_PER_MILE = 1609.344;
+
+export function createMemoryRepository(
+  opts: { searches?: SearchWithId[]; now?: () => Date } = {},
+): ListingRepository {
+  const now = opts.now ?? (() => new Date());
+  const searches = opts.searches ?? [];
+  const units = new Map<string, MemUnit>();
+  const postings = new Map<string, MemPosting>();
+  const runs = new Map<string, string>(); // "search|source|date" -> run id
+  const cache = new Map<string, GeocodeHit | null>();
+  let n = 0;
+  const nextId = (kind: string) => `mem-${kind}-${++n}`;
+
+  const candidate = (u: MemUnit): UnitCandidate => ({
+    id: u.id,
+    lat: u.lat,
+    lon: u.lon,
+    beds: u.beds,
+    baths: u.baths,
+    priceCents: u.priceCents,
+    photoHash: u.photoHash,
+  });
+
+  return {
+    geocodeCache: {
+      async get(q) {
+        return cache.has(q) ? cache.get(q)! : undefined;
+      },
+      async set(q, hit) {
+        cache.set(q, hit);
+      },
+    },
+
+    async activeSearches() {
+      return searches.map((s) => ({ ...s }));
+    },
+
+    async postingBySourceId(source, id) {
+      for (const p of postings.values())
+        if (p.source === source && p.sourceListingId === id)
+          return { id: p.id, unitId: p.unitId, priceCents: p.priceCents };
+      return null;
+    },
+
+    async unitByFingerprint(fp) {
+      for (const u of units.values())
+        if (u.fingerprint === fp) return candidate(u);
+      return null;
+    },
+
+    async unitCandidates(p) {
+      const loc = p.location;
+      if (!loc) return [];
+      const out: UnitCandidate[] = [];
+      for (const u of units.values()) {
+        if (u.lat === null || u.lon === null) continue;
+        const meters =
+          haversineMiles(loc, { lat: u.lat, lon: u.lon }) * METERS_PER_MILE;
+        if (meters > 100) continue;
+        if (u.beds !== p.beds || u.baths !== p.baths) continue;
+        if (
+          p.priceCents !== null &&
+          u.priceCents !== null &&
+          (u.priceCents < p.priceCents * 0.9 || u.priceCents > p.priceCents * 1.1)
+        )
+          continue;
+        out.push(candidate(u));
+      }
+      return out;
+    },
+
+    async createUnit(p, fp, photoHash) {
+      if (fp !== null) {
+        for (const u of units.values()) if (u.fingerprint === fp) return u.id;
+      }
+      const id = nextId("unit");
+      units.set(id, {
+        id,
+        fingerprint: fp,
+        street: p.street,
+        unit: p.unit,
+        city: p.city,
+        lat: p.location?.lat ?? null,
+        lon: p.location?.lon ?? null,
+        beds: p.beds,
+        baths: p.baths,
+        sqft: p.sqft,
+        priceCents: p.priceCents,
+        photoHash: photoHash === null ? null : BigInt.asUintN(64, photoHash),
+        primaryPhoto: p.photos[0] ?? null,
+        status: "active",
+        lastSeenAt: now().getTime(),
+      });
+      return id;
+    },
+
+    async upsertPosting(unitId, p) {
+      let existing: MemPosting | undefined;
+      for (const x of postings.values())
+        if (x.source === p.source && x.sourceListingId === p.sourceListingId)
+          existing = x;
+      const priceChanged = !existing || existing.priceCents !== p.priceCents;
+      const id = existing?.id ?? nextId("posting");
+      postings.set(id, {
+        id,
+        unitId,
+        source: p.source,
+        sourceListingId: p.sourceListingId,
+        priceCents: p.priceCents,
+        lastSeenAt: now().getTime(),
+      });
+      return { postingId: id, priceChanged };
+    },
+
+    async touchUnit(unitId, p) {
+      const u = units.get(unitId);
+      if (!u) throw new Error(`unknown unit ${unitId}`);
+      u.lastSeenAt = now().getTime();
+      u.status = "active";
+      if (p.priceCents !== null) u.priceCents = p.priceCents;
+      u.street ??= p.street;
+      u.unit ??= p.unit;
+      u.city ??= p.city;
+      u.lat ??= p.location?.lat ?? null;
+      u.lon ??= p.location?.lon ?? null;
+      u.beds ??= p.beds;
+      u.baths ??= p.baths;
+      u.sqft ??= p.sqft;
+      u.primaryPhoto ??= p.photos[0] ?? null;
+    },
+
+    async recordMatch() {},
+
+    async startRun(searchId, source) {
+      const key = `${searchId}|${source}|${localRunDate(now())}`;
+      let id = runs.get(key);
+      if (!id) runs.set(key, (id = nextId("run")));
+      return id;
+    },
+
+    async finishRun() {},
+
+    async markStale(source, notSeenSince) {
+      const cutoff = notSeenSince.getTime();
+      let count = 0;
+      for (const u of units.values()) {
+        if (u.status !== "active") continue;
+        const own = [...postings.values()].filter((p) => p.unitId === u.id);
+        if (!own.some((p) => p.source === source)) continue;
+        if (own.some((p) => p.lastSeenAt >= cutoff)) continue;
+        u.status = "possibly_gone";
+        count++;
+      }
+      return count;
+    },
+  };
+}
