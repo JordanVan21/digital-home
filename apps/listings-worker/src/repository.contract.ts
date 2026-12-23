@@ -917,8 +917,8 @@ export function runRepositoryContract(
 
     it("failStaleRuns closes only running attempts that began before the cutoff", async () => {
       await setup();
-      const src = "apartments_com" as const;
-      await h.repo.failStaleRuns(src, new Date(Date.now() + 60_000)); // flush leftovers from earlier runs
+      // Source "fixture" is never scraped for real, so this can only touch rows this test made.
+      const src = "fixture" as const;
       await h.repo.startRun(h.searchId, src);
       const done = await h.repo.startRun(h.searchId, src);
       await h.repo.finishRun(done, "ok", emptyRunCounts());
