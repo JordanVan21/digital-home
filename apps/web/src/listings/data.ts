@@ -32,6 +32,8 @@ export type UnitCard = {
   firstSeenAt: string;
 };
 
+/** Position after which the next page starts (stable while cards are decided). */
+export type Cursor = { sort: string; id: string };
 export type SavedSearch = SearchCriteria & { id: string; label: string };
 export type UnitFilters = {
   decision: "unreviewed" | "like" | "pass" | "all";
@@ -152,6 +154,7 @@ type UnitRow = {
   distance_miles: number | string | null;
   postings: PostingJson[] | null;
   decision: "like" | "pass" | null;
+  sort_key: string;
   total_count: number | string;
 };
 
@@ -196,22 +199,29 @@ function toCard(r: UnitRow): UnitCard {
 export async function listUnits(
   searchId: string,
   f: UnitFilters,
-  page: { limit?: number; offset?: number } = {},
-): Promise<{ units: UnitCard[]; total: number }> {
+  page: { limit?: number; cursor?: Cursor | null } = {},
+): Promise<{ units: UnitCard[]; total: number; nextCursor: Cursor | null }> {
+  const limit = page.limit ?? 50;
   const { data, error } = await supabase.rpc("my_listing_units", {
     p_search_id: searchId,
     p_decision: f.decision,
     p_city: f.city?.trim() ? f.city.trim() : null,
     p_max_price_cents: f.maxPriceCents ?? null,
     p_max_miles: f.maxMiles ?? null,
-    p_limit: page.limit ?? 50,
-    p_offset: page.offset ?? 0,
+    p_limit: limit,
+    p_after_sort: page.cursor?.sort ?? null,
+    p_after_id: page.cursor?.id ?? null,
   });
   if (error) throw new Error(error.message);
   const rows = (data ?? []) as UnitRow[];
   return {
     units: rows.map(toCard),
     total: rows.length ? Number(rows[0].total_count) : 0,
+    // A full page may have more after it; a short page is the end.
+    nextCursor:
+      rows.length > 0 && rows.length >= limit
+        ? { sort: rows[rows.length - 1].sort_key, id: rows[rows.length - 1].id }
+        : null,
   };
 }
 

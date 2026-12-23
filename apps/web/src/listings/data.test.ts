@@ -73,6 +73,7 @@ const row = (over: Record<string, unknown> = {}) => ({
     },
   ],
   decision: null,
+  sort_key: "2026-12-01T00:00:00Z",
   total_count: 7,
   ...over,
 });
@@ -89,7 +90,7 @@ describe("listUnits", () => {
     await listUnits(
       "s1",
       { decision: "unreviewed", city: " fremont ", maxPriceCents: 300000, maxMiles: 5 },
-      { limit: 10, offset: 20 },
+      { limit: 10, cursor: { sort: "2026-12-01T00:00:00Z", id: "u9" } },
     );
     expect(h.rpc).toHaveBeenCalledWith("my_listing_units", {
       p_search_id: "s1",
@@ -98,7 +99,8 @@ describe("listUnits", () => {
       p_max_price_cents: 300000,
       p_max_miles: 5,
       p_limit: 10,
-      p_offset: 20,
+      p_after_sort: "2026-12-01T00:00:00Z",
+      p_after_id: "u9",
     });
   });
 
@@ -110,9 +112,10 @@ describe("listUnits", () => {
       p_max_price_cents: null,
       p_max_miles: null,
       p_limit: 50,
-      p_offset: 0,
+      p_after_sort: null,
+      p_after_id: null,
     });
-    expect(out).toEqual({ units: [], total: 0 });
+    expect(out).toEqual({ units: [], total: 0, nextCursor: null });
   });
 
   it("maps rows: price range, deduped photos, flag union, total", async () => {
@@ -136,6 +139,17 @@ describe("listUnits", () => {
       { source: "craigslist", url: "https://x/1", title: "Nice", priceCents: 240000 },
       { source: "zillow", url: "https://x/2", title: "", priceCents: 260000 },
     ]);
+  });
+
+  it("nextCursor comes from the last row of a full page, null on a short page", async () => {
+    h.rpc.mockResolvedValue({
+      data: [row({ id: "a" }), row({ id: "b", sort_key: "2026-11-30T00:00:00Z" })],
+      error: null,
+    });
+    const full = await listUnits("s1", { decision: "all" }, { limit: 2 });
+    expect(full.nextCursor).toEqual({ sort: "2026-11-30T00:00:00Z", id: "b" });
+    const short = await listUnits("s1", { decision: "all" }, { limit: 3 });
+    expect(short.nextCursor).toBeNull();
   });
 
   it("throws on RPC error", async () => {
