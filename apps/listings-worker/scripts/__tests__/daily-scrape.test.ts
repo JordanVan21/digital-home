@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,45 +15,59 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const SCRIPT = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "..",
-  "daily-scrape.sh",
-);
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRIPTS = join(HERE, "..");
+const SKILL = join(HERE, "../../../../.claude/skills/scrape-listings/SKILL.md");
 const today = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Los_Angeles",
 }).format(new Date());
+const PLAN_CALL =
+  "--filter @house/listings-worker exec tsx scripts/active-searches.ts";
+const plan = (n: number) =>
+  JSON.stringify({ inboxDir: "/x", today, searches: Array(n).fill({ id: "s" }) });
 
-/** A fake repo with the script, stub binaries, and a log of every pnpm call. */
-function sandbox(claudeBody: string, pnpmBody = "exit 0") {
-  const root = mkdtempSync(join(tmpdir(), "daily-scrape-"));
+/** A fake repo with the script, the guard, the skill, stub binaries, and a log of every pnpm call. */
+function sandbox(claudeBody: string, pnpmBody = "exit 0", searches = 1) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "daily-scrape-")));
   const scripts = join(root, "apps/listings-worker/scripts");
   const inbox = join(root, "apps/listings-worker/inbox");
   const bin = join(root, "bin");
   mkdirSync(scripts, { recursive: true });
+  mkdirSync(join(root, ".claude/skills/scrape-listings"), { recursive: true });
   mkdirSync(bin);
-  copyFileSync(SCRIPT, join(scripts, "daily-scrape.sh"));
+  for (const f of ["daily-scrape.sh", "chrome-url-guard.mjs"])
+    copyFileSync(join(SCRIPTS, f), join(scripts, f));
+  copyFileSync(SKILL, join(root, ".claude/skills/scrape-listings/SKILL.md"));
   const stub = (name: string, body: string) => {
     writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   };
   stub("claude", claudeBody);
-  stub("pnpm", `printf '%s\\n' "$*" >> "$STUB_LOG"\n${pnpmBody}`);
+  stub(
+    "pnpm",
+    `printf '%s\\n' "$*" >> "$STUB_LOG"
+case "$*" in *active-searches*) printf '%s' '${plan(searches)}'; exit 0;; esac
+${pnpmBody}`,
+  );
   const log = join(root, "pnpm.log");
-  const run = (env: Record<string, string> = {}) => {
+  const run = (env: Record<string, string> = {}, args: string[] = []) => {
     const started = Date.now();
-    const r = spawnSync("/bin/bash", [join(scripts, "daily-scrape.sh")], {
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        STUB_LOG: log,
-        INBOX: inbox,
-        TODAY: today,
-        ...env,
+    const r = spawnSync(
+      "/bin/bash",
+      [join(scripts, "daily-scrape.sh"), ...args],
+      {
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          STUB_LOG: log,
+          INBOX: inbox,
+          TODAY: today,
+          ...env,
+        },
+        encoding: "utf8",
+        timeout: 30_000,
       },
-      encoding: "utf8",
-      timeout: 30_000,
-    });
+    );
     const calls = existsSync(log)
       ? readFileSync(log, "utf8").trim().split("\n")
       : [];
@@ -60,6 +75,11 @@ function sandbox(claudeBody: string, pnpmBody = "exit 0") {
   };
   return { root, inbox, run };
 }
+
+const dead = (pidsFile: string) => {
+  for (const pid of readFileSync(pidsFile, "utf8").trim().split("\n"))
+    expect(() => process.kill(Number(pid), 0), `pid ${pid}`).toThrow();
+};
 
 describe("daily-scrape.sh", () => {
   it("TERMs then KILLs a claude that ignores TERM, and records skips", () => {
@@ -69,31 +89,137 @@ describe("daily-scrape.sh", () => {
     const pids = join(root, "pids");
     const r = run({
       CLAUDE_TIMEOUT_SECS: "1",
-      CLAUDE_KILL_GRACE_SECS: "1",
+      CLAUDE_KILL_GRACE_SECS: "2",
       STUB_PIDS: pids,
     });
     expect(r.status).toBe(1);
     expect(r.ms).toBeLessThan(15_000);
     expect(r.stdout).toMatch(/claude timed out after 1s/);
-    expect(r.stdout).toMatch(/claude exited 137/);
-    for (const pid of readFileSync(pids, "utf8").trim().split("\n"))
-      expect(() => process.kill(Number(pid), 0)).toThrow();
+    expect(r.stdout).toMatch(/sending KILL/);
+    expect(r.stdout).toMatch(/claude exited 137 \(stopped by the 1s timeout\)/);
+    dead(pids);
     expect(r.calls).toEqual([
       "listings:once",
+      PLAN_CALL,
       expect.stringMatching(/^listings ingest --skip zillow --reason Chrome or Claude unavailable: claude exit 137/),
       expect.stringMatching(/^listings ingest --skip apartments_com --reason Chrome or Claude unavailable: claude exit 137/),
     ]);
   });
 
-  it("ingests inbox files by absolute path, --complete only when meta says so, and records a failed ingest", () => {
+  it("KILLs a TERM-ignoring group member after the leader exits on TERM", () => {
+    const { root, run } = sandbox(
+      `echo $$ > "$STUB_PIDS"
+(trap '' TERM; exec sleep 60) &
+echo $! >> "$STUB_PIDS"
+trap 'exit 143' TERM
+sleep 60 & wait`,
+    );
+    const pids = join(root, "pids");
+    const r = run({
+      CLAUDE_TIMEOUT_SECS: "1",
+      CLAUDE_KILL_GRACE_SECS: "2",
+      STUB_PIDS: pids,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/claude exited 143 \(stopped by the 1s timeout\)/);
+    expect(r.stdout).toMatch(/still alive after 2s; sending KILL/);
+    dead(pids);
+  });
+
+  it("runs claude sandboxed: inbox cwd, skill + plan prompt, hook settings, no Bash", () => {
+    const { root, run } = sandbox(
+      `pwd > "$STUB_OUT.cwd"; printf '%s\\n' "$@" > "$STUB_OUT.args"
+while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; shift; done`,
+    );
+    const out = join(root, "claude");
+    run({ STUB_OUT: out });
+    const inbox = join(root, "apps/listings-worker/inbox");
+    expect(readFileSync(`${out}.cwd`, "utf8").trim()).toBe(inbox);
+
+    const args = readFileSync(`${out}.args`, "utf8").split("\n");
+    const at = (flag: string) => args.indexOf(flag);
+    expect(args.slice(0, 2)).toEqual(["-p", "--chrome"]);
+    const allowed = args.slice(at("--allowedTools") + 1, at("--disallowedTools"));
+    const denied = args.slice(at("--disallowedTools") + 1, at("--"));
+    expect(allowed).toEqual([
+      "mcp__claude-in-chrome__tabs_context_mcp",
+      "mcp__claude-in-chrome__tabs_create_mcp",
+      "mcp__claude-in-chrome__tabs_close_mcp",
+      "mcp__claude-in-chrome__navigate",
+      "mcp__claude-in-chrome__computer",
+      "mcp__claude-in-chrome__read_page",
+      "mcp__claude-in-chrome__find",
+      "mcp__claude-in-chrome__form_input",
+      "mcp__claude-in-chrome__get_page_text",
+      `Read(/${inbox}/**)`,
+      `Write(/${inbox}/**)`,
+      `Edit(/${inbox}/**)`,
+    ]);
+    expect(allowed.some((t) => t.startsWith("Bash"))).toBe(false);
+    expect(denied).toEqual([
+      "Bash",
+      "mcp__claude-in-chrome__javascript_tool",
+      "mcp__claude-in-chrome__browser_batch",
+      "mcp__claude-in-chrome__file_upload",
+      "mcp__claude-in-chrome__shortcuts_execute",
+      "mcp__claude-in-chrome__select_browser",
+      "mcp__claude-in-chrome__switch_browser",
+      "Read(.env*)",
+      "Read(**/.env*)",
+    ]);
+
+    const prompt = args.slice(at("--") + 1).join("\n");
+    expect(prompt).toMatch(/^# Scrape listings through Chrome/);
+    expect(prompt).not.toMatch(/^name: scrape-listings/m);
+    expect(prompt).toContain("Arguments: `zillow apartments_com`");
+    expect(prompt).not.toContain("$ARGUMENTS");
+    expect(prompt).toContain(`SCRAPE PLAN (read by the daily script; use it and run nothing):\n${plan(1)}`);
+
+    const settings = JSON.parse(readFileSync(`${out}.settings`, "utf8"));
+    const [entry] = settings.hooks.PreToolUse;
+    expect(entry.matcher).toBe(
+      "mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__claude-in-chrome__browser_batch",
+    );
+    expect(entry.hooks).toEqual([
+      {
+        type: "command",
+        // The node on PATH (`command -v node`), then the guard, both double-quoted.
+        command: expect.stringMatching(
+          new RegExp(
+            `^"/[^"]*/node" "${join(root, "apps/listings-worker/scripts/chrome-url-guard.mjs").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"$`,
+          ),
+        ),
+      },
+    ]);
+    // The wired command really denies a file: URL.
+    const hook = spawnSync("/bin/bash", ["-c", entry.hooks[0].command], {
+      input: JSON.stringify({
+        tool_name: "mcp__claude-in-chrome__navigate",
+        tool_input: { url: `file://${root}/.env` },
+      }),
+      encoding: "utf8",
+    });
+    expect(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  it("does not start Chrome when there are no active searches", () => {
+    const { root, run } = sandbox(`touch "$STUB_RAN"`, "exit 0", 0);
+    const r = run({ STUB_RAN: join(root, "ran") });
+    expect(r.status).toBe(0);
+    expect(existsSync(join(root, "ran"))).toBe(false);
+    expect(r.calls).toEqual(["listings:once", PLAN_CALL]);
+  });
+
+  it("ingests by absolute path, --complete only from meta; skips only when the worker recorded nothing", () => {
     const { inbox, run } = sandbox(
-      `mkdir -p "$INBOX"
-echo '[]' > "$INBOX/zillow-$TODAY.json"
-echo '{"complete":true,"pages":3,"stoppedBecause":"end"}' > "$INBOX/zillow-$TODAY.json.meta.json"
-echo '[]' > "$INBOX/apartments_com-$TODAY.json"
-echo '{"complete":false,"pages":25,"stoppedBecause":"page_cap"}' > "$INBOX/apartments_com-$TODAY.json.meta.json"
-echo "RESULT zillow ok 0 listings"`,
-      `case "$*" in *"zillow-"*) echo "Cannot read file" >&2; exit 2;; esac; exit 0`,
+      `echo '[]' > "zillow-$TODAY.json"
+echo '{"complete":true,"pages":3,"stoppedBecause":"end"}' > "zillow-$TODAY.json.meta.json"
+echo '[]' > "apartments_com-$TODAY.json"
+echo '{"complete":false,"pages":25,"stoppedBecause":"page_cap"}' > "apartments_com-$TODAY.json.meta.json"`,
+      `case "$*" in
+  *"zillow-"*) echo "Cannot read file" >&2; exit 2;;
+  *"apartments_com-"*) exit 1;;
+esac; exit 0`,
     );
     const r = run();
     expect(r.status).toBe(1);
@@ -101,53 +227,35 @@ echo "RESULT zillow ok 0 listings"`,
     const a = join(inbox, `apartments_com-${today}.json`);
     expect(r.calls).toEqual([
       "listings:once",
+      PLAN_CALL,
       `listings ingest ${z} --source zillow --complete`,
       "listings ingest --skip zillow --reason ingest failed: exit 2: Cannot read file",
       `listings ingest ${a} --source apartments_com`,
     ]);
+    expect(r.stdout).toMatch(/apartments_com: ingest recorded a failed run/);
   });
 
-  it("ingests a partial file before recording the challenge skip", () => {
+  it("ingests a partial file before the challenge skip, and --ingest-only never repeats it", () => {
     const { inbox, run } = sandbox(
-      `mkdir -p "$INBOX"
-echo '[]' > "$INBOX/zillow-$TODAY.json"
-echo '{"complete":false,"pages":2,"stoppedBecause":"challenge"}' > "$INBOX/zillow-$TODAY.json.meta.json"
-echo 'zillow: press-and-hold challenge on page 3' > "$INBOX/zillow-$TODAY.skipped.txt"
-echo '[]' > "$INBOX/apartments_com-$TODAY.json"
-echo '{"complete":true,"pages":1,"stoppedBecause":"end"}' > "$INBOX/apartments_com-$TODAY.json.meta.json"`,
+      `echo '[]' > "zillow-$TODAY.json"
+echo '{"complete":false,"pages":2,"stoppedBecause":"challenge"}' > "zillow-$TODAY.json.meta.json"
+echo 'zillow: press-and-hold challenge on page 3' > "zillow-$TODAY.skipped.txt"`,
     );
     const r = run();
-    expect(r.status).toBe(0);
+    const z = join(inbox, `zillow-${today}.json`);
     expect(r.calls).toEqual([
       "listings:once",
-      `listings ingest ${join(inbox, `zillow-${today}.json`)} --source zillow`,
+      PLAN_CALL,
+      `listings ingest ${z} --source zillow`,
       "listings ingest --skip zillow --reason zillow: press-and-hold challenge on page 3",
-      `listings ingest ${join(inbox, `apartments_com-${today}.json`)} --source apartments_com --complete`,
+      expect.stringMatching(/^listings ingest --skip apartments_com --reason Chrome or Claude unavailable: claude exit 0, no inbox file/),
     ]);
-  });
 
-  it("passes the narrow tool lists to claude", () => {
-    const { root, run } = sandbox(`printf '%s\\n' "$@" > "$STUB_ARGS"`);
-    const argsFile = join(root, "args");
-    run({ STUB_ARGS: argsFile });
-    const args = readFileSync(argsFile, "utf8").trim().split("\n");
-    const allowed = args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--disallowedTools"));
-    const denied = args.slice(args.indexOf("--disallowedTools") + 1, args.indexOf("--"));
-    expect(allowed).not.toContain("Read");
-    expect(allowed.some((t) => t.includes("javascript_tool"))).toBe(false);
-    expect(allowed.filter((t) => t.startsWith("Bash("))).toEqual([
-      "Bash(pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts)",
+    const again = run({}, ["--ingest-only"]);
+    expect(again.status).toBe(0);
+    expect(again.calls.slice(r.calls.length)).toEqual([
+      `listings ingest ${z} --source zillow`,
     ]);
-    expect(allowed.filter((t) => /^(Read|Write)\(/.test(t))).toEqual([
-      `Write(/${root}/apps/listings-worker/inbox/**)`,
-      `Read(/${root}/apps/listings-worker/inbox/**)`,
-    ]);
-    expect(denied).toEqual([
-      "mcp__claude-in-chrome__javascript_tool",
-      "Read(.env*)",
-      "Read(**/.env*)",
-      "Bash(cat:*)",
-    ]);
-    expect(args.at(-1)).toBe("/scrape-listings zillow apartments_com");
+    expect(again.stdout).toMatch(/apartments_com: no inbox file for .*; nothing to ingest/);
   });
 });

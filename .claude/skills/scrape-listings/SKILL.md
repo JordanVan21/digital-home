@@ -56,7 +56,9 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
 
 ## Steps
 
-1. Read the scrape plan:
+1. Read the scrape plan. When the daily script runs you, it has already read it and put
+   it in the prompt under `SCRAPE PLAN`; use that and run nothing (you have no shell).
+   Otherwise run:
 
    ```sh
    pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts

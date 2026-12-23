@@ -19,7 +19,7 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 
 - **once** prints one row per search x source: status, found, new, updated, merged,
   filtered (sum), gaps (sum), parse failures, skipped details and duration. Exit code
-  is 1 if any run failed. A search and source whose run for today (America/Los_Angeles)
+  is 1 if any run failed (2 for a usage error, 3 if the worker crashed). A search and source whose run for today (America/Los_Angeles)
   already finished `ok` is skipped ("already ran ok today") unless `--force`.
 - **ingest `<file>` `--source`** takes a JSON array of listings (the `RawListing`
   shape), for sources scraped outside the worker (e.g. through Chrome). Each element is
@@ -102,22 +102,39 @@ ingest with `apps/listings-worker/scripts/daily-scrape.sh --ingest-only`.
 
 **The daily flow** `scripts/daily-scrape.sh` (what launchd runs at 08:00):
 1. `pnpm listings:once` (Craigslist). A failure is logged and the script carries on.
-2. `claude -p --chrome "/scrape-listings zillow apartments_com"` with least privilege:
-   `--allowedTools` = the Claude-in-Chrome read/navigate tools, the exact active-searches
-   command, and `Read`/`Write` under the inbox only; `--disallowedTools` = the
-   Chrome JavaScript tool, `Read(.env*)`, `Read(**/.env*)`, `Bash(cat:*)`. A listing page
-   that tries to prompt-inject the run therefore cannot reach the `.env` service-role key
-   or the worker. Claude runs in its own process group; after 90 min
-   (`CLAUDE_TIMEOUT_SECS`) the group gets TERM, then KILL 30 s later
-   (`CLAUDE_KILL_GRACE_SECS`).
+2. The script reads the scrape plan itself (the active-searches command), then runs
+   `claude -p --chrome` with the skill's text (from `SKILL.md`, frontmatter stripped, the
+   sources filled in) plus that plan as the prompt. The nested run is sandboxed because
+   listing pages are untrusted and could try to prompt-inject it:
+   - **cwd = `apps/listings-worker/inbox/`**, so the file tools Claude Code auto-allows in
+     its working directory see only the inbox, not the repo or `.env`;
+   - **no shell**: `--allowedTools` is only the Claude-in-Chrome tabs/navigate/computer/
+     read_page/find/form_input/get_page_text tools plus `Read`/`Write`/`Edit` under the
+     inbox; `--disallowedTools` adds `Bash`, the Chrome JavaScript, batch, file-upload,
+     shortcut and browser-switching tools, `Read(.env*)` and `Read(**/.env*)`;
+   - **URL allowlist hook**: `scripts/chrome-url-guard.mjs`, wired as a PreToolUse hook
+     through a generated `--settings` file, lets the Chrome navigate and new-tab tools
+     open only `https://` `zillow.com`, `www.zillow.com`, `apartments.com` and
+     `www.apartments.com`, and denies everything else (`file:`, `chrome:`, `data:`,
+     `javascript:`, other hosts, history back/forward, unreadable input). Permission
+     rules cannot restrict MCP tool arguments, hence the hook.
+
+   Claude runs in its own process group. After 90 min (`CLAUDE_TIMEOUT_SECS`) the group
+   gets TERM; anything still in the group after 30 s (`CLAUDE_KILL_GRACE_SECS`) gets
+   KILL, even if the claude process itself already exited. With no active searches,
+   Chrome is not started.
 3. For each source:
    - an inbox file is ingested with `pnpm listings ingest <absolute path> --source <src>`,
      adding `--complete` only if its meta says `"complete": true` (so a capped or
-     interrupted scrape never marks apartments possibly gone). A non-zero ingest records
+     interrupted scrape never marks apartments possibly gone). Exit 1 means the worker
+     recorded a failed run itself (e.g. an empty or suspiciously small file), so nothing
+     more is recorded; any other non-zero exit (2 usage, 3 crash, so no run row) records
      `--skip <src> --reason "ingest failed: exit <n>: <last error line>"`;
    - a `.skipped.txt` is recorded as `--skip <src> --reason "<what was seen>"` (after any
-     partial ingest, so the day shows the skip);
-   - no file at all records `--skip <src> --reason "Chrome or Claude unavailable: ..."`.
+     partial ingest, so the day shows the skip), then renamed `.skipped.txt.recorded` so a
+     re-run does not record it twice;
+   - no file at all records `--skip <src> --reason "Chrome or Claude unavailable: ..."`
+     (with `--ingest-only` it is only logged).
 
 It prints timestamped start/end lines and Claude's reply into `listings.log`, and exits
 non-zero if Craigslist failed, Claude failed or timed out, an ingest failed, or a source
@@ -135,9 +152,14 @@ produced nothing. `daily-scrape.sh --ingest-only` runs step 3 alone.
 - Claude Code (`claude`, on the PATH `install.sh` writes into the plist) is logged in with
   `/login` on the Claude subscription. `--chrome` does not work with an API key
   (`ANTHROPIC_API_KEY`) or a `claude setup-token` token.
-- The extension has allowed zillow.com and apartments.com (approve them once in an
-  interactive `claude --chrome` session if the daily run reports a site permission
-  refusal).
+- The extension's site access is limited to zillow.com and apartments.com (in
+  `chrome://extensions` > Claude > Details > Site access: "On specific sites"; Craigslist
+  is not needed, the worker fetches it directly), and those two are allowed in its
+  permissions (approve them once in an interactive `claude --chrome` session if the daily
+  run reports a site permission refusal).
+- **"Allow access to file URLs" stays off** for the extension (same Details page), so no
+  page or prompt can make it read local files such as `.env`. The URL hook also blocks
+  `file:` URLs, but keep both.
 
 **Cost.** `claude -p` runs draw on the subscription's usage (its Agent SDK / Claude Code
 allowance), not an API bill. A full run is a long browser session (up to 25 pages per

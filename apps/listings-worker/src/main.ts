@@ -4,6 +4,8 @@
 //   pnpm listings ingest <file.json> --source <src> [--complete]   (relative paths: from where pnpm ran)
 //   pnpm listings ingest --skip <src> --reason "<text>"
 // Runs on the Mac with the service-role key (never in a client). See README.md.
+// Exit codes: 0 ok; 1 a run was recorded as failed; 2 usage error (nothing recorded);
+// 3 crashed or hit the hard deadline (a run may not have been recorded).
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
@@ -45,7 +47,7 @@ try {
     setTimeout(
       () => {
         console.error(stamp("hard deadline exceeded; exiting"));
-        finish(1);
+        finish(3);
       },
       cmd.deadlineMinutes * 60_000 + 60_000,
     );
@@ -70,5 +72,5 @@ try {
       ),
     ),
   );
-  finish(err instanceof UsageError ? 2 : 1);
+  finish(err instanceof UsageError ? 2 : 3);
 }

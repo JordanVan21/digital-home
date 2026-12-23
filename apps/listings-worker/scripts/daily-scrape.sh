@@ -1,9 +1,9 @@
 #!/bin/bash
 # The daily 08:00 scrape (launchd runs this, see install.sh):
 #   1. pnpm listings:once            Craigslist (traditional adapter)
-#   2. claude -p --chrome "/scrape-listings zillow apartments_com"
-#      Zillow and Apartments.com through the executive's own Chrome (Claude in Chrome).
-#      The skill only writes inbox files; it cannot run the worker.
+#   2. claude -p --chrome with the scrape-listings skill as the prompt: Zillow and
+#      Apartments.com through the executive's own Chrome (Claude in Chrome), sandboxed
+#      (see below). The skill only writes inbox files; it cannot run the worker.
 #   3. This script ingests each inbox file (--complete only if its .meta.json says so)
 #      and records a `skipped` run for any source with no file, a failed ingest, or a
 #      challenge. A source is never silent.
@@ -24,9 +24,12 @@ CLAUDE_KILL_GRACE_SECS="${CLAUDE_KILL_GRACE_SECS:-30}"
 TODAY="$(TZ=America/Los_Angeles date +%F)"
 INBOX="$REPO/apps/listings-worker/inbox"
 
-# Least privilege for the nested run: browser read/navigate tools (no JavaScript), the
-# exact active-searches command, and reads/writes under the inbox only. Page text is
-# untrusted, so nothing else (no .env, no other files, no shell, no ingest) is reachable.
+# The nested run is sandboxed (page text is untrusted and may try to prompt-inject it):
+# - cwd is the inbox, so the auto-allowed file tools see nothing else in the repo;
+# - the script reads the plan itself and passes it in the prompt, so no Bash at all;
+# - only the browser read/navigate tools plus Read/Write/Edit under the inbox;
+# - a PreToolUse hook (chrome-url-guard.mjs, via --settings) limits navigate and new
+#   tabs to https://(www.)zillow.com and https://(www.)apartments.com.
 ALLOWED_TOOLS=(
   "mcp__claude-in-chrome__tabs_context_mcp"
   "mcp__claude-in-chrome__tabs_create_mcp"
@@ -37,23 +40,32 @@ ALLOWED_TOOLS=(
   "mcp__claude-in-chrome__find"
   "mcp__claude-in-chrome__form_input"
   "mcp__claude-in-chrome__get_page_text"
-  "Bash(pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts)"
-  "Write(/$INBOX/**)"
   "Read(/$INBOX/**)"
+  "Write(/$INBOX/**)"
+  "Edit(/$INBOX/**)"
 )
 DISALLOWED_TOOLS=(
+  "Bash"
   "mcp__claude-in-chrome__javascript_tool"
+  "mcp__claude-in-chrome__browser_batch"
+  "mcp__claude-in-chrome__file_upload"
+  "mcp__claude-in-chrome__shortcuts_execute"
+  "mcp__claude-in-chrome__select_browser"
+  "mcp__claude-in-chrome__switch_browser"
   "Read(.env*)"
   "Read(**/.env*)"
-  "Bash(cat:*)"
 )
+URL_GUARD_TOOLS="mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__claude-in-chrome__browser_batch"
 
 stamp() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
 started=$(date +%s)
 failed=0
 claude_rc=0
 out="$(mktemp -t daily-scrape-claude.XXXXXX)"
-trap 'rm -f "$out"' EXIT
+settings="$(mktemp -t daily-scrape-settings.XXXXXX)"
+timed_out="$(mktemp -u -t daily-scrape-timeout.XXXXXX)"
+trap 'rm -f "$out" "$settings" "$timed_out"' EXIT
+no_searches=0
 
 stamp "daily-scrape start$([ "$INGEST_ONLY" = 1 ] && echo " --ingest-only" || true)"
 
@@ -64,31 +76,74 @@ if [ "$INGEST_ONLY" = 0 ]; then
     failed=1
   fi
 
-  # 2. Zillow and Apartments.com through Chrome. claude runs as the leader of its own
-  #    process group so the timeout can TERM, then KILL, it and everything it started.
+  # 2. Zillow and Apartments.com through Chrome.
   mkdir -p "$INBOX"
-  perl -e 'setpgrp(0, 0); exec @ARGV or die "exec: $!"' -- \
-    claude -p --chrome \
-    --allowedTools "${ALLOWED_TOOLS[@]}" \
-    --disallowedTools "${DISALLOWED_TOOLS[@]}" \
-    -- "/scrape-listings ${SOURCES[*]}" >"$out" 2>&1 &
-  claude_pid=$!
-  (
-    sleep "$CLAUDE_TIMEOUT_SECS"
-    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] claude timed out after ${CLAUDE_TIMEOUT_SECS}s; sending TERM"
-    kill -TERM -- "-$claude_pid" 2>/dev/null || exit 0
-    sleep "$CLAUDE_KILL_GRACE_SECS"
-    kill -KILL -- "-$claude_pid" 2>/dev/null || true
-  ) </dev/null &
-  watchdog=$!
-  wait "$claude_pid" || claude_rc=$?
-  pkill -P "$watchdog" 2>/dev/null || true
-  kill "$watchdog" 2>/dev/null || true
-  wait "$watchdog" 2>/dev/null || true
-  cat "$out"
-  if [ "$claude_rc" -ne 0 ]; then
-    stamp "claude exited $claude_rc (143/137 = stopped by the ${CLAUDE_TIMEOUT_SECS}s timeout)"
+  plan_rc=0
+  plan_err="$(mktemp -t daily-scrape-plan.XXXXXX)"
+  plan="$(pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts 2>"$plan_err")" || plan_rc=$?
+  searches="$(printf '%s' "$plan" | node -e 'let s = ""; process.stdin.on("data", (c) => (s += c)).on("end", () => console.log(JSON.parse(s).searches.length))' 2>/dev/null || true)"
+  if [ "$plan_rc" -ne 0 ] || [ -z "$searches" ]; then
+    stamp "could not read the active searches (exit $plan_rc): $(tail -n 1 "$plan_err")"
+    claude_rc=1
     failed=1
+    printf 'RESULT %s failed could not read the active searches\n' "${SOURCES[@]}" >"$out"
+  fi
+  rm -f "$plan_err"
+  if [ "$plan_rc" -ne 0 ] || [ -z "$searches" ]; then :
+  elif [ "$searches" = 0 ]; then
+    stamp "no active searches; skipping Chrome sources"
+    no_searches=1
+  else
+    # The skill file is the source of truth; pass its body (no frontmatter) as the prompt.
+    skill="$(awk 'n >= 2 { if (NF || body) { body = 1; print }; next } /^---$/ { n++ }' "$REPO/.claude/skills/scrape-listings/SKILL.md")"
+    prompt="${skill//\$ARGUMENTS/${SOURCES[*]}}
+
+SCRAPE PLAN (read by the daily script; use it and run nothing):
+$plan"
+    # Hook settings: the guard runs as `"<node>" "<guard>"` (paths double-quoted for the shell).
+    node -e 'const [node, guard, matcher] = process.argv.slice(1); const command = [node, guard].map((p) => JSON.stringify(p)).join(" "); console.log(JSON.stringify({ hooks: { PreToolUse: [{ matcher, hooks: [{ type: "command", command }] }] } }, null, 2))' \
+      "$(command -v node)" "$HERE/chrome-url-guard.mjs" "$URL_GUARD_TOOLS" >"$settings"
+
+    # claude leads its own process group so the timeout can TERM, then KILL, all of it.
+    (
+      cd "$INBOX"
+      exec perl -e 'setpgrp(0, 0); exec @ARGV or die "exec: $!"' -- \
+        claude -p --chrome \
+        --settings "$settings" \
+        --allowedTools "${ALLOWED_TOOLS[@]}" \
+        --disallowedTools "${DISALLOWED_TOOLS[@]}" \
+        -- "$prompt"
+    ) >"$out" 2>&1 &
+    claude_pid=$!
+    (
+      sleep "$CLAUDE_TIMEOUT_SECS"
+      : >"$timed_out"
+      stamp "claude timed out after ${CLAUDE_TIMEOUT_SECS}s; sending TERM to its process group"
+      kill -TERM -- "-$claude_pid" 2>/dev/null || exit 0
+      # Escalate while anything in the group is left, even after the leader has exited.
+      i=0
+      while [ "$i" -lt "$CLAUDE_KILL_GRACE_SECS" ]; do
+        kill -0 -- "-$claude_pid" 2>/dev/null || exit 0
+        sleep 1
+        i=$((i + 1))
+      done
+      stamp "process group still alive after ${CLAUDE_KILL_GRACE_SECS}s; sending KILL"
+      kill -KILL -- "-$claude_pid" 2>/dev/null || true
+    ) </dev/null &
+    watchdog=$!
+    wait "$claude_pid" || claude_rc=$?
+    if [ -e "$timed_out" ]; then
+      wait "$watchdog" 2>/dev/null || true # let it finish the KILL escalation
+    else
+      pkill -P "$watchdog" 2>/dev/null || true
+      kill "$watchdog" 2>/dev/null || true
+      wait "$watchdog" 2>/dev/null || true
+    fi
+    cat "$out"
+    if [ "$claude_rc" -ne 0 ]; then
+      stamp "claude exited $claude_rc$([ -e "$timed_out" ] && echo " (stopped by the ${CLAUDE_TIMEOUT_SECS}s timeout)" || true)"
+      failed=1
+    fi
   fi
 fi
 
@@ -98,7 +153,9 @@ skip() { # <source> <reason>
 }
 
 # 3. Ingest what the skill wrote; record a skip for anything else.
-for src in "${SOURCES[@]}"; do
+# Worker exit codes: 1 = it recorded a failed run itself; 2/3 = nothing was recorded.
+[ "$no_searches" = 1 ] && SOURCES=()
+for src in ${SOURCES[@]+"${SOURCES[@]}"}; do
   file="$INBOX/$src-$TODAY.json"
   meta="$file.meta.json"
   marker="$INBOX/$src-$TODAY.skipped.txt"
@@ -114,7 +171,10 @@ for src in "${SOURCES[@]}"; do
     ingest_err="$(mktemp -t daily-scrape-ingest.XXXXXX)"
     pnpm listings ingest "$file" --source "$src" $complete 2>"$ingest_err" || ingest_rc=$?
     cat "$ingest_err" >&2
-    if [ "$ingest_rc" -ne 0 ]; then
+    if [ "$ingest_rc" -eq 1 ]; then
+      stamp "$src: ingest recorded a failed run (see the table above)"
+      failed=1
+    elif [ "$ingest_rc" -ne 0 ]; then
       skip "$src" "ingest failed: exit $ingest_rc: $(grep -v '^[[:space:]]*$' "$ingest_err" | tail -n 1)"
       failed=1
     else
@@ -124,8 +184,12 @@ for src in "${SOURCES[@]}"; do
   fi
 
   if [ -f "$marker" ]; then
-    # A challenge or sign-in wall: recorded after any partial ingest, so today shows the skip.
+    # A challenge or sign-in wall: recorded after any partial ingest, so today shows the
+    # skip. Renamed once recorded, so re-running --ingest-only does not record it twice.
     skip "$src" "$(head -c 500 "$marker")"
+    mv "$marker" "$marker.recorded"
+  elif [ ! -f "$file" ] && [ "$INGEST_ONLY" = 1 ]; then
+    stamp "$src: no inbox file for $TODAY; nothing to ingest"
   elif [ ! -f "$file" ]; then
     detail="${result#RESULT "$src" }"
     [ -n "$result" ] || detail="claude exit $claude_rc, no inbox file for $TODAY"
