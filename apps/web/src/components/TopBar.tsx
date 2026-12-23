@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import {
+  Building2,
   ScanLine,
   Check,
   ChevronDown,
@@ -239,6 +240,15 @@ export function TopBar() {
         <kbd>⌘ K</kbd>
       </label>
       <span className="spacer" />
+      <a
+        className="listings-link glass-button"
+        href="/?listings"
+        aria-label="Listings"
+        title="Apartment listings"
+      >
+        <Building2 size={16} />
+        <span>Listings</span>
+      </a>
       <CloudAccount />
       <RoomSwitcher disabled={locked} />
       <div className="history-buttons">
@@ -262,7 +272,7 @@ export function TopBar() {
       <SaveStatus />
       <Button
         label="Design my space"
-        className="glass-button"
+        className="glass-button design-space"
         disabled={locked || draftActive}
         title={
           draftActive

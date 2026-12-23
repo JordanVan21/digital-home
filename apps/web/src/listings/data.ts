@@ -45,6 +45,8 @@ export type RunSummary = {
   source: ListingSource;
   status: string;
   runDate: string;
+  /** When the attempt began (ISO), or null if unknown. */
+  startedAt: string | null;
   counts: RunCounts | null;
   error: string | null;
 };
@@ -265,6 +267,7 @@ export async function latestRuns(searchId: string): Promise<RunSummary[]> {
       source: r.source,
       status: r.status,
       runDate: r.run_date,
+      startedAt: r.started_at ?? null,
       counts: (r.counts as RunCounts | null) ?? null,
       error: r.error ?? null,
     });

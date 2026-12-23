@@ -185,7 +185,7 @@ describe("latestRuns", () => {
     h.result = {
       error: null,
       data: [
-        { source: "zillow", status: "failed", run_date: "2026-12-22", counts: null, error: "boom" },
+        { source: "zillow", status: "failed", run_date: "2026-12-22", counts: null, error: "boom", started_at: "2026-12-22T16:00:00Z" },
         { source: "craigslist", status: "ok", run_date: "2026-12-22", counts: { found: 3 }, error: null },
         { source: "zillow", status: "ok", run_date: "2026-12-22", counts: { found: 9 }, error: null },
       ],
@@ -196,6 +196,8 @@ describe("latestRuns", () => {
       ["craigslist", "ok"],
     ]);
     expect(runs[0].error).toBe("boom");
+    expect(runs[0].startedAt).toBe("2026-12-22T16:00:00Z");
+    expect(runs[1].startedAt).toBeNull();
   });
 });
 

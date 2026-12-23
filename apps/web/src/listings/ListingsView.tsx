@@ -1,0 +1,298 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { House } from "lucide-react";
+import { supabase } from "../state/cloud";
+import { usePanelTheme } from "../uiTheme";
+import { CloudAccount, CloudSignInForm } from "../components/CloudAccount";
+import { listMySearches, listUnits, type SavedSearch, type UnitCard } from "./data";
+import { ReviewDeck, type DeckHandle } from "./ReviewDeck";
+import { Shortlist } from "./Shortlist";
+import { SearchEditor, SearchForm } from "./SearchEditor";
+import { RunStatus, useRuns } from "./RunSummary";
+import { ErrorPanel, Toast } from "./ui";
+import "./listings.css";
+
+type Tab = "review" | "shortlist";
+const readTab = (): Tab =>
+  new URLSearchParams(window.location.search).get("listings") === "shortlist"
+    ? "shortlist"
+    : "review";
+const writeTab = (tab: Tab) => {
+  const url = new URL(window.location.href);
+  url.search = tab === "shortlist" ? "?listings=shortlist" : "?listings";
+  history.replaceState(null, "", url);
+};
+
+function Brand() {
+  return (
+    <a className="brand" href="/" aria-label="House: back to your room">
+      <House size={22} strokeWidth={1.8} />
+      <span>House</span>
+    </a>
+  );
+}
+
+/** Signed in: one search, its deck, shortlist, editor and daily-check status. */
+function SignedIn() {
+  const [searches, setSearches] = useState<SavedSearch[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      setSearches(await listMySearches());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const dismiss = useCallback(() => setToast(null), []);
+
+  const header = (extra?: React.ReactNode) => (
+    <header className="listings-header glass">
+      <Brand />
+      {extra ?? <span className="spacer" />}
+      <CloudAccount purpose="listings" />
+    </header>
+  );
+
+  if (error)
+    return (
+      <>
+        {header()}
+        <main className="listings-content">
+          <ErrorPanel message={error} onRetry={() => void load()} />
+        </main>
+      </>
+    );
+  if (!searches)
+    return (
+      <>
+        {header()}
+        <main className="listings-content">
+          <p className="listings-loading muted">Loading…</p>
+        </main>
+      </>
+    );
+  if (searches.length === 0)
+    return (
+      <>
+        {header()}
+        <main className="listings-content">
+          <div className="listings-panel glass setup-panel">
+            <h2>Set up your apartment search</h2>
+            <p>
+              Pick where you're moving and your budget. The scraper checks for
+              new apartments every morning at 8.
+            </p>
+            <SearchForm
+              search={null}
+              submitLabel="Save search"
+              onSaved={() => void load()}
+            />
+          </div>
+        </main>
+        <Toast message={toast} onDismiss={dismiss} />
+      </>
+    );
+  return (
+    <Main
+      search={searches[0]}
+      header={header}
+      onSearchSaved={async () => {
+        await load();
+        setToast("Search saved. Changes apply from the next daily check.");
+      }}
+      toast={toast}
+      setToast={setToast}
+      dismiss={dismiss}
+      message={message}
+      setMessage={setMessage}
+    />
+  );
+}
+
+function Main({
+  search,
+  header,
+  onSearchSaved,
+  toast,
+  setToast,
+  dismiss,
+  message,
+  setMessage,
+}: {
+  search: SavedSearch;
+  header: (extra?: React.ReactNode) => React.ReactNode;
+  onSearchSaved: () => Promise<void>;
+  toast: string | null;
+  setToast: (t: string | null) => void;
+  dismiss: () => void;
+  message: string;
+  setMessage: (m: string) => void;
+}) {
+  const [tab, setTabState] = useState<Tab>(readTab);
+  const setTab = (t: Tab) => {
+    setTabState(t);
+    writeTab(t);
+  };
+  const [left, setLeft] = useState<number | null>(null);
+  const [liked, setLiked] = useState<number | null>(null);
+  const deck = useRef<DeckHandle>(null);
+  const { runs, failed, reload, refreshIfOld } = useRuns(search.id);
+  useEffect(() => {
+    let live = true;
+    listUnits(search.id, { decision: "like" }, { limit: 1 })
+      .then((p) => live && setLiked(p.total))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [search.id]);
+  const likedDelta = useCallback(
+    (d: number) => setLiked((n) => (n === null ? n : Math.max(0, n + d))),
+    [],
+  );
+  const reviewAgain = useCallback(
+    (card: UnitCard) => {
+      deck.current?.requeue(card);
+      likedDelta(card.decision === "like" ? -1 : 0);
+    },
+    [likedDelta],
+  );
+
+  return (
+    <>
+      {header(
+        <>
+          <div className="listings-tabs" role="tablist" aria-label="Apartments">
+            <button
+              role="tab"
+              aria-selected={tab === "review"}
+              onClick={() => setTab("review")}
+            >
+              Review
+              {left ? <span className="tab-count">{left.toLocaleString("en-US")}</span> : null}
+            </button>
+            <button
+              role="tab"
+              aria-selected={tab === "shortlist"}
+              onClick={() => setTab("shortlist")}
+            >
+              Shortlist
+              {liked !== null && <span className="tab-count">{liked.toLocaleString("en-US")}</span>}
+            </button>
+          </div>
+          <span className="spacer" />
+          <SearchEditor
+            search={search}
+            onSaved={() => void onSearchSaved()}
+          />
+          <RunStatus
+            runs={runs}
+            failed={failed}
+            onRetry={() => void reload()}
+            onOpen={refreshIfOld}
+          />
+        </>,
+      )}
+      <main className="listings-content">
+        <div hidden={tab !== "review"} role="tabpanel" aria-label="Review">
+          <ReviewDeck
+            ref={deck}
+            searchId={search.id}
+            centerLabel={search.center.label}
+            active={tab === "review"}
+            likedCount={liked}
+            runs={runs}
+            runsFailed={failed}
+            reloadRuns={() => void reload()}
+            onLeft={setLeft}
+            onLikedDelta={likedDelta}
+            onToast={setToast}
+            announce={setMessage}
+            onSeeShortlist={() => setTab("shortlist")}
+          />
+        </div>
+        {tab === "shortlist" && (
+          <div role="tabpanel" aria-label="Shortlist">
+            <Shortlist
+              searchId={search.id}
+              centerLabel={search.center.label}
+              likedTotal={liked}
+              onToast={setToast}
+              onReviewAgain={reviewAgain}
+              onStartReviewing={() => setTab("review")}
+            />
+          </div>
+        )}
+      </main>
+      <p className="visually-hidden" aria-live="polite">
+        {message}
+      </p>
+      <Toast message={toast} onDismiss={dismiss} />
+    </>
+  );
+}
+
+/** Route root for `/?listings`: sign-in gate, then the signed-in view. */
+export default function ListingsView() {
+  const theme = usePanelTheme((s) => s.theme);
+  useEffect(() => {
+    document.documentElement.dataset.uiTheme = theme;
+  }, [theme]);
+  const [user, setUser] = useState<string | null | undefined>(undefined);
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSlow(true), 400);
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => setUser(data.session?.user.id ?? null))
+      .catch(() => setUser(null));
+    const { data } = supabase.auth.onAuthStateChange((_e, session) =>
+      setUser(session?.user.id ?? null),
+    );
+    return () => {
+      clearTimeout(t);
+      data.subscription.unsubscribe();
+    };
+  }, []);
+
+  return (
+    <div className="listings">
+      {user === undefined ? (
+        <>
+          <header className="listings-header glass">
+            <Brand />
+          </header>
+          <main className="listings-content">
+            {slow && <p className="listings-loading muted">Loading…</p>}
+          </main>
+        </>
+      ) : user === null ? (
+        <>
+          <header className="listings-header glass">
+            <Brand />
+            <span className="spacer" />
+            <CloudAccount purpose="listings" />
+          </header>
+          <main className="listings-content">
+            <div className="listings-panel glass signin-panel">
+              <h2>Sign in to see your apartments</h2>
+              <p>Your search, likes and passes are saved to your account.</p>
+              <CloudSignInForm
+                purpose="listings"
+                showIntro={false}
+                onSignedIn={() => undefined}
+              />
+            </div>
+          </main>
+        </>
+      ) : (
+        <SignedIn key={user} />
+      )}
+    </div>
+  );
+}
