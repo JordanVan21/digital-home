@@ -52,6 +52,13 @@ export type UnitFill = {
   photoHash?: bigint | null;
 };
 
+/** The posting's flags, without `price_unknown` when a stored price was kept. */
+function keptPriceFlags(p: NormalizedPosting, price: number | null): string[] {
+  return price !== null && p.priceCents === null
+    ? p.flags.filter((f) => f !== "price_unknown")
+    : [...p.flags];
+}
+
 /** `raw` with the backfill check recorded (a non-object raw is kept under `value`). */
 function withDetailsChecked(
   raw: unknown,
@@ -85,7 +92,10 @@ export interface ListingRepository {
     fp: string | null,
     photoHash: bigint | null,
   ): Promise<string>;
-  /** Insert or refresh a posting. An empty `photos` never replaces stored photos. */
+  /**
+   * Insert or refresh a posting. An empty `photos` never replaces stored photos, and a
+   * null price never replaces a stored one (nor flags it unknown).
+   */
   upsertPosting(
     unitId: string,
     p: NormalizedPosting,
@@ -468,6 +478,7 @@ export function createSupabaseRepository(
             .maybeSingle(),
         ),
       );
+      const price: number | null = p.priceCents ?? prev?.price_cents ?? null;
       const row = must(
         await retry("upsertPosting", () =>
           db
@@ -479,11 +490,12 @@ export function createSupabaseRepository(
                 source_listing_id: p.sourceListingId,
                 url: p.url,
                 title: p.title,
-                price_cents: p.priceCents,
+                // An unparsed price never erases a known one (AGE-21).
+                price_cents: price,
                 // A search-page sighting has no photos: omitting the column keeps the
                 // stored ones on update (AGE-21); a new row gets the '[]' default.
                 ...(p.photos.length > 0 ? { photos: p.photos } : {}),
-                flags: p.flags,
+                flags: keptPriceFlags(p, price),
                 raw: p.raw ?? null,
                 last_seen_at: new Date().toISOString(),
               },
@@ -493,7 +505,7 @@ export function createSupabaseRepository(
             .single(),
         ),
       );
-      const priceChanged = !prev || prev.price_cents !== p.priceCents;
+      const priceChanged = !prev || prev.price_cents !== price;
       if (priceChanged && p.priceCents !== null) {
         const historyId = crypto.randomUUID(); // see createUnit: a pkey hit means an earlier attempt landed
         const res = await retry("upsertPosting", () =>
@@ -980,12 +992,13 @@ export function createMemoryRepository(
       for (const x of postings.values())
         if (x.source === p.source && x.sourceListingId === p.sourceListingId)
           existing = x;
-      const priceChanged = !existing || existing.priceCents !== p.priceCents;
+      const price = p.priceCents ?? existing?.priceCents ?? null;
+      const priceChanged = !existing || existing.priceCents !== price;
       const id = existing?.id ?? nextId("posting");
       postingMeta.set(id, {
         url: p.url,
         title: p.title,
-        flags: [...p.flags],
+        flags: keptPriceFlags(p, price),
         // As in Supabase: an empty list never replaces stored photos.
         photos:
           p.photos.length > 0
@@ -1004,7 +1017,7 @@ export function createMemoryRepository(
         unitId,
         source: p.source,
         sourceListingId: p.sourceListingId,
-        priceCents: p.priceCents,
+        priceCents: price,
         lastSeenAt: now().getTime(),
       });
       return { postingId: id, priceChanged };

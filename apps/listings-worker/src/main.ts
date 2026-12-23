@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { formatBackfill } from "./backfill";
 import { geocode } from "./geocode";
+import { acquireSourceLock } from "./lock";
 import { stamp, trimLog } from "./logs";
 import { readInputFile } from "./inputFile";
 import { hashPhotoUrl } from "./photoHash";
@@ -61,6 +62,7 @@ try {
     geocode,
     hashPhoto: hashPhotoUrl,
     readFile: readInputFile,
+    lock: (source, command) => acquireSourceLock(source, command),
   });
   if (backfill) console.log(formatBackfill(backfill));
   else console.log(rows.length ? formatTable(rows) : "No active searches.");

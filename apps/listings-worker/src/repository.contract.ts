@@ -1,4 +1,8 @@
-import type { ListingSource, NormalizedPosting, SearchCriteria } from "@house/contracts";
+import type {
+  ListingSource,
+  NormalizedPosting,
+  SearchCriteria,
+} from "@house/contracts";
 import { afterAll, describe, expect, it } from "vitest";
 import { emptyRunCounts, type ListingRepository } from "./repository";
 
@@ -15,6 +19,8 @@ export type ContractHarness = {
 export type ContractInspect = {
   /** The stored photo list of a posting, or null when there is no such posting. */
   postingPhotos(source: ListingSource, id: string): Promise<string[] | null>;
+  /** The stored flags of a posting, or null when there is no such posting. */
+  postingFlags(source: ListingSource, id: string): Promise<string[] | null>;
   matches(
     searchId: string,
     unitId: string,
@@ -157,16 +163,51 @@ export function runRepositoryContract(
       const unitId = await h.repo.createUnit(p, fp("photos"), null);
       await h.repo.upsertPosting(unitId, p);
       await h.repo.upsertPosting(unitId, { ...p, photos: [] });
-      expect(await h.inspect.postingPhotos(p.source, p.sourceListingId)).toEqual([
-        "https://fixture.test/keep.jpg",
-      ]);
-      await h.repo.upsertPosting(unitId, { ...p, photos: ["https://fixture.test/new.jpg"] });
-      expect(await h.inspect.postingPhotos(p.source, p.sourceListingId)).toEqual([
-        "https://fixture.test/new.jpg",
-      ]);
+      expect(
+        await h.inspect.postingPhotos(p.source, p.sourceListingId),
+      ).toEqual(["https://fixture.test/keep.jpg"]);
+      await h.repo.upsertPosting(unitId, {
+        ...p,
+        photos: ["https://fixture.test/new.jpg"],
+      });
+      expect(
+        await h.inspect.postingPhotos(p.source, p.sourceListingId),
+      ).toEqual(["https://fixture.test/new.jpg"]);
       const fresh = posting({ photos: [] });
       await h.repo.upsertPosting(unitId, fresh);
-      expect(await h.inspect.postingPhotos(fresh.source, fresh.sourceListingId)).toEqual([]);
+      expect(
+        await h.inspect.postingPhotos(fresh.source, fresh.sourceListingId),
+      ).toEqual([]);
+    });
+
+    it("upsertPosting never overwrites a known price with null (AGE-21)", async () => {
+      await setup();
+      const p = posting({ priceCents: 250000 });
+      const unitId = await h.repo.createUnit(p, fp("price"), null);
+      await h.repo.upsertPosting(unitId, p);
+      const unknown = await h.repo.upsertPosting(unitId, {
+        ...p,
+        priceCents: null,
+        flags: ["price_unknown", "beds_unknown"],
+      });
+      expect(unknown.priceChanged).toBe(false);
+      expect(
+        await h.repo.postingBySourceId(p.source, p.sourceListingId),
+      ).toMatchObject({ priceCents: 250000 });
+      // The price is known, so it is not flagged unknown; other flags stay.
+      expect(await h.inspect.postingFlags(p.source, p.sourceListingId)).toEqual(
+        ["beds_unknown"],
+      );
+
+      const never = posting({ priceCents: null, flags: ["price_unknown"] });
+      await h.repo.upsertPosting(unitId, never);
+      await h.repo.upsertPosting(unitId, never);
+      expect(
+        await h.repo.postingBySourceId(never.source, never.sourceListingId),
+      ).toMatchObject({ priceCents: null });
+      expect(
+        await h.inspect.postingFlags(never.source, never.sourceListingId),
+      ).toEqual(["price_unknown"]);
     });
 
     it("unitCandidates applies the 100 m, beds/baths and price rules", async () => {

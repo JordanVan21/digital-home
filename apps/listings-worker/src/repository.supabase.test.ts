@@ -69,6 +69,16 @@ describe.skipIf(!LIVE)("live Supabase", () => {
             if (e) throw e;
             return r ? (r.photos as string[]) : null;
           },
+          async postingFlags(source, id) {
+            const { data: r, error: e } = await client
+              .from("listing_postings")
+              .select("flags")
+              .eq("source", source)
+              .eq("source_listing_id", id)
+              .maybeSingle();
+            if (e) throw e;
+            return r ? (r.flags as string[]) : null;
+          },
           async run(runId) {
             const { data: r, error: e } = await client
               .from("scrape_runs")

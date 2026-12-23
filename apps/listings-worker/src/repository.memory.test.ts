@@ -23,8 +23,18 @@ runRepositoryContract(
         async postingPhotos(source, id) {
           const p = repo
             .inspect()
-            .postings.find((x) => x.source === source && x.sourceListingId === id);
+            .postings.find(
+              (x) => x.source === source && x.sourceListingId === id,
+            );
           return p ? p.photos : null;
+        },
+        async postingFlags(source, id) {
+          const p = repo
+            .inspect()
+            .postings.find(
+              (x) => x.source === source && x.sourceListingId === id,
+            );
+          return p ? p.flags : null;
         },
         async run(id) {
           const r = repo.inspect().runs.find((x) => x.id === id);

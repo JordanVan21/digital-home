@@ -4,7 +4,12 @@ import {
   type ListingSource,
   type RawListing,
 } from "@house/contracts";
-import { backfillDetails, type BackfillResult } from "./backfill";
+import {
+  backfillDetails,
+  emptyBackfillCounts,
+  type BackfillResult,
+} from "./backfill";
+import { SourceBusyError, type SourceLock } from "./lock";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
 import {
   emptyRunCounts,
@@ -172,6 +177,11 @@ export type RunDeps = {
   readFile: (path: string) => Promise<string>;
   clock?: () => number;
   now?: () => Date;
+  /**
+   * Cross-process lock for jobs that hit a source's site (`once`, `backfill-details`);
+   * rejects with SourceBusyError when another job holds it. Omitted: no locking.
+   */
+  lock?: (source: ListingSource, command: string) => Promise<SourceLock>;
 };
 
 export type RunResult = {
@@ -295,24 +305,99 @@ async function runOne(
   }
 }
 
-export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
-  if (cmd.kind === "backfill") {
-    // Not a scrape: no run rows, so it never moves a search's baseline.
-    const backfill = await backfillDetails(
-      {
-        repo: deps.repo,
-        adapters: deps.adapters,
-        hashPhoto: deps.hashPhoto,
-        ...(deps.clock ? { clock: deps.clock } : {}),
-      },
-      {
-        limit: cmd.limit,
-        ...(cmd.source ? { source: cmd.source } : {}),
-        deadlineMinutes: cmd.deadlineMinutes,
-      },
-    );
-    return { rows: [], exitCode: backfill.stopped ? 1 : 0, backfill };
+async function backfillLocked(
+  cmd: Extract<Command, { kind: "backfill" }>,
+  deps: RunDeps,
+): Promise<RunResult> {
+  // Every source this pass may fetch from is locked, so no scrape runs beside it.
+  const sources = [
+    ...new Set(
+      deps.adapters
+        .filter((a) => a.detail && (!cmd.source || a.source === cmd.source))
+        .map((a) => a.source),
+    ),
+  ];
+  const held: SourceLock[] = [];
+  try {
+    for (const source of sources) {
+      try {
+        if (deps.lock) held.push(await deps.lock(source, "backfill-details"));
+      } catch (err) {
+        if (!(err instanceof SourceBusyError)) throw err;
+        const backfill = {
+          counts: emptyBackfillCounts(),
+          stopped: err.message,
+        };
+        return { rows: [], exitCode: 1, backfill };
+      }
+    }
+    return await runBackfill(cmd, deps);
+  } finally {
+    for (const l of held) await l.release();
   }
+}
+
+async function runBackfill(
+  cmd: Extract<Command, { kind: "backfill" }>,
+  deps: RunDeps,
+): Promise<RunResult> {
+  // Not a scrape: no run rows, so it never moves a search's baseline.
+  const backfill = await backfillDetails(
+    {
+      repo: deps.repo,
+      adapters: deps.adapters,
+      hashPhoto: deps.hashPhoto,
+      ...(deps.clock ? { clock: deps.clock } : {}),
+    },
+    {
+      limit: cmd.limit,
+      ...(cmd.source ? { source: cmd.source } : {}),
+      deadlineMinutes: cmd.deadlineMinutes,
+    },
+  );
+  return { rows: [], exitCode: backfill.stopped ? 1 : 0, backfill };
+}
+
+/** A `once` run of one search x source while holding the source lock; busy becomes a skipped run. */
+async function runOneLocked(
+  deps: RunDeps,
+  adapter: SourceAdapter,
+  search: SearchWithId,
+  command: string,
+  limit: { deadlineAt: number; minutes: number },
+): Promise<RunRow & { busy?: true }> {
+  let lock: SourceLock | undefined;
+  try {
+    lock = deps.lock ? await deps.lock(adapter.source, command) : undefined;
+  } catch (err) {
+    if (!(err instanceof SourceBusyError)) throw err;
+    const runId = await deps.repo.startRun(search.id, adapter.source);
+    await deps.repo.finishRun(runId, "skipped", emptyRunCounts(), err.message);
+    return {
+      search: search.center.label,
+      source: adapter.source,
+      status: "skipped",
+      counts: emptyRunCounts(),
+      durationMs: 0,
+      note: err.message,
+      busy: true,
+    };
+  }
+  try {
+    return await runOne(
+      deps,
+      adapter,
+      search,
+      { details: true, markStale: true },
+      limit,
+    );
+  } finally {
+    await lock?.release();
+  }
+}
+
+export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
+  if (cmd.kind === "backfill") return backfillLocked(cmd, deps);
   const searches = await deps.repo.activeSearches();
   const clock = deps.clock ?? Date.now;
   const rows: RunRow[] = [];
@@ -340,6 +425,8 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
   };
   const expired = () =>
     rows.some((r) => r.note?.startsWith("deadline exceeded"));
+  /** Another job held a source's lock: its runs were skipped, and the exit code says so. */
+  let busy = false;
 
   if (cmd.kind === "once") {
     for (const s of searches)
@@ -356,15 +443,16 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
           });
           continue;
         }
-        rows.push(
-          await runOne(
-            deps,
-            adapter,
-            s,
-            { details: true, markStale: true },
-            limit,
-          ),
+        const row = await runOneLocked(
+          deps,
+          adapter,
+          s,
+          cmd.force ? "once --force" : "once",
+          limit,
         );
+        if (row.busy) busy = true;
+        delete row.busy;
+        rows.push(row);
       }
   } else {
     let json: unknown;
@@ -392,7 +480,10 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
       );
     }
   }
-  return { rows, exitCode: rows.some((r) => r.status === "failed") ? 1 : 0 };
+  return {
+    rows,
+    exitCode: busy || rows.some((r) => r.status === "failed") ? 1 : 0,
+  };
 }
 
 const COLUMNS = [

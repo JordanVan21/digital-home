@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import type { RawListing } from "@house/contracts";
+import { describe, expect, it, vi } from "vitest";
+import { SourceBusyError } from "./lock";
 import {
   NOW,
   SEARCH,
@@ -120,6 +122,88 @@ describe("parseArgs", () => {
     [["ingest", "--skip", "zillow", "--reason", "x", "--complete"]],
   ])("rejects %j", (argv) => {
     expect(() => parseArgs(argv)).toThrow(UsageError);
+  });
+});
+
+/** A fake source lock: `busy` sources refuse, others record acquire/release. */
+function fakeLock(busy: string[] = []) {
+  const events: string[] = [];
+  const lock: RunDeps["lock"] = async (source, command) => {
+    if (busy.includes(source))
+      throw new SourceBusyError(source, {
+        pid: 42,
+        command: "once --force",
+        startedAt: "2026-12-23T07:14:34.608Z",
+      });
+    events.push(`acquire ${source} ${command}`);
+    return { release: async () => void events.push(`release ${source}`) };
+  };
+  return { lock, events };
+}
+
+describe("source lock in execute", () => {
+  it("once holds the source lock for the run and releases it", async () => {
+    const { lock, events } = fakeLock();
+    const { d } = deps({ lock });
+    const r = await execute(
+      { kind: "once", force: true, deadlineMinutes: 360 },
+      d,
+    );
+    expect(r.rows[0]).toMatchObject({ status: "ok" });
+    expect(events).toEqual([
+      "acquire craigslist once --force",
+      "release craigslist",
+    ]);
+  });
+
+  it("once records a skipped run and exits non-zero when the source is busy", async () => {
+    const adapter = fakeAdapter(two());
+    const { d, repo } = deps({
+      adapters: [adapter],
+      lock: fakeLock(["craigslist"]).lock,
+    });
+    const r = await execute(
+      { kind: "once", force: false, deadlineMinutes: 360 },
+      d,
+    );
+    const note =
+      "Craigslist is busy: once --force pid 42 since 2026-12-23T07:14:34.608Z";
+    expect(r.exitCode).toBe(1);
+    expect(r.rows[0]).toMatchObject({ status: "skipped", note });
+    expect(adapter.searched).toBe(0);
+    expect(repo.inspect().runs).toMatchObject([
+      { status: "skipped", error: note },
+    ]);
+  });
+
+  it("backfill takes the craigslist lock, and stops without fetching when it is busy", async () => {
+    const detail = vi.fn(async (r: RawListing) => r);
+    const adapters = [fakeAdapter([], { detail })];
+    const { lock, events } = fakeLock();
+    const ok = await execute(
+      {
+        kind: "backfill",
+        limit: 5,
+        source: "craigslist",
+        deadlineMinutes: 360,
+      },
+      deps({ adapters, lock }).d,
+    );
+    expect(ok.exitCode).toBe(0);
+    expect(events).toEqual([
+      "acquire craigslist backfill-details",
+      "release craigslist",
+    ]);
+
+    const busy = await execute(
+      { kind: "backfill", limit: 5, deadlineMinutes: 360 },
+      deps({ adapters, lock: fakeLock(["craigslist"]).lock }).d,
+    );
+    expect(busy.exitCode).toBe(1);
+    expect(busy.backfill?.stopped).toMatch(
+      /^Craigslist is busy: once --force pid 42/,
+    );
+    expect(detail).not.toHaveBeenCalled();
   });
 });
 

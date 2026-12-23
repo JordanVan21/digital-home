@@ -44,6 +44,16 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   pass. Three failures in a row stop the pass (exit 1) as a likely block. No
   `scrape_runs` row is written. Background (AGE-21): until the fix, a later run's
   search-page sighting of a known posting replaced its stored photos with `[]`.
+- **One Craigslist job at a time.** `once` (per search, for the Craigslist source) and
+  `backfill-details` take a cross-process lock, `~/Library/Caches/digital-home/craigslist.lock`
+  (`{pid, command, startedAt}`, created exclusively, removed on exit, error, SIGINT or
+  SIGTERM; a lock whose pid is dead is taken over), because the 2 s per-host spacing is
+  per process. If another live job holds it, the command exits 1 with
+  `Craigslist is busy: <command> pid <pid> since <time>`; `once` also records that
+  search's run as `skipped` with this reason.
+- **Known values are never erased on update:** a sighting without photos keeps the
+  stored photos, and one without a parsed price keeps the stored price (and is not
+  flagged `price_unknown`).
 - **seed-search** inserts the default search ("Fremont 25 mi under $3,000", from
   `DEFAULT_SEARCH`) for the user with `--email` (default `jeffrey.guo00703@gmail.com`),
   unless that user already has an active search with that label.

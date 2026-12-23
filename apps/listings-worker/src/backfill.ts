@@ -33,7 +33,7 @@ export type BackfillDeps = {
 /** This many failures in a row look like a block: stop rather than keep knocking. */
 const MAX_FAILURES_IN_A_ROW = 3;
 
-const emptyCounts = (): BackfillCounts => ({
+export const emptyBackfillCounts = (): BackfillCounts => ({
   selected: 0,
   fetched: 0,
   updated: 0,
@@ -60,7 +60,7 @@ export async function backfillDetails(
     opts.deadlineMinutes === undefined
       ? Infinity
       : clock() + opts.deadlineMinutes * 60_000;
-  const counts = emptyCounts();
+  const counts = emptyBackfillCounts();
   const postings = await deps.repo.postingsWithoutPhotos({
     limit: opts.limit,
     ...(opts.source ? { source: opts.source } : {}),
