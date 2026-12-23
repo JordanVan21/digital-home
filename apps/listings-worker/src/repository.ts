@@ -74,6 +74,17 @@ function withDetailsChecked(
   return { ...base, [DETAILS_CHECKED_KEY]: { at: at.toISOString(), outcome } };
 }
 
+/** A unit as the dedupe pass sees it: what matchScore needs, plus what a person needs to judge a pair. */
+export type DedupeUnit = UnitCandidate & {
+  city: string | null;
+  postal: string | null;
+  sqft: number | null;
+  firstSeenAt: Date;
+};
+
+/** Rows `mergeUnits` moved from the dropped unit onto the kept one. */
+export type MergeCounts = { postings: number; matches: number; reviews: number };
+
 export interface ListingRepository {
   activeSearches(): Promise<SearchWithId[]>;
   postingBySourceId(
@@ -85,7 +96,10 @@ export interface ListingRepository {
     fp: string,
     source: ListingSource,
   ): Promise<UnitCandidate | null>;
-  /** Existing units within 100 m with the same beds/baths and a compatible price. */
+  /**
+   * Existing units within 100 m with compatible beds/baths (equal, or unknown on either
+   * side) and a compatible price (within 10%, or unknown on either side).
+   */
   unitCandidates(p: NormalizedPosting): Promise<UnitCandidate[]>;
   createUnit(
     p: NormalizedPosting,
@@ -142,6 +156,17 @@ export interface ListingRepository {
   ranOkToday(searchId: string, source: ListingSource): Promise<boolean>;
   /** Units of `source` that no source has shown since `notSeenSince` become possibly_gone. */
   markStale(source: ListingSource, notSeenSince: Date): Promise<number>;
+  /** Every non-fixture unit, newest (first seen) first. */
+  realUnitsNewestFirst(): Promise<DedupeUnit[]>;
+  unitById(id: string): Promise<DedupeUnit | null>;
+  /**
+   * Merge `dropId` into `keepId` in one transaction: move its postings (with their price
+   * history), search matches (nearer distance wins) and reviews (a user's more recent
+   * decision wins), fill the kept unit's missing fields, then delete the dropped unit.
+   * Rejects, changing nothing, for the same unit twice, a missing unit, or a test
+   * fixture paired with a real unit.
+   */
+  mergeUnits(keepId: string, dropId: string): Promise<MergeCounts>;
   geocodeCache: GeocodeCache;
 }
 
@@ -191,6 +216,21 @@ const toCandidate = (r: CandidateRow): UnitCandidate => ({
   photoHash: hashFromWire(r.photo_hash),
   street: r.street,
   unit: r.unit,
+});
+
+const DEDUPE_COLS = `${CANDIDATE_COLS}, city, postal, sqft, first_seen_at`;
+type DedupeRow = CandidateRow & {
+  city: string | null;
+  postal: string | null;
+  sqft: number | null;
+  first_seen_at: string;
+};
+const toDedupeUnit = (r: DedupeRow): DedupeUnit => ({
+  ...toCandidate(r),
+  city: r.city,
+  postal: r.postal,
+  sqft: r.sqft,
+  firstSeenAt: new Date(r.first_seen_at),
 });
 
 function ok<T>(res: {
@@ -769,6 +809,53 @@ export function createSupabaseRepository(
       );
       return Number(n);
     },
+
+    async realUnitsNewestFirst() {
+      // PostgREST caps a response at 1,000 rows, so the pass reads in pages.
+      const PAGE = 1000;
+      const rows: DedupeRow[] = [];
+      for (;;) {
+        const from = rows.length;
+        const batch = ok(
+          await retry("realUnitsNewestFirst", () =>
+            db
+              .from("listing_units")
+              .select(DEDUPE_COLS)
+              .eq("is_fixture", false)
+              .order("first_seen_at", { ascending: false })
+              .order("id", { ascending: false })
+              .range(from, from + PAGE - 1),
+          ),
+        ) as unknown as DedupeRow[];
+        rows.push(...batch);
+        if (batch.length < PAGE) break;
+      }
+      return rows.map(toDedupeUnit);
+    },
+
+    async unitById(id) {
+      const row = ok(
+        await retry("unitById", () =>
+          db.from("listing_units").select(DEDUPE_COLS).eq("id", id).maybeSingle(),
+        ),
+      ) as unknown as DedupeRow | null;
+      return row ? toDedupeUnit(row) : null;
+    },
+
+    async mergeUnits(keepId, dropId) {
+      // One transaction in Postgres; a retry after a lost response fails on the missing
+      // dropped unit, which the caller sees as an error rather than a double merge.
+      const res = ok(
+        await retry("mergeUnits", () =>
+          db.rpc("merge_listing_units", { p_keep: keepId, p_drop: dropId }),
+        ),
+      ) as { postings: number; matches: number; reviews: number };
+      return {
+        postings: Number(res.postings),
+        matches: Number(res.matches),
+        reviews: Number(res.reviews),
+      };
+    },
   };
 }
 
@@ -792,6 +879,7 @@ type MemUnit = {
   photoHash: bigint | null;
   primaryPhoto: string | null;
   status: "active" | "possibly_gone";
+  firstSeenAt: number;
   lastSeenAt: number;
 };
 type MemPosting = {
@@ -825,7 +913,12 @@ export type MemoryState = {
     counts: RunCounts | null;
     error: string | null;
   }[];
-  reviews: { userId: string; unitId: string; decision: "like" | "pass" }[];
+  reviews: {
+    userId: string;
+    unitId: string;
+    decision: "like" | "pass";
+    decidedAt: Date;
+  }[];
   staleCalls: { source: ListingSource; notSeenSince: Date }[];
 };
 
@@ -833,7 +926,12 @@ export type MemoryRepository = ListingRepository & {
   /** Snapshot of everything written (copies, not live references). */
   inspect(): MemoryState;
   /** Test helper: a user's Like/Pass on a unit, so ingest tests can check reviews survive merges. */
-  addReview(userId: string, unitId: string, decision: "like" | "pass"): void;
+  addReview(
+    userId: string,
+    unitId: string,
+    decision: "like" | "pass",
+    decidedAt?: Date,
+  ): void;
 };
 
 export function createMemoryRepository(
@@ -863,7 +961,16 @@ export function createMemoryRepository(
   let n = 0;
   const nextId = (kind: string) => `mem-${kind}-${++n}`;
 
-  const candidate = (u: MemUnit): UnitCandidate => ({
+  const dedupeUnit = (u: MemUnit): DedupeUnit => ({
+    ...candidate(u),
+    city: u.city,
+    postal: u.postal,
+    sqft: u.sqft,
+    firstSeenAt: new Date(u.firstSeenAt),
+  });
+
+  function candidate(u: MemUnit): UnitCandidate {
+    return {
     id: u.id,
     lat: u.lat,
     lon: u.lon,
@@ -873,7 +980,8 @@ export function createMemoryRepository(
     photoHash: u.photoHash,
     street: u.street,
     unit: u.unit,
-  });
+    };
+  }
 
   return {
     inspect() {
@@ -895,17 +1003,17 @@ export function createMemoryRepository(
           ...r,
           counts: r.counts ? structuredClone(r.counts) : null,
         })),
-        reviews: reviews.map((r) => ({ ...r })),
+        reviews: reviews.map((r) => ({ ...r, decidedAt: new Date(r.decidedAt) })),
         staleCalls: staleCalls.map((c) => ({
           source: c.source,
           notSeenSince: new Date(c.notSeenSince),
         })),
       };
     },
-    addReview(userId, unitId, decision) {
+    addReview(userId, unitId, decision, decidedAt = now()) {
       const r = reviews.find((x) => x.userId === userId && x.unitId === unitId);
-      if (r) r.decision = decision;
-      else reviews.push({ userId, unitId, decision });
+      if (r) Object.assign(r, { decision, decidedAt: new Date(decidedAt) });
+      else reviews.push({ userId, unitId, decision, decidedAt: new Date(decidedAt) });
     },
     geocodeCache: {
       async get(q) {
@@ -947,7 +1055,10 @@ export function createMemoryRepository(
         const meters =
           haversineMiles(loc, { lat: u.lat, lon: u.lon }) * METERS_PER_MILE;
         if (meters > 100) continue;
-        if (u.beds !== p.beds || u.baths !== p.baths) continue;
+        // Unknown on either side is compatible (AGE-22); matchScore weighs the rest.
+        const clash = <T>(a: T | null, b: T | null) =>
+          a !== null && b !== null && a !== b;
+        if (clash(u.beds, p.beds) || clash(u.baths, p.baths)) continue;
         if (
           p.priceCents !== null &&
           u.priceCents !== null &&
@@ -982,6 +1093,7 @@ export function createMemoryRepository(
         photoHash: photoHash === null ? null : BigInt.asUintN(64, photoHash),
         primaryPhoto: p.photos[0] ?? null,
         status: "active",
+        firstSeenAt: now().getTime(),
         lastSeenAt: now().getTime(),
       });
       return id;
@@ -1176,6 +1288,89 @@ export function createMemoryRepository(
         count++;
       }
       return count;
+    },
+
+    async realUnitsNewestFirst() {
+      // Insertion order breaks ties, newest first, like the id tie-break in SQL.
+      return [...units.values()]
+        .filter((u) => !fixtureUnits.has(u.id))
+        .reverse()
+        .sort((a, b) => b.firstSeenAt - a.firstSeenAt)
+        .map(dedupeUnit);
+    },
+
+    async unitById(id) {
+      const u = units.get(id);
+      return u ? dedupeUnit(u) : null;
+    },
+
+    async mergeUnits(keepId, dropId) {
+      const k = units.get(keepId);
+      const d = units.get(dropId);
+      if (keepId === dropId) throw new Error("cannot merge a unit into itself");
+      if (!k || !d) throw new Error(`unknown unit ${k ? dropId : keepId}`);
+      if (fixtureUnits.has(keepId) !== fixtureUnits.has(dropId))
+        throw new Error("will not merge a test fixture with a real unit");
+      const counts: MergeCounts = { postings: 0, matches: 0, reviews: 0 };
+
+      for (const p of postings.values())
+        if (p.unitId === dropId) {
+          p.unitId = keepId;
+          counts.postings++;
+        }
+      for (const [key, m] of [...matches]) {
+        if (m.unitId !== dropId) continue;
+        matches.delete(key);
+        const kept = matches.get(`${m.searchId}|${keepId}`);
+        // The nearer distance wins; null (unknown) loses to any number.
+        const distances = [kept?.distanceMiles, m.distanceMiles].filter(
+          (x): x is number => x !== null && x !== undefined,
+        );
+        matches.set(`${m.searchId}|${keepId}`, {
+          searchId: m.searchId,
+          unitId: keepId,
+          distanceMiles: distances.length ? Math.min(...distances) : null,
+        });
+        counts.matches++;
+      }
+      for (const r of reviews.filter((x) => x.unitId === dropId)) {
+        const i = reviews.indexOf(r);
+        reviews.splice(i, 1);
+        const kept = reviews.find(
+          (x) => x.userId === r.userId && x.unitId === keepId,
+        );
+        if (kept && kept.decidedAt >= r.decidedAt) continue;
+        if (kept) reviews.splice(reviews.indexOf(kept), 1);
+        reviews.push({ ...r, unitId: keepId });
+        counts.reviews++;
+      }
+
+      units.delete(dropId);
+      fixtureUnits.delete(dropId);
+      // Fill, never overwrite. A unit number belongs with its street; a hash with its photo.
+      const streetsAgree =
+        k.street === null || d.street === null || k.street === d.street;
+      if (k.street === null) k.street = d.street;
+      if (k.unit === null && streetsAgree) k.unit = d.unit;
+      k.city ??= d.city;
+      k.postal ??= d.postal;
+      if (k.lat === null && k.lon === null) {
+        k.lat = d.lat;
+        k.lon = d.lon;
+      }
+      k.beds ??= d.beds;
+      k.baths ??= d.baths;
+      k.sqft ??= d.sqft;
+      k.priceCents ??= d.priceCents;
+      if (k.primaryPhoto === null && d.primaryPhoto !== null) {
+        k.primaryPhoto = d.primaryPhoto;
+        k.photoHash = d.photoHash;
+      }
+      k.fingerprint ??= d.fingerprint;
+      k.firstSeenAt = Math.min(k.firstSeenAt, d.firstSeenAt);
+      k.lastSeenAt = Math.max(k.lastSeenAt, d.lastSeenAt);
+      if (d.status === "active") k.status = "active";
+      return counts;
     },
   };
 }

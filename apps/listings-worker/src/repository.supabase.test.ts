@@ -43,6 +43,7 @@ describe.skipIf(!LIVE)("live Supabase", () => {
         .select("id")
         .single();
       if (error) throw error;
+      const userId = users.users[0].id;
       return {
         repo: createSupabaseRepository(client),
         searchId: data.id as string,
@@ -78,6 +79,37 @@ describe.skipIf(!LIVE)("live Supabase", () => {
               .maybeSingle();
             if (e) throw e;
             return r ? (r.flags as string[]) : null;
+          },
+          async addReview(unitId, decision, decidedAt) {
+            // Insert, not update: the decided_at trigger only fires on update.
+            const { error: e } = await client.from("listing_reviews").insert({
+              user_id: userId,
+              unit_id: unitId,
+              decision,
+              decided_at: decidedAt.toISOString(),
+            });
+            if (e) throw e;
+          },
+          async reviews(unitId) {
+            const { data: rows, error: e } = await client
+              .from("listing_reviews")
+              .select("decision, decided_at")
+              .eq("unit_id", unitId);
+            if (e) throw e;
+            return rows.map((r) => ({
+              decision: r.decision as string,
+              decidedAt: new Date(r.decided_at as string),
+            }));
+          },
+          async priceHistory(source, id) {
+            const { data: rows, error: e } = await client
+              .from("listing_price_history")
+              .select("price_cents, observed_at, listing_postings!inner(source, source_listing_id)")
+              .eq("listing_postings.source", source)
+              .eq("listing_postings.source_listing_id", id)
+              .order("observed_at", { ascending: true });
+            if (e) throw e;
+            return rows.map((r) => r.price_cents as number);
           },
           async run(runId) {
             const { data: r, error: e } = await client

@@ -65,7 +65,7 @@ describe("ingestListing", () => {
     expect(s.units).toHaveLength(1);
     expect(s.postings).toHaveLength(2);
     expect(s.postings.every((p) => p.unitId === unitId)).toBe(true);
-    expect(s.reviews).toEqual([{ userId: "user-1", unitId, decision: "pass" }]);
+    expect(s.reviews).toMatchObject([{ userId: "user-1", unitId, decision: "pass" }]);
   });
 
   it("a jittered geo-only repost 60 m away with the same beds/baths merges", async () => {

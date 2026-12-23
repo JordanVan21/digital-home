@@ -36,6 +36,24 @@ runRepositoryContract(
             );
           return p ? p.flags : null;
         },
+        async addReview(unitId, decision, decidedAt) {
+          repo.addReview("test-user", unitId, decision, decidedAt);
+        },
+        async reviews(unitId) {
+          return repo
+            .inspect()
+            .reviews.filter((r) => r.unitId === unitId)
+            .map((r) => ({ decision: r.decision, decidedAt: r.decidedAt }));
+        },
+        async priceHistory(source, id) {
+          const s = repo.inspect();
+          const p = s.postings.find(
+            (x) => x.source === source && x.sourceListingId === id,
+          );
+          return s.priceHistory
+            .filter((h) => h.postingId === p?.id)
+            .map((h) => h.priceCents);
+        },
         async run(id) {
           const r = repo.inspect().runs.find((x) => x.id === id);
           return r
@@ -85,9 +103,10 @@ describe("memory repository inspect()", () => {
     const s = repo.inspect();
     expect(s.units).toHaveLength(1);
     expect(s.priceHistory.map((h) => h.priceCents)).toEqual([100, 90]);
-    expect(s.reviews).toEqual([
+    expect(s.reviews).toMatchObject([
       { userId: "user", unitId: u, decision: "pass" },
     ]);
+    expect(s.reviews[0]!.decidedAt).toBeInstanceOf(Date);
     expect(s.staleCalls).toHaveLength(1);
     s.units[0]!.status = "possibly_gone";
     expect(repo.inspect().units[0]!.status).toBe("active");

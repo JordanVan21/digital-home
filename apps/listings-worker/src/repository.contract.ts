@@ -25,6 +25,15 @@ export type ContractInspect = {
     searchId: string,
     unitId: string,
   ): Promise<{ distanceMiles: number | null }[]>;
+  /** Record a Like/Pass by the harness's test user, decided at `decidedAt`. */
+  addReview(
+    unitId: string,
+    decision: "like" | "pass",
+    decidedAt: Date,
+  ): Promise<void>;
+  reviews(unitId: string): Promise<{ decision: string; decidedAt: Date }[]>;
+  /** A posting's price history, oldest first. */
+  priceHistory(source: ListingSource, id: string): Promise<number[]>;
   run(runId: string): Promise<{
     status: string;
     counts: unknown;
@@ -210,7 +219,7 @@ export function runRepositoryContract(
       ).toEqual(["price_unknown"]);
     });
 
-    it("unitCandidates applies the 100 m, beds/baths and price rules", async () => {
+    it("unitCandidates applies the 100 m, beds/baths and price rules (unknown beds/baths are compatible)", async () => {
       await setup();
       const lat0 = BASE.lat + 1; // its own neighbourhood, away from the other tests
       const at = (dLat: number) => ({ lat: lat0 + dLat, lon: BASE.lon });
@@ -252,7 +261,8 @@ export function runRepositoryContract(
       expect(ids).not.toContain(far);
       expect(ids).not.toContain(diffBeds);
       expect(ids).not.toContain(diffPrice);
-      expect(ids).not.toContain(nullBeds);
+      // AGE-22: a unit whose beds are unknown may be the same apartment.
+      expect(ids).toContain(nullBeds);
 
       const cand = (await h.repo.unitCandidates(query)).find(
         (c) => c.id === near,
@@ -277,7 +287,10 @@ export function runRepositoryContract(
       });
       const nullIds = (await h.repo.unitCandidates(nullQuery)).map((c) => c.id);
       expect(nullIds).toContain(nullBeds);
-      expect(nullIds).not.toContain(near);
+      // Unknown beds on the posting: any known beds are compatible (AGE-22).
+      expect(nullIds).toContain(near);
+      expect(nullIds).toContain(diffBeds);
+      expect(nullIds).not.toContain(far);
     });
 
     it("keeps test fixtures out of real postings' lookups", async () => {
@@ -383,6 +396,115 @@ export function runRepositoryContract(
       expect(
         await h.repo.markStale("fixture", new Date(Date.now() + 60_000)),
       ).toBeGreaterThanOrEqual(1);
+    });
+
+    it("realUnitsNewestFirst leaves out fixtures; unitById reads one unit", async () => {
+      await setup();
+      const p = posting({ location: { lat: BASE.lat + 5, lon: BASE.lon } });
+      const id = await h.repo.createUnit(p, fp("byid"), TOP_BIT_HASH);
+      expect((await h.repo.realUnitsNewestFirst()).map((u) => u.id)).not.toContain(id);
+      const u = await h.repo.unitById(id);
+      expect(u).toMatchObject({
+        id,
+        lat: BASE.lat + 5,
+        lon: BASE.lon,
+        beds: 2,
+        baths: 1,
+        sqft: 900,
+        priceCents: 250000,
+        photoHash: TOP_BIT_HASH,
+        street: "1 Fixture Way",
+        unit: null,
+        city: "Fixtureville",
+        postal: "00000",
+      });
+      expect(u!.firstSeenAt).toBeInstanceOf(Date);
+      expect(await h.repo.unitById(crypto.randomUUID())).toBeNull();
+    });
+
+    it("mergeUnits moves postings, matches and reviews, fills gaps and deletes the dropped unit (AGE-22)", async () => {
+      await setup();
+      const at = { lat: BASE.lat + 6, lon: BASE.lon };
+      const keepP = posting({ location: at, beds: null, sqft: null, photos: [] });
+      const keep = await h.repo.createUnit(keepP, fp("m-keep"), null);
+      await h.repo.upsertPosting(keep, keepP);
+      const dropP = posting({
+        location: at,
+        beds: 0,
+        baths: null,
+        sqft: 450,
+        photos: ["https://fixture.test/m.jpg"],
+      });
+      const drop = await h.repo.createUnit(dropP, fp("m-drop"), TOP_BIT_HASH);
+      await h.repo.upsertPosting(drop, dropP);
+      await h.repo.upsertPosting(drop, { ...dropP, priceCents: 255000 });
+      await h.repo.recordMatch(h.searchId, keep, 2);
+      await h.repo.recordMatch(h.searchId, drop, 0.5);
+      await h.inspect.addReview(keep, "like", new Date("2026-01-01T00:00:00Z"));
+      await h.inspect.addReview(drop, "pass", new Date("2026-02-01T00:00:00Z"));
+
+      expect(await h.repo.mergeUnits(keep, drop)).toEqual({
+        postings: 1,
+        matches: 1,
+        reviews: 1,
+      });
+
+      expect(await h.repo.unitById(drop)).toBeNull();
+      expect(
+        (await h.repo.postingBySourceId("fixture", dropP.sourceListingId))?.unitId,
+      ).toBe(keep);
+      expect(
+        (await h.repo.postingBySourceId("fixture", keepP.sourceListingId))?.unitId,
+      ).toBe(keep);
+      expect(
+        await h.inspect.priceHistory("fixture", dropP.sourceListingId),
+      ).toEqual([250000, 255000]);
+      const m = await h.inspect.matches(h.searchId, keep);
+      expect(m).toHaveLength(1);
+      expect(Number(m[0]!.distanceMiles)).toBe(0.5); // the nearer one
+      expect(await h.inspect.matches(h.searchId, drop)).toEqual([]);
+      // The more recent decision wins, with its original time.
+      expect(await h.inspect.reviews(keep)).toEqual([
+        { decision: "pass", decidedAt: new Date("2026-02-01T00:00:00Z") },
+      ]);
+      expect(await h.inspect.reviews(drop)).toEqual([]);
+      // Missing fields filled from the dropped unit; known ones kept.
+      expect(await h.repo.unitById(keep)).toMatchObject({
+        beds: 0,
+        baths: 1,
+        sqft: 450,
+        priceCents: 250000,
+        photoHash: TOP_BIT_HASH,
+      });
+
+      // The kept unit's own newer decision is not replaced by an older one.
+      const k2 = await h.repo.createUnit(posting({ location: at }), fp("m-k2"), null);
+      const d2 = await h.repo.createUnit(posting({ location: at }), fp("m-d2"), null);
+      await h.inspect.addReview(k2, "pass", new Date("2026-03-01T00:00:00Z"));
+      await h.inspect.addReview(d2, "like", new Date("2026-01-15T00:00:00Z"));
+      expect(await h.repo.mergeUnits(k2, d2)).toEqual({
+        postings: 0,
+        matches: 0,
+        reviews: 0,
+      });
+      expect(await h.inspect.reviews(k2)).toEqual([
+        { decision: "pass", decidedAt: new Date("2026-03-01T00:00:00Z") },
+      ]);
+      expect(await h.repo.unitById(d2)).toBeNull();
+    });
+
+    it("mergeUnits refuses a unit into itself or a missing unit, changing nothing", async () => {
+      await setup();
+      const p = posting({ location: { lat: BASE.lat + 7, lon: BASE.lon } });
+      const id = await h.repo.createUnit(p, fp("m-self"), null);
+      await h.repo.upsertPosting(id, p);
+      await expect(h.repo.mergeUnits(id, id)).rejects.toThrow();
+      await expect(h.repo.mergeUnits(id, crypto.randomUUID())).rejects.toThrow();
+      await expect(h.repo.mergeUnits(crypto.randomUUID(), id)).rejects.toThrow();
+      expect(await h.repo.unitById(id)).not.toBeNull();
+      expect(
+        (await h.repo.postingBySourceId("fixture", p.sourceListingId))?.unitId,
+      ).toBe(id);
     });
 
     it("recordMatch upserts per (search, unit)", async () => {
