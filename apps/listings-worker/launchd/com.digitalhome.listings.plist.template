@@ -26,6 +26,6 @@
   <key>StandardOutPath</key>
   <string>__LOG__</string>
   <key>StandardErrorPath</key>
-  <string>__LOG__</string>
+  <string>__ERR_LOG__</string>
 </dict>
 </plist>

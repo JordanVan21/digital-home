@@ -54,7 +54,9 @@ first, the executive runs once:
 sudo pmset repeat wakeorpoweron MTWRFSU 07:55:00
 ```
 
-Logs: `~/Library/Logs/digital-home/listings.log` (stdout and stderr).
+Logs: `~/Library/Logs/digital-home/listings.log` (stdout: ISO-timestamped start and end lines with exit code and duration, plus the count table) and `listings.err.log` (stderr). Each is trimmed to its last 5,000 lines whenever the worker starts.
+
+**Deadline.** `once` and `ingest` accept `--deadline-minutes <n>` (default 360). If the run is still going then, the in-flight run is recorded `failed` with `deadline exceeded after <n> min`, no further runs start, and the exit code is 1. This keeps a hung run from blocking every later daily run.
 
 ## Safety notes
 

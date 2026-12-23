@@ -39,14 +39,23 @@ function deps(
 
 describe("parseArgs", () => {
   it("parses once, with and without --force", () => {
-    expect(parseArgs(["once"])).toEqual({ kind: "once", force: false });
+    expect(parseArgs(["once"])).toEqual({
+      kind: "once",
+      force: false,
+      deadlineMinutes: 360,
+    });
     expect(parseArgs(["once", "--force"])).toEqual({
       kind: "once",
       force: true,
+      deadlineMinutes: 360,
     });
   });
   it("ignores a stray -- separator", () => {
-    expect(parseArgs(["--", "once"])).toEqual({ kind: "once", force: false });
+    expect(parseArgs(["--", "once"])).toEqual({
+      kind: "once",
+      force: false,
+      deadlineMinutes: 360,
+    });
   });
   it("parses ingest and --skip", () => {
     expect(parseArgs(["ingest", "f.json", "--source", "zillow"])).toEqual({
@@ -54,6 +63,7 @@ describe("parseArgs", () => {
       file: "f.json",
       source: "zillow",
       force: false,
+      deadlineMinutes: 360,
     });
     expect(
       parseArgs(["ingest", "--skip", "zillow", "--reason", "blocked"]),
@@ -80,7 +90,10 @@ describe("parseArgs", () => {
 describe("execute once", () => {
   it("runs each active search x adapter and exits 0", async () => {
     const { d } = deps();
-    const r = await execute({ kind: "once", force: false }, d);
+    const r = await execute(
+      { kind: "once", force: false, deadlineMinutes: 360 },
+      d,
+    );
     expect(r.exitCode).toBe(0);
     expect(r.rows).toHaveLength(1);
     expect(r.rows[0]).toMatchObject({ status: "ok", source: "craigslist" });
@@ -90,14 +103,20 @@ describe("execute once", () => {
   it("skips a source that already ran ok today, unless --force", async () => {
     const adapter = fakeAdapter(two());
     const { d } = deps({ adapters: [adapter] });
-    await execute({ kind: "once", force: false }, d);
-    const second = await execute({ kind: "once", force: false }, d);
+    await execute({ kind: "once", force: false, deadlineMinutes: 360 }, d);
+    const second = await execute(
+      { kind: "once", force: false, deadlineMinutes: 360 },
+      d,
+    );
     expect(second.rows[0]).toMatchObject({
       status: "skipped",
       note: "already ran ok today",
     });
     expect(adapter.searched).toBe(1);
-    const forced = await execute({ kind: "once", force: true }, d);
+    const forced = await execute(
+      { kind: "once", force: true, deadlineMinutes: 360 },
+      d,
+    );
     expect(forced.rows[0]).toMatchObject({ status: "ok" });
     expect(adapter.searched).toBe(2);
   });
@@ -106,14 +125,20 @@ describe("execute once", () => {
     const { d } = deps({
       adapters: [fakeAdapter([], { failWith: new Error("boom") })],
     });
-    const r = await execute({ kind: "once", force: false }, d);
+    const r = await execute(
+      { kind: "once", force: false, deadlineMinutes: 360 },
+      d,
+    );
     expect(r.exitCode).toBe(1);
     expect(r.rows[0]).toMatchObject({ status: "failed", note: "boom" });
   });
 
   it("a suspiciously empty run is a failure", async () => {
     const { d } = deps({ adapters: [fakeAdapter([])] });
-    expect((await execute({ kind: "once", force: false }, d)).exitCode).toBe(1);
+    expect(
+      (await execute({ kind: "once", force: false, deadlineMinutes: 360 }, d))
+        .exitCode,
+    ).toBe(1);
   });
 });
 
@@ -123,6 +148,7 @@ describe("execute ingest file", () => {
     file: "f.json",
     source: "zillow",
     force: false,
+    deadlineMinutes: 360,
   } as const;
   const z = (o = {}) => rawListing({ source: "zillow", ...o });
 
@@ -188,14 +214,68 @@ describe("execute ingest file", () => {
     expect(again.rows[0]!.counts).toMatchObject({ new: 0, updated: 2 });
   });
 
-  it("a file that is not an array fails the run", async () => {
-    const { d } = deps({ readFile: async () => "{}" });
-    expect((await execute(cmd, d)).exitCode).toBe(1);
+  it("a file that is not an array is a usage error and records no run", async () => {
+    const { d, repo } = deps({ readFile: async () => "{}" });
+    await expect(execute(cmd, d)).rejects.toThrow(UsageError);
+    expect(repo.inspect().runs).toHaveLength(0);
   });
 
-  it("unreadable JSON is a usage error", async () => {
-    const { d } = deps({ readFile: async () => "not json" });
+  it("unreadable JSON is a usage error and records no run", async () => {
+    const { d, repo } = deps({ readFile: async () => "not json" });
     await expect(execute(cmd, d)).rejects.toThrow(UsageError);
+    expect(repo.inspect().runs).toHaveLength(0);
+  });
+});
+
+describe("deadline", () => {
+  const hung = () => ({
+    source: "craigslist" as const,
+    // eslint-disable-next-line require-yield
+    async *search() {
+      await new Promise<never>(() => {});
+    },
+  });
+  const tiny = 0.0005; // 30 ms
+
+  it("parses --deadline-minutes and defaults to 360", () => {
+    expect(parseArgs(["once", "--deadline-minutes", "5"])).toMatchObject({
+      deadlineMinutes: 5,
+    });
+    expect(parseArgs(["once"])).toMatchObject({ deadlineMinutes: 360 });
+    expect(() => parseArgs(["once", "--deadline-minutes", "0"])).toThrow(
+      UsageError,
+    );
+    expect(() => parseArgs(["once", "--deadline-minutes", "x"])).toThrow(
+      UsageError,
+    );
+  });
+
+  it("fails an in-flight run that never yields, records it, and exits 1", async () => {
+    const { d, repo } = deps({ adapters: [hung()] });
+    const r = await execute(
+      { kind: "once", force: false, deadlineMinutes: tiny },
+      d,
+    );
+    expect(r.exitCode).toBe(1);
+    expect(r.rows[0]).toMatchObject({
+      status: "failed",
+      note: "deadline exceeded after 0.0005 min",
+    });
+    expect(repo.inspect().runs[0]).toMatchObject({
+      status: "failed",
+      error: "deadline exceeded after 0.0005 min",
+    });
+  });
+
+  it("starts no further runs after the deadline", async () => {
+    const second = fakeAdapter(two());
+    const { d } = deps({ adapters: [hung(), second] });
+    const r = await execute(
+      { kind: "once", force: false, deadlineMinutes: tiny },
+      d,
+    );
+    expect(r.rows).toHaveLength(1);
+    expect(second.searched).toBe(0);
   });
 });
 
@@ -226,7 +306,8 @@ describe("formatTable", () => {
       ],
     });
     const out = formatTable(
-      (await execute({ kind: "once", force: false }, d)).rows,
+      (await execute({ kind: "once", force: false, deadlineMinutes: 360 }, d))
+        .rows,
     );
     const [head, row] = out.split("\n");
     expect(head).toMatch(/^search\s+source\s+status\s+found\s+new/);

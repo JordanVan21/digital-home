@@ -13,14 +13,23 @@ import {
 } from "./repository";
 import type { SourceAdapter, SourceGap } from "./sources/types";
 
+/** Longest a whole `once` or `ingest` command may run before it is failed. */
+export const DEFAULT_DEADLINE_MINUTES = 360;
+
 export type Command =
-  | { kind: "once"; force: boolean }
-  | { kind: "ingest"; file: string; source: ListingSource; force: boolean }
+  | { kind: "once"; force: boolean; deadlineMinutes: number }
+  | {
+      kind: "ingest";
+      file: string;
+      source: ListingSource;
+      force: boolean;
+      deadlineMinutes: number;
+    }
   | { kind: "skip"; source: ListingSource; reason: string };
 
 export const USAGE = `Usage:
-  listings once [--force]
-  listings ingest <file.json> --source <source> [--force]
+  listings once [--force] [--deadline-minutes <n>]
+  listings ingest <file.json> --source <source> [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
 Sources: ${LISTING_SOURCES.join(", ")}`;
 
@@ -46,7 +55,12 @@ export function parseArgs(argv: string[]): Command {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === "--force") flags.set("force", true);
-    else if (a === "--source" || a === "--skip" || a === "--reason") {
+    else if (
+      a === "--source" ||
+      a === "--skip" ||
+      a === "--reason" ||
+      a === "--deadline-minutes"
+    ) {
       const v = rest[++i];
       if (v === undefined || v.startsWith("--"))
         throw new UsageError(`${a} needs a value`);
@@ -55,11 +69,17 @@ export function parseArgs(argv: string[]): Command {
     else positional.push(a);
   }
   const force = flags.has("force");
+  const rawDeadline = flags.get("deadline-minutes");
+  const deadlineMinutes =
+    rawDeadline === undefined ? DEFAULT_DEADLINE_MINUTES : Number(rawDeadline);
+  if (!Number.isFinite(deadlineMinutes) || deadlineMinutes <= 0)
+    throw new UsageError("--deadline-minutes needs a positive number");
+  flags.delete("deadline-minutes");
 
   if (name === "once") {
     if (positional.length > 0 || flags.size > (force ? 1 : 0))
       throw new UsageError("once takes only --force");
-    return { kind: "once", force };
+    return { kind: "once", force, deadlineMinutes };
   }
   if (name === "ingest") {
     if (flags.has("skip")) {
@@ -81,6 +101,7 @@ export function parseArgs(argv: string[]): Command {
       file: positional[0]!,
       source: asSource(flags.get("source") as string | undefined, "--source"),
       force,
+      deadlineMinutes,
     };
   }
   throw new UsageError(name ? `Unknown command ${name}` : "Missing command");
@@ -142,18 +163,63 @@ export function fileAdapter(
   };
 }
 
+export class DeadlineError extends Error {
+  constructor(minutes: number) {
+    super(`deadline exceeded after ${minutes} min`);
+    this.name = "DeadlineError";
+  }
+}
+
+/** Rejects with DeadlineError once `deadlineAt` passes; `cancel` clears the timer. */
+function deadlineTimer(deadlineAt: number, minutes: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new DeadlineError(minutes)),
+      Math.max(0, deadlineAt - Date.now()),
+    );
+  });
+  expired.catch(() => {});
+  return { expired, cancel: () => clearTimeout(timer) };
+}
+
+/** An adapter whose every wait (next listing, detail page) gives up at the deadline. */
+function withDeadline(
+  adapter: SourceAdapter,
+  expired: Promise<never>,
+): SourceAdapter {
+  return {
+    source: adapter.source,
+    async *search(c, onGap) {
+      const it = adapter.search(c, onGap)[Symbol.asyncIterator]();
+      for (;;) {
+        const r = await Promise.race([it.next(), expired]);
+        if (r.done) return;
+        yield r.value;
+      }
+    },
+    ...(adapter.detail
+      ? {
+          detail: (r) => Promise.race([adapter.detail!(r), expired]),
+        }
+      : {}),
+  };
+}
+
 async function runOne(
   deps: RunDeps,
   adapter: SourceAdapter,
   search: SearchWithId,
   details: boolean,
+  limit: { deadlineAt: number; minutes: number },
 ): Promise<RunRow> {
   const clock = deps.clock ?? Date.now;
   const started = clock();
   const base = { search: search.center.label, source: adapter.source };
+  const timer = deadlineTimer(limit.deadlineAt, limit.minutes);
   try {
     const counts = await runSource(
-      adapter,
+      withDeadline(adapter, timer.expired),
       search,
       {
         repo: deps.repo,
@@ -172,6 +238,8 @@ async function runOne(
       durationMs: clock() - started,
       note: err instanceof Error ? err.message : String(err),
     };
+  } finally {
+    timer.cancel();
   }
 }
 
@@ -197,9 +265,17 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
     return { rows, exitCode: 0 };
   }
 
+  const limit = {
+    deadlineAt: Date.now() + cmd.deadlineMinutes * 60_000,
+    minutes: cmd.deadlineMinutes,
+  };
+  const expired = () =>
+    rows.some((r) => r.note?.startsWith("deadline exceeded"));
+
   if (cmd.kind === "once") {
     for (const s of searches)
       for (const adapter of deps.adapters) {
+        if (expired()) break;
         if (!cmd.force && (await deps.repo.ranOkToday(s.id, adapter.source))) {
           rows.push({
             search: s.center.label,
@@ -211,7 +287,7 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
           });
           continue;
         }
-        rows.push(await runOne(deps, adapter, s, true));
+        rows.push(await runOne(deps, adapter, s, true, limit));
       }
   } else {
     let json: unknown;
@@ -223,8 +299,13 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
       );
     }
     // Same-day skip does not apply: a file ingest is deliberate and re-ingesting is idempotent.
+    if (!Array.isArray(json))
+      throw new UsageError(`${cmd.file} must contain a JSON array of listings`);
     const adapter = fileAdapter(cmd.source, json);
-    for (const s of searches) rows.push(await runOne(deps, adapter, s, false));
+    for (const s of searches) {
+      if (expired()) break;
+      rows.push(await runOne(deps, adapter, s, false, limit));
+    }
   }
   return { rows, exitCode: rows.some((r) => r.status === "failed") ? 1 : 0 };
 }

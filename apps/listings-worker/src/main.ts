@@ -5,8 +5,11 @@
 //   pnpm listings ingest --skip <src> --reason "<text>"
 // Runs on the Mac with the service-role key (never in a client). See README.md.
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { geocode } from "./geocode";
+import { stamp, trimLog } from "./logs";
 import { hashPhotoUrl } from "./photoHash";
 import { createSupabaseRepository } from "./repository";
 import { UsageError, execute, formatTable, parseArgs } from "./run";
@@ -21,8 +24,32 @@ if (!url || !serviceKey) {
   process.exit(2);
 }
 
+// Keep the launchd logs bounded: they are append-only files that nothing else rotates.
+const logDir = join(homedir(), "Library", "Logs", "digital-home");
+await Promise.all(
+  ["listings.log", "listings.err.log"].map((f) => trimLog(join(logDir, f))),
+);
+
+const started = Date.now();
+const finish = (code: number): never => {
+  const secs = ((Date.now() - started) / 1000).toFixed(1);
+  console.log(stamp(`listings end exit=${code} duration=${secs}s`));
+  process.exit(code);
+};
+
 try {
   const cmd = parseArgs(process.argv.slice(2));
+  console.log(stamp(`listings start ${process.argv.slice(2).join(" ")}`));
+  if (cmd.kind !== "skip") {
+    // Backstop for a hang the in-run deadline cannot interrupt (e.g. a stuck database call).
+    setTimeout(
+      () => {
+        console.error(stamp("hard deadline exceeded; exiting"));
+        finish(1);
+      },
+      cmd.deadlineMinutes * 60_000 + 60_000,
+    );
+  }
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
   const { rows, exitCode } = await execute(cmd, {
     repo: createSupabaseRepository(db),
@@ -32,8 +59,16 @@ try {
     readFile: (p) => readFile(p, "utf8"),
   });
   console.log(rows.length ? formatTable(rows) : "No active searches.");
-  process.exit(exitCode);
+  finish(exitCode);
 } catch (err) {
-  console.error(err instanceof UsageError ? err.message : err);
-  process.exit(err instanceof UsageError ? 2 : 1);
+  console.error(
+    stamp(
+      String(
+        err instanceof UsageError
+          ? err.message
+          : ((err as Error)?.stack ?? err),
+      ),
+    ),
+  );
+  finish(err instanceof UsageError ? 2 : 1);
 }
