@@ -48,6 +48,12 @@ describe("hammingDistance", () => {
     expect(hammingDistance(0b1011n, 0b0001n)).toBe(2);
     expect(hammingDistance(H, 0n)).toBe(64);
   });
+  it("treats signed (Postgres bigint) hashes as 64-bit patterns", () => {
+    expect(hammingDistance(-1n, 0n)).toBe(64);
+    expect(hammingDistance(-5n, 3n)).toBe(Number((BigInt.asUintN(64, -5n) ^ 3n).toString(2).replace(/0/g, "").length));
+    expect(hammingDistance(-5n, -5n)).toBe(0);
+    expect(hammingDistance(-1n, H)).toBe(0);
+  });
 });
 
 describe("matchScore", () => {

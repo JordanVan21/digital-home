@@ -46,7 +46,9 @@ export function fingerprint(p: NormalizedPosting): string | null {
     const where = locality(p);
     if (where && /\d/.test(street)) {
       const unit = p.unit ?? splitUnit(p.street).unit ?? "";
-      return `addr:${where}|${street}|${normalizeUnit(unit)}`;
+      const key = `addr:${where}|${street}|${normalizeUnit(unit)}`;
+      // Without a unit, a building holds many apartments: tell them apart by size.
+      return unit ? key : `${key}|b${p.beds ?? "?"}|ba${p.baths ?? "?"}`;;
     }
   }
   if (p.location) {

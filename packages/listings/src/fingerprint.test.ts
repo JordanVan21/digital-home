@@ -59,13 +59,21 @@ describe("fingerprint", () => {
     expect(a).not.toBe(b);
   });
   it("uses the zip when city is missing, and geo/null when both are missing", () => {
-    expect(fingerprint(posting({ street: "100 Main St", postal: "95035-1234" }))).toBe("addr:zip:95035|100 main st|");
+    expect(fingerprint(posting({ street: "100 Main St", postal: "95035-1234" }))).toBe("addr:zip:95035|100 main st||b2|ba1");
     const loc = { lat: 37.5, lon: -121.9 };
     expect(fingerprint(posting({ street: "100 Main St", location: loc }))).toBe("geo:37.5000,-121.9000|b2|ba1");
     expect(fingerprint(posting({ street: "100 Main St" }))).toBeNull();
   });
+  it("separates unit-less listings by beds/baths but not unit listings", () => {
+    const at = (over: Partial<NormalizedPosting>) =>
+      fingerprint(posting({ street: "39800 Fremont Blvd", city: "Fremont", ...over }));
+    expect(at({ beds: 1, baths: 1 })).toBe("addr:fremont|39800 fremont blvd||b1|ba1");
+    expect(at({ beds: 1 })).not.toBe(at({ beds: 2 }));
+    expect(at({ beds: null, baths: null })).toBe("addr:fremont|39800 fremont blvd||b?|ba?");
+    expect(at({ unit: "5", beds: 1 })).toBe(at({ unit: "#5", beds: 2 }));
+  });
   it("uses an empty unit for a building with no unit", () => {
-    expect(fingerprint(posting({ street: "1 Main St", city: "Fremont" }))).toBe("addr:fremont|1 main st|");
+    expect(fingerprint(posting({ street: "1 Main St", city: "Fremont" }))).toBe("addr:fremont|1 main st||b2|ba1");
   });
   it("falls back to geo with 4dp rounding when there is no street", () => {
     const p = posting({ location: { lat: 37.548512, lon: -121.988649 } });

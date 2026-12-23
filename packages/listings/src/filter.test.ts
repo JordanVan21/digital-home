@@ -44,10 +44,15 @@ describe("evaluateCriteria", () => {
     expect(evaluateCriteria(posting({ priceCents: 300000 }), DEFAULT_SEARCH).keep).toBe(true);
   });
   it("rejects outside the radius", () => {
-    const r = evaluateCriteria(posting({ location: { lat: 37.9, lon: -121.4 } }), DEFAULT_SEARCH);
+    // Due north of Fremont: 1 degree of latitude is 69.093 miles.
+    const north = (miles: number) => ({ lat: DEFAULT_SEARCH.center.lat + miles / 69.093, lon: DEFAULT_SEARCH.center.lon });
+    const r = evaluateCriteria(posting({ location: north(25.4) }), DEFAULT_SEARCH);
     expect(r.keep).toBe(false);
     expect(r.reason).toBe("outside_radius");
-    expect(r.distanceMiles).toBeGreaterThan(25);
+    expect(r.distanceMiles).toBeCloseTo(25.4, 1);
+    const near = evaluateCriteria(posting({ location: north(24.9) }), DEFAULT_SEARCH);
+    expect(near.keep).toBe(true);
+    expect(near.distanceMiles).toBeCloseTo(24.9, 1);
   });
   it("keeps unknown location with null distance", () => {
     expect(evaluateCriteria(posting({ location: null }), DEFAULT_SEARCH)).toEqual({

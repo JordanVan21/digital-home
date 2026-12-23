@@ -17,7 +17,7 @@ const METERS_PER_MILE = 1609.344;
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
 export function hammingDistance(a: bigint, b: bigint): number {
-  let x = a ^ b;
+  let x = BigInt.asUintN(64, a ^ b);
   let n = 0;
   while (x > 0n) {
     n += Number(x & 1n);
