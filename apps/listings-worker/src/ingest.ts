@@ -51,7 +51,10 @@ export async function ingestListing(
   raw: RawListing,
   ctx: IngestContext,
 ): Promise<IngestOutcome> {
-  const known = await ctx.repo.postingBySourceId(raw.source, raw.sourceListingId);
+  const known = await ctx.repo.postingBySourceId(
+    raw.source,
+    raw.sourceListingId,
+  );
   return ingestWithKnown(raw, ctx, known);
 }
 
@@ -78,7 +81,8 @@ async function ingestWithKnown(
   if (known) {
     await attach(known.unitId);
     // A known posting that no longer fits (e.g. its price rose) is still kept up to date.
-    if (verdict.keep) await repo.recordMatch(search.id, known.unitId, verdict.distanceMiles);
+    if (verdict.keep)
+      await repo.recordMatch(search.id, known.unitId, verdict.distanceMiles);
     return "updated";
   }
 
@@ -129,7 +133,10 @@ function bestCandidate(
  * neither city nor postal code is not geocoded: it would match some namesake street
  * anywhere in the country and wrongly filter the listing as outside the radius.
  */
-async function locate(p: NormalizedPosting, ctx: IngestContext): Promise<NormalizedPosting> {
+async function locate(
+  p: NormalizedPosting,
+  ctx: IngestContext,
+): Promise<NormalizedPosting> {
   if (p.location || !p.street || !(p.city || p.postal)) return p;
   const tail = [p.region, p.postal].filter(Boolean).join(" ");
   const query = [p.street, p.city, tail].filter(Boolean).join(", ");
@@ -155,17 +162,19 @@ function mightMatch(raw: RawListing, search: SearchWithId): boolean {
 function tally(counts: RunCounts, outcome: IngestOutcome): void {
   if (outcome === "parse_failure") counts.parseFailures++;
   else if (typeof outcome === "object")
-    counts.filtered[outcome.filtered] = (counts.filtered[outcome.filtered] ?? 0) + 1;
+    counts.filtered[outcome.filtered] =
+      (counts.filtered[outcome.filtered] ?? 0) + 1;
   else counts[outcome]++;
 }
 
-/** A run that ended badly. The run row is already finished as failed when this is thrown. */
+/** A run that ended badly, carrying its partial counts. The run row is finished as failed (best effort) when this is thrown. */
 export class RunFailedError extends Error {
   constructor(
     message: string,
     readonly counts: RunCounts,
+    options?: { cause?: unknown },
   ) {
-    super(message);
+    super(message, options);
     this.name = "RunFailedError";
   }
 }
@@ -199,7 +208,10 @@ export async function runSource(
   try {
     for await (const listing of adapter.search(search, onGap)) {
       counts.found++;
-      const known = await repo.postingBySourceId(listing.source, listing.sourceListingId);
+      const known = await repo.postingBySourceId(
+        listing.source,
+        listing.sourceListingId,
+      );
       let raw = listing;
       if (!known && details && adapter.detail && mightMatch(listing, search)) {
         try {
@@ -212,11 +224,16 @@ export async function runSource(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    await repo.finishRun(runId, "failed", counts, message);
-    throw err;
+    // Best effort: the run's real error matters more than a failure to record it.
+    await repo.finishRun(runId, "failed", counts, message).catch(() => {});
+    // Carry the partial counts so the CLI can show them.
+    throw new RunFailedError(message, counts, { cause: err });
   }
 
-  if (counts.found === 0 || (last && counts.found < MIN_SHARE_OF_LAST_RUN * last.found)) {
+  if (
+    counts.found === 0 ||
+    (last && counts.found < MIN_SHARE_OF_LAST_RUN * last.found)
+  ) {
     const message = last
       ? `suspiciously few results (${counts.found} vs ${last.found} last time)`
       : `suspiciously few results (${counts.found} vs no earlier ok run)`;
@@ -225,6 +242,9 @@ export async function runSource(
   }
 
   await repo.finishRun(runId, "ok", counts);
-  await repo.markStale(adapter.source, new Date(now().getTime() - STALE_AFTER_MS));
+  await repo.markStale(
+    adapter.source,
+    new Date(now().getTime() - STALE_AFTER_MS),
+  );
   return counts;
 }

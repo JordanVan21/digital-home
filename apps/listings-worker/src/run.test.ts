@@ -133,6 +133,19 @@ describe("execute once", () => {
     expect(r.rows[0]).toMatchObject({ status: "failed", note: "boom" });
   });
 
+  it("a failed run reports its partial counts, not zeros", async () => {
+    const { d } = deps({
+      adapters: [fakeAdapter(two(), { failWith: new Error("fetch failed") })],
+    });
+    const r = await execute({ kind: "once", force: false, deadlineMinutes: 360 }, d);
+    expect(r.rows[0]).toMatchObject({
+      status: "failed",
+      counts: { found: 2, new: 2 },
+    });
+    const table = formatTable(r.rows);
+    expect(table).toMatch(/failed\s+\S*\s*2\s+2/);
+  });
+
   it("a suspiciously empty run is a failure", async () => {
     const { d } = deps({ adapters: [fakeAdapter([])] });
     expect(

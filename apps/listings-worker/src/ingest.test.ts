@@ -1,6 +1,6 @@
 import type { RawListing } from "@house/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { ingestListing, runSource } from "./ingest";
+import { RunFailedError, ingestListing, runSource } from "./ingest";
 import {
   DLAT_PER_M,
   HOME,
@@ -195,6 +195,16 @@ describe("runSource", () => {
     expect(s.staleCalls).toEqual([
       { source: "craigslist", notSeenSince: new Date(NOW.getTime() - 3 * 24 * 3600 * 1000) },
     ]);
+  });
+
+  it("an adapter error is rethrown as a RunFailedError carrying the partial counts", async () => {
+    const ctx = makeCtx();
+    const adapter = fakeAdapter(listings(5), { failWith: new Error("HTTP 503 from craigslist") });
+    const err = await runSource(adapter, SEARCH, ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(RunFailedError);
+    expect(err.message).toBe("HTTP 503 from craigslist");
+    expect(err.counts.found).toBe(5);
+    expect(err.counts.new).toBe(5);
   });
 
   it("an adapter throwing after 5 listings fails the run with partial counts and no markStale", async () => {

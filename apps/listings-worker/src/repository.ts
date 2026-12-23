@@ -4,10 +4,7 @@ import type {
   NormalizedPosting,
   SearchCriteria,
 } from "@house/contracts";
-import {
-  haversineMiles,
-  type UnitCandidate,
-} from "@house/listings";
+import { haversineMiles, type UnitCandidate } from "@house/listings";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { GeocodeCache, GeocodeHit } from "./geocode";
 
@@ -88,7 +85,8 @@ const hashToWire = (h: bigint | null): string | null =>
 const hashFromWire = (s: string | null): bigint | null =>
   s === null || s === undefined ? null : BigInt.asUintN(64, BigInt(s));
 
-const CANDIDATE_COLS = "id, lat, lon, beds, baths, price_cents, photo_hash::text, street, unit";
+const CANDIDATE_COLS =
+  "id, lat, lon, beds, baths, price_cents, photo_hash::text, street, unit";
 
 type CandidateRow = {
   id: string;
@@ -115,7 +113,10 @@ const toCandidate = (r: CandidateRow): UnitCandidate => ({
   unit: r.unit,
 });
 
-function ok<T>(res: { data: T; error: { message: string; code?: string } | null }): T {
+function ok<T>(res: {
+  data: T;
+  error: { message: string; code?: string } | null;
+}): T {
   if (res.error) throw new Error(`supabase: ${res.error.message}`);
   return res.data;
 }
@@ -130,15 +131,104 @@ function must<T>(res: {
   return data as NonNullable<T>;
 }
 
-export function createSupabaseRepository(db: SupabaseClient): ListingRepository {
+export type RetryOptions = {
+  /** Waits between attempts; tests inject an instant one. */
+  sleep?: (ms: number) => Promise<void>;
+  /** One line per retry; defaults to stderr. */
+  log?: (line: string) => void;
+  /** Delay before each retry; its length is the number of retries. */
+  backoffMs?: number[];
+};
+
+type SupabaseResult = {
+  error: { message: string; code?: string } | null;
+  status?: number;
+};
+
+const DEFAULT_BACKOFF_MS = [1_000, 4_000, 15_000];
+const NETWORK_RE =
+  /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_|socket hang up|network/i;
+
+/** Whether a Supabase failure is worth retrying: network trouble, 5xx, 429, PostgREST connection errors. */
+export function isTransient(
+  err: { message?: string; code?: string } | null | undefined,
+  status?: number,
+): boolean {
+  if (!err) return false;
+  const code = err.code ?? "";
+  // Constraint violations, permission/RLS errors and other 4xx are deterministic.
+  if (/^(23|42)/.test(code)) return false;
+  if (status !== undefined && status >= 400 && status < 500 && status !== 429)
+    return false;
+  if (status === 429 || (status !== undefined && status >= 500)) return true;
+  if (/^PGRST00[0-3]$/.test(code)) return true;
+  if (code.startsWith("PGRST")) return false;
+  return NETWORK_RE.test(`${code} ${err.message ?? ""}`);
+}
+
+/**
+ * Run one Supabase call, retrying transient failures (supabase-js usually returns
+ * them as `{ error }`, but a thrown fetch error counts too). After the last retry the
+ * final result is returned (or the error rethrown) so callers fail exactly as before.
+ */
+export async function withRetry<R extends SupabaseResult>(
+  label: string,
+  op: () => PromiseLike<R>,
+  opts: RetryOptions = {},
+): Promise<R> {
+  const backoff = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
+  const sleep =
+    opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const log = opts.log ?? ((line: string) => console.error(line));
+  for (let attempt = 0; ; attempt++) {
+    let res: R | undefined;
+    let thrown: unknown;
+    try {
+      res = await op();
+    } catch (e) {
+      thrown = e;
+    }
+    const err =
+      res !== undefined
+        ? res.error
+        : {
+            message: thrown instanceof Error ? thrown.message : String(thrown),
+            code: (thrown as { code?: string } | null)?.code,
+          };
+    const retryable =
+      res !== undefined ? isTransient(res.error, res.status) : isTransient(err);
+    if (!retryable || attempt >= backoff.length) {
+      if (res !== undefined) return res;
+      throw thrown instanceof Error
+        ? thrown
+        : new Error(`supabase: ${String(thrown)}`);
+    }
+    log(
+      `supabase: ${label} failed (${err?.message}); retry ${attempt + 1}/${backoff.length} in ${backoff[attempt]! / 1000}s`,
+    );
+    await sleep(backoff[attempt]!);
+  }
+}
+
+export function createSupabaseRepository(
+  db: SupabaseClient,
+  opts: RetryOptions = {},
+): ListingRepository {
+  const retry = <R extends SupabaseResult>(
+    label: string,
+    op: () => PromiseLike<R>,
+  ) => withRetry(label, op, opts);
+
   const geocodeCache: GeocodeCache = {
     async get(q) {
       const row = ok(
-        await db
-          .from("geocode_cache")
-          .select("lat, lon, city, provider")
-          .eq("query", q)
-          .maybeSingle(),
+        await retry("geocodeCache.get", () =>
+          db
+            .from("geocode_cache")
+            .select("lat, lon, city, provider")
+            .eq("query", q)
+            .maybeSingle(),
+        ),
       );
       if (!row) return undefined;
       if (row.lat === null || row.lon === null) return null;
@@ -151,15 +241,17 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
     },
     async set(q, hit) {
       ok(
-        await db.from("geocode_cache").upsert(
-          {
-            query: q,
-            lat: hit?.lat ?? null,
-            lon: hit?.lon ?? null,
-            city: hit?.city ?? null,
-            provider: hit?.provider ?? null,
-          },
-          { onConflict: "query" },
+        await retry("geocodeCache.set", () =>
+          db.from("geocode_cache").upsert(
+            {
+              query: q,
+              lat: hit?.lat ?? null,
+              lon: hit?.lon ?? null,
+              city: hit?.city ?? null,
+              provider: hit?.provider ?? null,
+            },
+            { onConflict: "query" },
+          ),
         ),
       );
     },
@@ -170,7 +262,9 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
 
     async activeSearches() {
       const rows = ok(
-        await db.from("listing_searches").select("*").eq("active", true),
+        await retry("activeSearches", () =>
+          db.from("listing_searches").select("*").eq("active", true),
+        ),
       ) as Record<string, unknown>[];
       return rows.map((r) => ({
         id: r.id as string,
@@ -188,12 +282,14 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
 
     async postingBySourceId(source, id) {
       const row = ok(
-        await db
-          .from("listing_postings")
-          .select("id, unit_id, price_cents")
-          .eq("source", source)
-          .eq("source_listing_id", id)
-          .maybeSingle(),
+        await retry("postingBySourceId", () =>
+          db
+            .from("listing_postings")
+            .select("id, unit_id, price_cents")
+            .eq("source", source)
+            .eq("source_listing_id", id)
+            .maybeSingle(),
+        ),
       );
       return row
         ? { id: row.id, unitId: row.unit_id, priceCents: row.price_cents }
@@ -202,61 +298,70 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
 
     async unitByFingerprint(fp) {
       const row = ok(
-        await db
-          .from("listing_units")
-          .select(CANDIDATE_COLS)
-          .eq("fingerprint", fp)
-          .maybeSingle(),
+        await retry("unitByFingerprint", () =>
+          db
+            .from("listing_units")
+            .select(CANDIDATE_COLS)
+            .eq("fingerprint", fp)
+            .maybeSingle(),
+        ),
       ) as CandidateRow | null;
       return row ? toCandidate(row) : null;
     },
 
     async unitCandidates(p) {
-      if (!p.location) return [];
+      const loc = p.location;
+      if (!loc) return [];
       const rows = ok(
-        await db
-          .rpc("listing_unit_candidates", {
-            p_lat: p.location.lat,
-            p_lon: p.location.lon,
-            p_beds: p.beds,
-            p_baths: p.baths,
-            p_price_cents: p.priceCents,
-          })
-          .select(CANDIDATE_COLS),
+        await retry("unitCandidates", () =>
+          db
+            .rpc("listing_unit_candidates", {
+              p_lat: loc.lat,
+              p_lon: loc.lon,
+              p_beds: p.beds,
+              p_baths: p.baths,
+              p_price_cents: p.priceCents,
+            })
+            .select(CANDIDATE_COLS),
+        ),
       ) as CandidateRow[];
       return rows.map(toCandidate);
     },
 
     async createUnit(p, fp, photoHash) {
-      const res = await db
-        .from("listing_units")
-        .insert({
-          fingerprint: fp,
-          street: p.street,
-          unit: p.unit,
-          city: p.city,
-          region: p.region,
-          postal: p.postal,
-          lat: p.location?.lat ?? null,
-          lon: p.location?.lon ?? null,
-          beds: p.beds,
-          baths: p.baths,
-          sqft: p.sqft,
-          price_cents: p.priceCents,
-          photo_hash: hashToWire(photoHash),
-          primary_photo: p.photos[0] ?? null,
-          is_fixture: p.source === "fixture",
-        })
-        .select("id")
-        .single();
+      const res = await retry("createUnit", () =>
+        db
+          .from("listing_units")
+          .insert({
+            fingerprint: fp,
+            street: p.street,
+            unit: p.unit,
+            city: p.city,
+            region: p.region,
+            postal: p.postal,
+            lat: p.location?.lat ?? null,
+            lon: p.location?.lon ?? null,
+            beds: p.beds,
+            baths: p.baths,
+            sqft: p.sqft,
+            price_cents: p.priceCents,
+            photo_hash: hashToWire(photoHash),
+            primary_photo: p.photos[0] ?? null,
+            is_fixture: p.source === "fixture",
+          })
+          .select("id")
+          .single(),
+      );
       if (res.error?.code === "23505" && fp !== null) {
         // Lost a race with another writer of the same fingerprint: use theirs.
         const existing = must(
-          await db
-            .from("listing_units")
-            .select("id")
-            .eq("fingerprint", fp)
-            .single(),
+          await retry("createUnit", () =>
+            db
+              .from("listing_units")
+              .select("id")
+              .eq("fingerprint", fp)
+              .single(),
+          ),
         );
         return existing.id as string;
       }
@@ -265,40 +370,46 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
 
     async upsertPosting(unitId, p) {
       const prev = ok(
-        await db
-          .from("listing_postings")
-          .select("price_cents")
-          .eq("source", p.source)
-          .eq("source_listing_id", p.sourceListingId)
-          .maybeSingle(),
+        await retry("upsertPosting", () =>
+          db
+            .from("listing_postings")
+            .select("price_cents")
+            .eq("source", p.source)
+            .eq("source_listing_id", p.sourceListingId)
+            .maybeSingle(),
+        ),
       );
       const row = must(
-        await db
-          .from("listing_postings")
-          .upsert(
-            {
-              unit_id: unitId,
-              source: p.source,
-              source_listing_id: p.sourceListingId,
-              url: p.url,
-              title: p.title,
-              price_cents: p.priceCents,
-              photos: p.photos,
-              flags: p.flags,
-              raw: p.raw ?? null,
-              last_seen_at: new Date().toISOString(),
-            },
-            { onConflict: "source,source_listing_id" },
-          )
-          .select("id")
-          .single(),
+        await retry("upsertPosting", () =>
+          db
+            .from("listing_postings")
+            .upsert(
+              {
+                unit_id: unitId,
+                source: p.source,
+                source_listing_id: p.sourceListingId,
+                url: p.url,
+                title: p.title,
+                price_cents: p.priceCents,
+                photos: p.photos,
+                flags: p.flags,
+                raw: p.raw ?? null,
+                last_seen_at: new Date().toISOString(),
+              },
+              { onConflict: "source,source_listing_id" },
+            )
+            .select("id")
+            .single(),
+        ),
       );
       const priceChanged = !prev || prev.price_cents !== p.priceCents;
       if (priceChanged && p.priceCents !== null) {
         ok(
-          await db
-            .from("listing_price_history")
-            .insert({ posting_id: row.id, price_cents: p.priceCents }),
+          await retry("upsertPosting", () =>
+            db
+              .from("listing_price_history")
+              .insert({ posting_id: row.id, price_cents: p.priceCents }),
+          ),
         );
       }
       return { postingId: row.id as string, priceChanged };
@@ -306,7 +417,9 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
 
     async touchUnit(unitId, p) {
       const cur = ok(
-        await db.from("listing_units").select("*").eq("id", unitId).single(),
+        await retry("touchUnit", () =>
+          db.from("listing_units").select("*").eq("id", unitId).single(),
+        ),
       ) as Record<string, unknown>;
       const patch: Record<string, unknown> = {
         last_seen_at: new Date().toISOString(),
@@ -325,89 +438,105 @@ export function createSupabaseRepository(db: SupabaseClient): ListingRepository 
       fill("baths", p.baths);
       fill("sqft", p.sqft);
       fill("primary_photo", p.photos[0] ?? null);
-      ok(await db.from("listing_units").update(patch).eq("id", unitId));
+      ok(
+        await retry("touchUnit", () =>
+          db.from("listing_units").update(patch).eq("id", unitId),
+        ),
+      );
     },
 
     async recordMatch(searchId, unitId, distanceMiles) {
       ok(
-        await db.from("search_matches").upsert(
-          {
-            search_id: searchId,
-            unit_id: unitId,
-            distance_miles: distanceMiles,
-            last_matched_at: new Date().toISOString(),
-          },
-          { onConflict: "search_id,unit_id" },
+        await retry("recordMatch", () =>
+          db.from("search_matches").upsert(
+            {
+              search_id: searchId,
+              unit_id: unitId,
+              distance_miles: distanceMiles,
+              last_matched_at: new Date().toISOString(),
+            },
+            { onConflict: "search_id,unit_id" },
+          ),
         ),
       );
     },
 
     async startRun(searchId, source) {
       const row = must(
-        await db
-          .from("scrape_runs")
-          .insert({
-            search_id: searchId,
-            source,
-            run_date: localRunDate(),
-            status: "running",
-            started_at: new Date().toISOString(),
-          })
-          .select("id")
-          .single(),
+        await retry("startRun", () =>
+          db
+            .from("scrape_runs")
+            .insert({
+              search_id: searchId,
+              source,
+              run_date: localRunDate(),
+              status: "running",
+              started_at: new Date().toISOString(),
+            })
+            .select("id")
+            .single(),
+        ),
       );
       return row.id as string;
     },
 
     async finishRun(runId, status, counts, error) {
       ok(
-        await db
-          .from("scrape_runs")
-          .update({
-            status,
-            counts,
-            error: error ?? null,
-            finished_at: new Date().toISOString(),
-          })
-          .eq("id", runId),
+        await retry("finishRun", () =>
+          db
+            .from("scrape_runs")
+            .update({
+              status,
+              counts,
+              error: error ?? null,
+              finished_at: new Date().toISOString(),
+            })
+            .eq("id", runId),
+        ),
       );
     },
 
     async lastOkRun(searchId, source) {
       const row = ok(
-        await db
-          .from("scrape_runs")
-          .select("counts")
-          .eq("search_id", searchId)
-          .eq("source", source)
-          .eq("status", "ok")
-          .order("started_at", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
+        await retry("lastOkRun", () =>
+          db
+            .from("scrape_runs")
+            .select("counts")
+            .eq("search_id", searchId)
+            .eq("source", source)
+            .eq("status", "ok")
+            .order("started_at", { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+        ),
       );
       return (row?.counts as RunCounts | null | undefined) ?? null;
     },
 
     async ranOkToday(searchId, source) {
       const rows = ok(
-        await db
-          .from("scrape_runs")
-          .select("id")
-          .eq("search_id", searchId)
-          .eq("source", source)
-          .eq("run_date", localRunDate())
-          .eq("status", "ok")
-          .limit(1),
+        await retry("ranOkToday", () =>
+          db
+            .from("scrape_runs")
+            .select("id")
+            .eq("search_id", searchId)
+            .eq("source", source)
+            .eq("run_date", localRunDate())
+            .eq("status", "ok")
+            .limit(1),
+        ),
       );
       return (rows ?? []).length > 0;
     },
 
     async markStale(source, notSeenSince) {
       const n = ok(
-        await db.rpc("mark_stale_units", {
-          p_source: source,
-          p_cutoff: notSeenSince.toISOString(),
-        }),
+        await retry("markStale", () =>
+          db.rpc("mark_stale_units", {
+            p_source: source,
+            p_cutoff: notSeenSince.toISOString(),
+          }),
+        ),
       );
       return Number(n);
     },
@@ -483,7 +612,10 @@ export function createMemoryRepository(
   const priceHistory: MemoryState["priceHistory"] = [];
   const reviews: MemoryState["reviews"] = [];
   const staleCalls: MemoryState["staleCalls"] = [];
-  const postingMeta = new Map<string, { url: string; title: string; flags: string[] }>();
+  const postingMeta = new Map<
+    string,
+    { url: string; title: string; flags: string[] }
+  >();
   const fixtureUnits = new Set<string>();
   const cache = new Map<string, GeocodeHit | null>();
   let n = 0;
@@ -504,7 +636,10 @@ export function createMemoryRepository(
   return {
     inspect() {
       return {
-        units: [...units.values()].map((u) => ({ ...u, isFixture: fixtureUnits.has(u.id) })),
+        units: [...units.values()].map((u) => ({
+          ...u,
+          isFixture: fixtureUnits.has(u.id),
+        })),
         postings: [...postings.values()].map((p) => ({
           ...p,
           ...postingMeta.get(p.id)!,
@@ -517,7 +652,10 @@ export function createMemoryRepository(
           counts: r.counts ? structuredClone(r.counts) : null,
         })),
         reviews: reviews.map((r) => ({ ...r })),
-        staleCalls: staleCalls.map((c) => ({ source: c.source, notSeenSince: new Date(c.notSeenSince) })),
+        staleCalls: staleCalls.map((c) => ({
+          source: c.source,
+          notSeenSince: new Date(c.notSeenSince),
+        })),
       };
     },
     addReview(userId, unitId, decision) {
@@ -564,7 +702,8 @@ export function createMemoryRepository(
         if (
           p.priceCents !== null &&
           u.priceCents !== null &&
-          (u.priceCents < p.priceCents * 0.9 || u.priceCents > p.priceCents * 1.1)
+          (u.priceCents < p.priceCents * 0.9 ||
+            u.priceCents > p.priceCents * 1.1)
         )
           continue;
         out.push(candidate(u));
@@ -607,7 +746,11 @@ export function createMemoryRepository(
       const id = existing?.id ?? nextId("posting");
       postingMeta.set(id, { url: p.url, title: p.title, flags: [...p.flags] });
       if (priceChanged && p.priceCents !== null)
-        priceHistory.push({ postingId: id, priceCents: p.priceCents, observedAt: now() });
+        priceHistory.push({
+          postingId: id,
+          priceCents: p.priceCents,
+          observedAt: now(),
+        });
       postings.set(id, {
         id,
         unitId,
@@ -643,7 +786,15 @@ export function createMemoryRepository(
     async startRun(searchId, source) {
       const id = nextId("run");
       const runDate = localRunDate(now());
-      runs.set(id, { id, searchId, source, runDate, status: "running", counts: null, error: null });
+      runs.set(id, {
+        id,
+        searchId,
+        source,
+        runDate,
+        status: "running",
+        counts: null,
+        error: null,
+      });
       return id;
     },
 
@@ -659,14 +810,20 @@ export function createMemoryRepository(
       // Map order is start order, so the last match is the latest attempt.
       let best: MemoryState["runs"][number] | undefined;
       for (const r of runs.values())
-        if (r.searchId === searchId && r.source === source && r.status === "ok") best = r;
+        if (r.searchId === searchId && r.source === source && r.status === "ok")
+          best = r;
       return best?.counts ? structuredClone(best.counts) : null;
     },
 
     async ranOkToday(searchId, source) {
       const today = localRunDate(now());
       for (const r of runs.values())
-        if (r.searchId === searchId && r.source === source && r.runDate === today && r.status === "ok")
+        if (
+          r.searchId === searchId &&
+          r.source === source &&
+          r.runDate === today &&
+          r.status === "ok"
+        )
           return true;
       return false;
     },
