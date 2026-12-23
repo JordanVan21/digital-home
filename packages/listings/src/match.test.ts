@@ -35,6 +35,7 @@ const cand = (over: Partial<UnitCandidate> = {}): UnitCandidate => ({
   beds: 1,
   baths: 1,
   priceCents: 309000, // 3% different
+  sqft: null,
   photoHash: null,
   street: null,
   unit: null,
@@ -131,6 +132,29 @@ describe("matchScore", () => {
     );
     // A different suffix is still a different street.
     expect(matchScore(posting({ street: "123 Main St" }), null, cand({ ...at, street: "123 Main Ave" }))).toBeLessThanOrEqual(0.3);
+  });
+  it("different known floor-plan sizes (> 10% apart) never merge (AGE-22 dry run)", () => {
+    const here = { lat: north(20).lat, lon: north(20).lon, photoHash: H };
+    // 231 Grant Ave, Palo Alto: ?bd/1ba 377 sqft $2532 vs 1bd/1ba 537 sqft $2707
+    expect(
+      matchScore(posting({ beds: 1, baths: 1, sqft: 537, priceCents: 270700 }), H, cand({ ...here, beds: null, sqft: 377, priceCents: 253200 })),
+    ).toBeLessThan(SAME_UNIT_THRESHOLD);
+    // 2880 Alum Rock Ave, San Jose: ?bd/1ba 423 sqft $2040 vs 1bd/1ba 563 sqft $2178
+    expect(
+      matchScore(posting({ beds: 1, baths: 1, sqft: 563, priceCents: 217800 }), H, cand({ ...here, beds: null, sqft: 423, priceCents: 204000 })),
+    ).toBeLessThan(SAME_UNIT_THRESHOLD);
+    // 6th Ave, Oakland: 2bd/1ba 1350 sqft $2800 vs 2bd/1ba 600 sqft $2700
+    expect(
+      matchScore(posting({ beds: 2, baths: 1, sqft: 600, priceCents: 270000 }), H, cand({ ...here, beds: 2, sqft: 1350, priceCents: 280000 })),
+    ).toBeLessThanOrEqual(0.3);
+  });
+  it("sqft unknown on one side, or within 10%, still merges", () => {
+    const here = { lat: north(20).lat, lon: north(20).lon, priceCents: 300000, photoHash: H };
+    expect(matchScore(posting({ sqft: 450 }), H, cand({ ...here, sqft: null }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore(posting({ sqft: null }), H, cand({ ...here, sqft: 450 }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore(posting({ sqft: 900 }), H, cand({ ...here, sqft: 850 }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD);
+    expect(matchScore(posting({ sqft: 1000 }), H, cand({ ...here, sqft: 900 }))).toBeGreaterThanOrEqual(SAME_UNIT_THRESHOLD); // exactly 10%
+    expect(matchScore(posting({ sqft: 1000 }), H, cand({ ...here, sqft: 899 }))).toBeLessThanOrEqual(0.3);
   });
   it("bestMatch picks the highest score at or above threshold, else null", () => {
     const close = cand({ id: "close", lat: P0.lat, lon: P0.lon, priceCents: 300000 });

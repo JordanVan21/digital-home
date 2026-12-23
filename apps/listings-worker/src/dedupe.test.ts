@@ -99,6 +99,25 @@ describe("dedupeUnits", () => {
     expect(repo.inspect().units).toHaveLength(3);
   });
 
+  it("keeps known floor-plan sizes more than 10% apart separate, even with beds unknown", async () => {
+    const { repo, seed } = setup();
+    await seed({ beds: null, sqft: 377, priceCents: 253200 });
+    await seed({ beds: 1, sqft: 537, priceCents: 270700 });
+    await seed({ beds: 2, sqft: 1350, priceCents: 280000, location: { lat: HOME.lat + 1000 * DLAT_PER_M, lon: HOME.lon } });
+    await seed({ beds: 2, sqft: 600, priceCents: 270000, location: { lat: HOME.lat + 1000 * DLAT_PER_M, lon: HOME.lon } });
+    expect((await dedupeUnits(repo, { dryRun: true })).pairs).toEqual([]);
+  });
+
+  it("merges when one size is unknown or the sizes are within 10%", async () => {
+    const { repo, seed } = setup();
+    await seed({ beds: null, sqft: 900 });
+    await seed({ sqft: 850 });
+    const far = { lat: HOME.lat + 1000 * DLAT_PER_M, lon: HOME.lon };
+    await seed({ beds: null, sqft: null, location: far });
+    await seed({ sqft: 450, location: far });
+    expect((await dedupeUnits(repo, { dryRun: false })).counts.merged).toBe(2);
+  });
+
   it("merges a street spelled without its suffix", async () => {
     const { repo, seed } = setup();
     const older = await seed({ street: "42000 Osgood Rd" });

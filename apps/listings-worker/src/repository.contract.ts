@@ -117,6 +117,7 @@ export function runRepositoryContract(
         beds: 2,
         baths: 1,
         priceCents: 250000,
+        sqft: 900,
         photoHash: TOP_BIT_HASH,
         street: "1 Fixture Way",
         unit: null,
@@ -269,7 +270,7 @@ export function runRepositoryContract(
       )!;
       expect(cand.photoHash).toBe(TOP_BIT_HASH);
       expect(cand.priceCents).toBe(250000);
-      expect(cand).toMatchObject({ street: "1 Fixture Way", unit: null });
+      expect(cand).toMatchObject({ street: "1 Fixture Way", unit: null, sqft: 900 });
       const withUnit = await h.repo.createUnit(
         posting({ location: at(0), unit: "4B" }),
         fp("c-unit"),

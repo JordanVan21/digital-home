@@ -11,6 +11,8 @@ export type UnitCandidate = {
   beds: number | null;
   baths: number | null;
   priceCents: number | null;
+  /** Floor area; a known size more than 10% off means a different floor plan. */
+  sqft: number | null;
   photoHash: bigint | null;
   /** Street line and unit as stored on the unit (unit already split off the street). */
   street: string | null;
@@ -28,6 +30,12 @@ export function hammingDistance(a: bigint, b: bigint): number {
     x >>= 1n;
   }
   return n;
+}
+
+/** Both sizes known and more than 10% apart, relative to the larger. */
+function sizesDiffer(a: number | null, b: number | null): boolean {
+  if (a === null || b === null || Math.max(a, b) <= 0) return false;
+  return Math.abs(a - b) / Math.max(a, b) > 0.1;
 }
 
 /**
@@ -52,7 +60,9 @@ export function sameStreet(a: string, b: string): boolean {
  *   price:    1 at <= 5% apart, falling linearly to 0 at 15% (unknown: 0.5)
  * With both photo hashes: 0.35 * (that) + 0.65 * photo, so photos can override either way.
  *   photo: 1 at Hamming <= 10, falling linearly to 0 at 24 (> 24 is clearly a different unit)
- * Known, differing beds, baths, streets or units cap the result at 0.3 whatever else agrees.
+ * Known, differing beds, baths, streets or units cap the result at 0.3 whatever else agrees,
+ * as do known sizes more than 10% apart (relative to the larger): different floor plans in
+ * one building often share a building photo, a pin and a near price (AGE-22).
  * Streets and units are compared in canonical form, so "N First Street" matches "north 1st st",
  * and a missing suffix is not a difference ("Osgood" matches "Osgood Rd"; see `sameStreet`).
  * Unknown beds or baths on either side are compatible with any value.
@@ -85,6 +95,7 @@ export function matchScore(p: NormalizedPosting, photoHash: bigint | null, c: Un
   if (
     differs(p.beds, c.beds) ||
     differs(p.baths, c.baths) ||
+    sizesDiffer(p.sqft, c.sqft) ||
     (ps !== null && cs !== null && !sameStreet(ps, cs)) ||
     differs(unit(p.unit), unit(c.unit))
   )

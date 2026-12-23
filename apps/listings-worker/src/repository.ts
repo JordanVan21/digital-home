@@ -78,7 +78,6 @@ function withDetailsChecked(
 export type DedupeUnit = UnitCandidate & {
   city: string | null;
   postal: string | null;
-  sqft: number | null;
   firstSeenAt: Date;
 };
 
@@ -191,7 +190,7 @@ const hashFromWire = (s: string | null): bigint | null =>
   s === null || s === undefined ? null : BigInt.asUintN(64, BigInt(s));
 
 const CANDIDATE_COLS =
-  "id, lat, lon, beds, baths, price_cents, photo_hash::text, street, unit";
+  "id, lat, lon, beds, baths, price_cents, sqft, photo_hash::text, street, unit";
 
 type CandidateRow = {
   id: string;
@@ -200,6 +199,7 @@ type CandidateRow = {
   beds: number | string | null;
   baths: number | string | null;
   price_cents: number | null;
+  sqft: number | null;
   photo_hash: string | null;
   street: string | null;
   unit: string | null;
@@ -213,23 +213,22 @@ const toCandidate = (r: CandidateRow): UnitCandidate => ({
   beds: num(r.beds),
   baths: num(r.baths),
   priceCents: r.price_cents,
+  sqft: r.sqft,
   photoHash: hashFromWire(r.photo_hash),
   street: r.street,
   unit: r.unit,
 });
 
-const DEDUPE_COLS = `${CANDIDATE_COLS}, city, postal, sqft, first_seen_at`;
+const DEDUPE_COLS = `${CANDIDATE_COLS}, city, postal, first_seen_at`;
 type DedupeRow = CandidateRow & {
   city: string | null;
   postal: string | null;
-  sqft: number | null;
   first_seen_at: string;
 };
 const toDedupeUnit = (r: DedupeRow): DedupeUnit => ({
   ...toCandidate(r),
   city: r.city,
   postal: r.postal,
-  sqft: r.sqft,
   firstSeenAt: new Date(r.first_seen_at),
 });
 
@@ -965,7 +964,6 @@ export function createMemoryRepository(
     ...candidate(u),
     city: u.city,
     postal: u.postal,
-    sqft: u.sqft,
     firstSeenAt: new Date(u.firstSeenAt),
   });
 
@@ -977,6 +975,7 @@ export function createMemoryRepository(
     beds: u.beds,
     baths: u.baths,
     priceCents: u.priceCents,
+    sqft: u.sqft,
     photoHash: u.photoHash,
     street: u.street,
     unit: u.unit,
