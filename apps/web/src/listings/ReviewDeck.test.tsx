@@ -13,7 +13,7 @@ vi.mock("./data", () => data);
 
 import { createRef } from "react";
 import { ReviewDeck, type DeckHandle } from "./ReviewDeck";
-import { resetSaveQueue, settled } from "./saveQueue";
+import { resetSaveQueue, saveDecision, seedDecision, settled } from "./saveQueue";
 
 function deferred() {
   let resolve!: () => void;
@@ -57,6 +57,14 @@ function setup(over: Partial<Parameters<typeof ReviewDeck>[0]> = {}) {
 }
 const key = (k: string, init: KeyboardEventInit = {}) =>
   fireEvent.keyDown(window, { key: k, ...init });
+/**
+ * Waits for an apartment, then for effects to flush: the key listener attaches in a passive
+ * effect, which under load can land after the text is already on screen.
+ */
+async function ready(text: string) {
+  await screen.findByText(text);
+  await act(async () => {});
+}
 const showing = () => screen.getByRole("heading", { level: 2 }).textContent;
 
 beforeEach(() => {
@@ -92,7 +100,7 @@ describe("facts (AGE-26)", () => {
 describe("Like / Pass / Undo", () => {
   it("L likes the shown apartment and advances to the next", async () => {
     const p = setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l");
     expect(data.setDecision).toHaveBeenCalledWith("u1", "like");
     expect(showing()).toBe("2 Elm Ave");
@@ -104,7 +112,7 @@ describe("Like / Pass / Undo", () => {
   });
   it("the Like button does the same and keeps focus", async () => {
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     const like = screen.getByRole("button", { name: "Like" });
     like.focus();
     fireEvent.click(like);
@@ -114,14 +122,14 @@ describe("Like / Pass / Undo", () => {
   });
   it("X passes (case-insensitive, Shift allowed)", async () => {
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("X", { shiftKey: true });
     expect(data.setDecision).toHaveBeenCalledWith("u1", "pass");
     expect(showing()).toBe("2 Elm Ave");
   });
   it("U brings back the previous apartment and clears its decision", async () => {
     const p = setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l");
     key("x");
     expect(showing()).toBe("3 Elm Ave");
@@ -143,7 +151,7 @@ describe("Like / Pass / Undo", () => {
   });
   it("arrows step through photos without wrapping", async () => {
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     expect(screen.getByText("1 / 3")).toBeTruthy();
     key("ArrowLeft");
     expect(screen.getByText("1 / 3")).toBeTruthy();
@@ -155,7 +163,7 @@ describe("Like / Pass / Undo", () => {
   it("a failed save brings the apartment back and drops it from undo", async () => {
     data.setDecision.mockRejectedValueOnce(new Error("offline"));
     const p = setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("x");
     await waitFor(() =>
       expect(p.onToast).toHaveBeenCalledWith(
@@ -170,7 +178,7 @@ describe("Like / Pass / Undo", () => {
 describe("shortcuts are ignored", () => {
   it("while typing in an input", async () => {
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     const input = screen.getByLabelText("Somewhere to type");
     input.focus();
     fireEvent.keyDown(input, { key: "l" });
@@ -182,20 +190,20 @@ describe("shortcuts are ignored", () => {
   });
   it("with a modifier, on key repeat, or when the tab isn't active", async () => {
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l", { metaKey: true });
     key("x", { ctrlKey: true });
     key("l", { repeat: true });
     expect(data.setDecision).not.toHaveBeenCalled();
     cleanup();
     setup({ active: false });
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l");
     expect(data.setDecision).not.toHaveBeenCalled();
   });
   it("while a dialog (popover or account menu) is open", async () => {
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     const dialog = document.createElement("div");
     dialog.setAttribute("role", "dialog");
     document.querySelector(".listings")!.appendChild(dialog);
@@ -214,7 +222,7 @@ describe("paging", () => {
           : { units: cards(12), total: 17, nextCursor: cursor },
     );
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     expect(data.listUnits).toHaveBeenCalledTimes(1);
     key("l");
     expect(data.listUnits).toHaveBeenCalledTimes(1); // 11 left
@@ -257,7 +265,7 @@ describe("empty states and apartment details", () => {
   it("reviewing the last one shows all caught up, and U brings it back", async () => {
     data.listUnits.mockResolvedValue({ units: cards(1), total: 1, nextCursor: null });
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("x");
     expect(await screen.findByText("You're all caught up")).toBeTruthy();
     key("u");
@@ -323,7 +331,7 @@ describe("ordered saves and late failures", () => {
     const like = deferred();
     data.setDecision.mockImplementationOnce(() => like.promise);
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l");
     key("u");
     expect(showing()).toBe("1 Elm Ave");
@@ -344,7 +352,7 @@ describe("ordered saves and late failures", () => {
     const like = deferred();
     data.setDecision.mockImplementationOnce(() => like.promise);
     const p = setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l");
     key("u");
     await act(async () => {
@@ -367,7 +375,7 @@ describe("ordered saves and late failures", () => {
       .mockImplementationOnce(() => like.promise)
       .mockImplementationOnce(() => pass.promise);
     const p = setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l");
     key("u");
     key("x");
@@ -389,7 +397,7 @@ describe("ordered saves and late failures", () => {
   });
   it("Review again puts the apartment first and drops its stale undo entry", async () => {
     const p = setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l");
     expect(showing()).toBe("2 Elm Ave");
     act(() => p.ref.current!.requeue(makeCard({ id: "u1", street: "1 Elm Ave", decision: "like" })));
@@ -410,7 +418,7 @@ describe("ordered saves and late failures", () => {
       .mockImplementationOnce(() => like.promise)
       .mockImplementationOnce(() => Promise.reject(new Error("offline")));
     const p = setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("l");
     key("u");
     key("x");
@@ -458,7 +466,7 @@ describe("property: the deck ends where the server is", () => {
         server.set(id, d);
       });
       const p = setup();
-      await screen.findByText("1 Elm Ave");
+      await ready("1 Elm Ave");
       for (let step = 0; step < 14; step++) {
         const r = random();
         key(r < 0.4 ? "l" : r < 0.7 ? "x" : "u");
@@ -480,6 +488,10 @@ describe("property: the deck ends where the server is", () => {
   });
 
 });
+
+/** Calls that load a page of apartments (not the count-only refresh). */
+const batches = () =>
+  data.listUnits.mock.calls.filter((c: unknown[]) => (c[2] as { limit: number }).limit !== 1).length;
 
 describe("load more failures", () => {
   it("retries once after 3 s, then shows Couldn't load more with a working Try again", async () => {
@@ -523,18 +535,21 @@ describe("load more failures", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(data.listUnits).toHaveBeenCalledTimes(2);
+    expect(batches()).toBe(2);
     // Each decision re-runs the refill check while the retry is waiting.
     key("x");
     key("x");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(data.listUnits).toHaveBeenCalledTimes(2);
+    expect(batches()).toBe(2);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
-    expect(data.listUnits).toHaveBeenCalledTimes(3);
+    expect(batches()).toBe(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
     expect(vi.getTimerCount()).toBe(0);
   });
   it("clears the pending retry when it unmounts", async () => {
@@ -553,68 +568,125 @@ describe("load more failures", () => {
 });
 
 describe("left to review count (AGE-28)", () => {
-  it("doesn't drift when a batch loads while saves are still in flight", async () => {
-    const cursor = { sort: "k", id: "u12" };
-    let batch!: (v: unknown) => void;
-    data.listUnits
-      .mockResolvedValueOnce({ units: cards(12), total: 100, nextCursor: cursor })
-      .mockImplementationOnce(() => new Promise((r) => (batch = r)))
-      // The refill after the batch (queue still low) finds nothing more to ask for.
-      .mockResolvedValue({ units: [], total: 95, nextCursor: null });
-    const saves: Array<() => void> = [];
-    data.setDecision.mockImplementation(() => new Promise<void>((r) => saves.push(r)));
+  /** A server with 100 unreviewed: counts what setDecision has saved, serves batches and counts. */
+  function fakeServer(delayBatch?: { release: () => void }) {
+    const reviewed = new Set<string>();
+    let hold: Promise<void> | null = null;
+    if (delayBatch) {
+      hold = new Promise<void>((r) => (delayBatch.release = r));
+    }
+    data.setDecision.mockImplementation(async (id: string, d: string | null) => {
+      await new Promise((r) => setTimeout(r, 20));
+      if (d === null) reviewed.delete(id);
+      else reviewed.add(id);
+    });
+    let batchNo = 0;
+    data.listUnits.mockImplementation(
+      async (_s: string, _f: unknown, page: { limit: number; cursor?: unknown }) => {
+        const total = 100 - reviewed.size;
+        if (page.limit === 1) return { units: cards(1), total, nextCursor: null };
+        const n = batchNo++;
+        if (n === 1 && hold) await hold;
+        return {
+          units: n === 0 ? cards(12) : cards(40, 13 + (n - 1) * 40),
+          total,
+          nextCursor: n < 2 ? { sort: "k", id: `u${n}` } : null,
+        };
+      },
+    );
+    return reviewed;
+  }
+  const countIs = (n: number) =>
+    waitFor(() => expect(screen.getByText(`${n} left to review`)).toBeTruthy(), { timeout: 3000 });
+
+  it("rapid L/X with a batch load in between ends on the server's total", async () => {
+    const gate = { release: () => {} };
+    const reviewed = fakeServer(gate);
     setup();
-    await screen.findByText("1 Elm Ave");
-    expect(screen.getByText("100 left to review")).toBeTruthy();
-    // Two decisions bring the queue to 10 and start the next batch.
-    key("l");
-    key("x");
-    await waitFor(() => expect(data.listUnits).toHaveBeenCalledTimes(2));
-    // Three more while that batch is loading; none of the five has reached the server.
-    key("x");
-    key("l");
-    key("x");
+    await ready("1 Elm Ave");
+    for (const k of ["l", "x", "x", "l", "x"]) {
+      key(k);
+      await act(async () => new Promise((r) => setTimeout(r, 5)));
+    }
     expect(screen.getByText("95 left to review")).toBeTruthy();
-    // The server answered before any of those saves landed: it still says 100.
-    await act(async () => {
-      batch({ units: cards(40, 13), total: 100, nextCursor: null });
-    });
+    await act(async () => gate.release());
     expect(screen.getByText("95 left to review")).toBeTruthy();
-    // Saves land afterwards; the count stays put.
-    await act(async () => {
-      saves.splice(0).forEach((done) => done());
-      await settled();
-    });
-    expect(screen.getByText("95 left to review")).toBeTruthy();
+    await act(() => settled());
+    await countIs(95);
+    expect(reviewed.size).toBe(5);
+    // Once the refresh has run, the server says 95 and the deck agrees.
+    await new Promise((r) => setTimeout(r, 700));
+    await countIs(95);
     key("x");
     expect(screen.getByText("94 left to review")).toBeTruthy();
   });
 
-  it("subtracts nothing twice once the server has seen the decisions", async () => {
-    const cursor = { sort: "k", id: "u14" };
-    data.listUnits
-      .mockResolvedValueOnce({ units: cards(14), total: 100, nextCursor: cursor })
-      // Fetched after three saves landed (the fourth was still on its way): 97.
-      .mockResolvedValueOnce({ units: cards(30, 15), total: 97, nextCursor: cursor })
-      .mockResolvedValue({ units: [], total: 90, nextCursor: null });
-    setup();
-    await screen.findByText("1 Elm Ave");
-    for (const k of ["l", "x", "x"]) {
-      key(k);
-      await act(() => settled());
-    }
-    key("x");
-    await waitFor(() => expect(data.listUnits).toHaveBeenCalledTimes(2));
-    await act(() => settled());
-    // 97 left on the server, less the one decision it hadn't been sent yet.
-    await screen.findByText("96 left to review");
-    key("x");
-    expect(screen.getByText("95 left to review")).toBeTruthy();
+  it("Review again on an apartment liked in an earlier visit adds one; if the save fails it goes back", async () => {
+    data.listUnits.mockResolvedValue({ units: cards(3), total: 3, nextCursor: null });
+    data.setDecision.mockRejectedValue(new Error("offline"));
+    const p = setup();
+    await screen.findByText("3 left to review");
+    const liked = makeCard({ id: "old", street: "9 Oak St", decision: "like" });
+    seedDecision("old", "like"); // what the Shortlist records when it loads the card
+    act(() => p.ref.current!.requeue(liked));
+    const saved = saveDecision("old", null);
+    expect(screen.getByText("4 left to review")).toBeTruthy();
+    const r = await act(() => saved);
+    expect(r.outcome).toBe("failed");
+    act(() => p.ref.current!.reconcile(liked, r.confirmed, "Couldn't change that. Try again."));
+    expect(screen.getByText("3 left to review")).toBeTruthy();
   });
+
+  it("Review again that saves is counted once, before and after the refresh", async () => {
+    const reviewed = fakeServer();
+    reviewed.add("old"); // the server knows it as decided
+    const p = setup();
+    await ready("1 Elm Ave");
+    await countIs(99);
+    seedDecision("old", "like");
+    act(() => p.ref.current!.requeue(makeCard({ id: "old", street: "9 Oak St", decision: "like" })));
+    void saveDecision("old", null);
+    expect(screen.getByText("100 left to review")).toBeTruthy();
+    await act(() => settled());
+    expect(screen.getByText("100 left to review")).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 700));
+    await countIs(100);
+  });
+
+  it("toggling Include rooms with saves in flight lands on the server's number once they finish", async () => {
+    const reviewed = fakeServer();
+    const props = {
+      searchId: "s1",
+      centerLabel: "Fremont, CA",
+      active: true,
+      likedCount: 0,
+      runs: [],
+      runsFailed: false,
+      reloadRuns: vi.fn(),
+      onLeft: vi.fn(),
+      onLikedDelta: vi.fn(),
+      onToast: vi.fn(),
+      announce: vi.fn(),
+      onSeeShortlist: vi.fn(),
+    };
+    const view = render(<ReviewDeck {...props} includeRooms={false} />);
+    await ready("1 Elm Ave");
+    key("l");
+    key("x");
+    view.rerender(<ReviewDeck {...props} includeRooms />);
+    await act(() => settled());
+    await countIs(98);
+    expect(reviewed.size).toBe(2);
+    // The undo stack doesn't survive the toggle.
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true),
+    );
+  });
+
   it("counts an undo that the server hasn't been told about yet", async () => {
     data.listUnits.mockResolvedValue({ units: cards(12), total: 100, nextCursor: null });
     setup();
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     key("x");
     key("x");
     expect(screen.getByText("98 left to review")).toBeTruthy();
@@ -702,7 +774,7 @@ describe("rooms (AGE-27)", () => {
       onSeeShortlist: vi.fn(),
     };
     const view = render(<ReviewDeck {...props} includeRooms={false} />);
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
     view.rerender(<ReviewDeck {...props} includeRooms />);
     await waitFor(() =>
       expect(data.listUnits).toHaveBeenLastCalledWith(
@@ -711,6 +783,6 @@ describe("rooms (AGE-27)", () => {
         { limit: 50 },
       ),
     );
-    await screen.findByText("1 Elm Ave");
+    await ready("1 Elm Ave");
   });
 });

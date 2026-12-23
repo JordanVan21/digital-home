@@ -16,7 +16,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { confirmedDecision, saveDecision, seedDecision } from "./saveQueue";
+import { confirmedDecision, isIdle, onIdle, saveDecision, seedDecision } from "./saveQueue";
 import {
   listUnits,
   type Cursor,
@@ -353,17 +353,66 @@ export function ReviewDeck({
     setQueueState(q);
   };
   const [cursor, setCursor] = useState<Cursor | null>(null);
-  // The server's unreviewed total from the last fetch, and which decisions it already
-  // reflected (saved before that fetch began). Everything else is subtracted locally.
-  const [base, setBase] = useState<{ total: number; counted: ReadonlySet<string> }>({
-    total: 0,
-    counted: new Set(),
-  });
+  // "Left to review" = the server's unreviewed total, less what was decided here that the
+  // total doesn't reflect yet (plus what was put back). `since` holds each apartment changed
+  // here since the total was last synced: whether the total counts it as reviewed (`base`)
+  // and whether the deck shows it as reviewed (`intent`). The total is re-fetched with
+  // nothing saving, and then those entries are dropped.
+  const [total, setTotal] = useState(0);
+  const since = useRef(new Map<string, { base: boolean; intent: boolean; v: number }>());
   const [, setTick] = useState(0);
   const bump = () => setTick((t) => t + 1);
-  /** Decisions saved to the server right now (a fresh fetch's total already excludes them). */
-  const savedNow = () =>
-    new Set([...decided.current].filter((id) => confirmedDecision(id) !== null));
+  const touch = (id: string, reviewed: boolean) => {
+    const e = since.current.get(id);
+    if (e) {
+      e.intent = reviewed;
+      e.v++;
+    } else {
+      since.current.set(id, { base: confirmedDecision(id) !== null, intent: reviewed, v: 0 });
+    }
+    bump();
+  };
+  /** Takes a fresh server total; entries unchanged since `snap` was taken are now in it. */
+  const applyTotal = (t: number, snap: Map<string, { v: number; reviewed: boolean }>) => {
+    for (const [id, s0] of snap) {
+      const e = since.current.get(id);
+      if (!e) continue;
+      if (e.v === s0.v) since.current.delete(id);
+      else e.base = s0.reviewed;
+    }
+    setTotal(t);
+  };
+  const snapshot = () =>
+    new Map(
+      [...since.current].map(([id, e]) => [
+        id,
+        { v: e.v, reviewed: confirmedDecision(id) !== null },
+      ]),
+    );
+  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestSync = useCallback(() => {
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(() => {
+      syncTimer.current = null;
+      // Saves still running: the queue draining asks again.
+      if (!isIdle()) return;
+      const g = gen.current;
+      const snap = snapshot();
+      listUnits(searchId, { decision: "unreviewed", ...(includeRooms ? { includeRooms } : {}) }, { limit: 1 })
+        .then((p) => {
+          if (g === gen.current && isIdle()) applyTotal(p.total, snap);
+          else if (g === gen.current) requestSync();
+        })
+        .catch(() => undefined);
+    }, 500);
+  }, [searchId, includeRooms]);
+  useEffect(() => onIdle(requestSync), [requestSync]);
+  useEffect(
+    () => () => {
+      if (syncTimer.current) clearTimeout(syncTimer.current);
+    },
+    [],
+  );
   const gen = useRef(0);
   const [undo, setUndoState] = useState<UndoEntry[]>([]);
   const undoRef = useRef<UndoEntry[]>([]);
@@ -397,7 +446,9 @@ export function ReviewDeck({
       retryTimer.current = null;
     }
     fetching.current = true;
-    const counted = savedNow();
+    setUndo([]);
+    const snap = snapshot();
+    const wasIdle = isIdle();
     try {
       const page = await listUnits(
         searchId,
@@ -408,7 +459,11 @@ export function ReviewDeck({
       for (const c of page.units) seedDecision(c.id, null);
       setQueue(page.units.filter((c) => !decided.current.has(c.id)));
       setCursor(page.nextCursor);
-      setBase({ total: page.total, counted });
+      if (wasIdle && isIdle()) applyTotal(page.total, snap);
+      else {
+        setTotal(page.total);
+        requestSync();
+      }
       setStatus("ready");
     } catch (e) {
       if (g !== gen.current) return;
@@ -429,7 +484,6 @@ export function ReviewDeck({
       fetching.current = true;
       setLoadingMore(true);
       const g = gen.current;
-      const counted = savedNow();
       try {
         const page = await listUnits(
           searchId,
@@ -444,7 +498,8 @@ export function ReviewDeck({
           ...page.units.filter((c) => !have.has(c.id) && !decided.current.has(c.id)),
         ]);
         setCursor(page.nextCursor);
-        setBase({ total: page.total, counted });
+        // The total comes from its own refresh, taken once nothing is saving.
+        requestSync();
         setMoreFailed(false);
         fetching.current = false;
         setLoadingMore(false);
@@ -473,9 +528,8 @@ export function ReviewDeck({
   // The server's total, less what was decided here that it did not yet know about
   // (plus what was undone here that it did).
   let delta = 0;
-  for (const id of decided.current) if (!base.counted.has(id)) delta++;
-  for (const id of base.counted) if (!decided.current.has(id)) delta--;
-  const left = status === "ready" ? Math.max(0, base.total - delta, queue.length) : null;
+  for (const e of since.current.values()) delta += Number(e.intent) - Number(e.base);
+  const left = status === "ready" ? Math.max(0, total - delta, queue.length) : null;
   useEffect(() => onLeft(left), [left, onLeft]);
 
   // An empty deck: "No apartments yet" or "All caught up"?
@@ -514,6 +568,7 @@ export function ReviewDeck({
       const ui = shown.current.get(card.id) ?? null;
       if (ui === server) return;
       shown.current.set(card.id, server);
+      touch(card.id, server !== null);
       const likes = (server === "like" ? 1 : 0) - (ui === "like" ? 1 : 0);
       if (likes) onLikedDelta(likes);
       const inQueue = queueRef.current.some((c) => c.id === card.id);
@@ -522,7 +577,6 @@ export function ReviewDeck({
         setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
         if (!inQueue) {
           setQueue([{ ...card, decision: null }, ...queueRef.current]);
-          bump();
           setPhoto(0);
         }
       } else {
@@ -537,7 +591,6 @@ export function ReviewDeck({
         );
         if (inQueue) {
           setQueue(queueRef.current.filter((c) => c.id !== card.id));
-          bump();
         }
       }
       onToast(message);
@@ -563,7 +616,7 @@ export function ReviewDeck({
       decided.current.add(card.id);
       shown.current.set(card.id, decision);
       setUndo([...undoRef.current, { card, decision }]);
-      bump();
+      touch(card.id, true);
       if (decision === "like") onLikedDelta(1);
       setPhoto(0);
       setEnter("up");
@@ -592,7 +645,7 @@ export function ReviewDeck({
     decided.current.delete(card.id);
     shown.current.set(card.id, null);
     setQueue([card, ...queueRef.current.filter((c) => c.id !== card.id)]);
-    bump();
+    touch(card.id, false);
     if (decision === "like") onLikedDelta(-1);
     setPhoto(0);
     setEnter(decision === "like" ? "from-right" : "from-left");
@@ -606,11 +659,11 @@ export function ReviewDeck({
       requeue: (card) => {
         decided.current.delete(card.id);
         shown.current.set(card.id, null);
+        touch(card.id, false);
         // A deck decision on it is no longer undoable here; undoing it would count it twice.
         setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
         if (queueRef.current.some((c) => c.id === card.id)) return;
         setQueue([{ ...card, decision: null }, ...queueRef.current]);
-        bump();
         setPhoto(0);
       },
       reconcile,

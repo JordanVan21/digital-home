@@ -55,8 +55,20 @@ export function saveDecision(unitId: string, decision: Decision): Promise<SaveRe
   chains.set(unitId, run);
   void run.then(() => {
     if (chains.get(unitId) === run) chains.delete(unitId);
+    if (chains.size === 0) for (const cb of [...idleListeners]) cb();
   });
   return run;
+}
+
+const idleListeners = new Set<() => void>();
+
+/** True when no save is queued or in flight. */
+export const isIdle = (): boolean => chains.size === 0;
+
+/** Calls `cb` each time the save queue drains (every save settled). Returns an unsubscribe. */
+export function onIdle(cb: () => void): () => void {
+  idleListeners.add(cb);
+  return () => void idleListeners.delete(cb);
 }
 
 /** Resolves once every queued save has settled (for tests). */
