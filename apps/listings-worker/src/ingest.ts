@@ -2,6 +2,7 @@ import type { NormalizedPosting, RawListing } from "@house/contracts";
 import {
   bestMatch,
   classifyListing,
+  contradicts,
   evaluateCriteria,
   fingerprint,
   normalizeRaw,
@@ -119,9 +120,13 @@ async function ingestWithKnown(
     return "new";
   }
 
+  // A fingerprint hit is the same address, beds and baths, but a complex without unit
+  // numbers has several plans of one size class: a hit the ad plainly contradicts (sizes
+  // more than 10% apart, the rule split uses) is no merge (AGE-30). It falls through to the
+  // near-match candidates, where a plan split off earlier can claim it.
   const byFingerprint =
     fp === null ? null : await repo.unitByFingerprint(fp, p.source);
-  if (byFingerprint) {
+  if (byFingerprint && !contradicts(p, byFingerprint)) {
     await attach(byFingerprint.id);
     await repo.recordMatch(search.id, byFingerprint.id, verdict.distanceMiles);
     return "merged";
@@ -136,7 +141,9 @@ async function ingestWithKnown(
     return "merged";
   }
 
-  const unitId = await repo.createUnit(p, fp, photoHash);
+  // The fingerprint stays with the unit that holds it: passing it to createUnit would
+  // attach to that unit (its lost-race path), so a contradicted hit's new unit gets none.
+  const unitId = await repo.createUnit(p, byFingerprint ? null : fp, photoHash);
   await repo.upsertPosting(unitId, p, photoHash);
   await repo.recordMatch(search.id, unitId, verdict.distanceMiles);
   return "new";

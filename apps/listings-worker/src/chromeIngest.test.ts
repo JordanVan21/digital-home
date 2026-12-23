@@ -34,6 +34,8 @@ const CRAIGSLIST = [
     priceText: "$2,950",
     beds: 2,
     baths: 2,
+    // The B1 plan's size (1,020 sq ft) within 10%: a size more than 10% off is another plan (AGE-30).
+    sqft: 1000,
     address: {
       street: "39410 Fremont Blvd",
       city: "Fremont",

@@ -1,5 +1,6 @@
 import type { RawListing } from "@house/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { normalizeRaw } from "@house/listings";
 import { RunFailedError, ingestListing, runSource } from "./ingest";
 import {
   DLAT_PER_M,
@@ -11,6 +12,7 @@ import {
   rawListing,
 } from "./ingest.test-helpers";
 import { emptyRunCounts } from "./repository";
+import { splitUnits } from "./split";
 
 const geoOnly = (over: Partial<RawListing> = {}) =>
   rawListing({ address: null, ...over });
@@ -543,5 +545,51 @@ describe("listing kinds (AGE-27)", () => {
     expect(s.postings.filter((p) => p.unitId === unitId)).toHaveLength(1);
     const apt = s.units.find((u) => u.id !== unitId)!;
     expect(await ctx.repo.unitKind(apt.id)).toBe("apartment");
+  });
+});
+
+describe("fingerprint merges obey the contradiction rules (AGE-30)", () => {
+  // One address without unit numbers: every 1BR/1BA plan there shares a fingerprint.
+  const plan = (sqft: number) => rawListing({ beds: 1, baths: 1, sqft, title: "1BR apartment" });
+
+  it("a second floor plan at the address (sizes > 10% apart) is its own unit, not a fingerprint merge", async () => {
+    const ctx = makeCtx();
+    expect(await ingestListing(plan(700), ctx)).toBe("new");
+    expect(await ingestListing(plan(900), ctx)).toBe("new");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(2);
+    // The original keeps the fingerprint; the new plan has none (the key is taken).
+    expect(s.units.filter((u) => u.fingerprint !== null)).toHaveLength(1);
+  });
+
+  it("a fingerprint hit that contradicts nothing still merges", async () => {
+    const ctx = makeCtx();
+    expect(await ingestListing(plan(700), ctx)).toBe("new");
+    expect(await ingestListing(plan(720), ctx)).toBe("merged");
+    expect(await ingestListing(rawListing({ beds: 1, baths: 1, sqft: undefined, title: "1BR apartment" }), ctx)).toBe("merged");
+    expect(ctx.repo.inspect().units).toHaveLength(1);
+  });
+
+  it("after a split, the split-off plan's repost joins the split-off unit; a second split creates nothing", async () => {
+    const ctx = makeCtx();
+    const hashPhoto = vi.fn(async () => null);
+    expect(await ingestListing(plan(700), ctx)).toBe("new");
+    const original = ctx.repo.inspect().units[0]!.id;
+    // An older run's fingerprint merge left the 900 sqft plan on the 700 sqft unit.
+    await ctx.repo.upsertPosting(original, normalizeRaw(plan(900)), null);
+    const first = await splitUnits({ repo: ctx.repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(first.counts.created).toBe(1);
+    const splitOff = ctx.repo.inspect().units.find((u) => u.id !== original)!.id;
+
+    // Tomorrow's repost of the 900 sqft plan, under a new id.
+    expect(await ingestListing(plan(900), ctx)).toBe("merged");
+    const s = ctx.repo.inspect();
+    expect(s.units).toHaveLength(2);
+    expect(s.postings.filter((p) => p.unitId === original)).toHaveLength(1);
+    expect(s.postings.filter((p) => p.unitId === splitOff)).toHaveLength(2);
+
+    const second = await splitUnits({ repo: ctx.repo, hashPhoto, searches: [SEARCH] }, { dryRun: false });
+    expect(second.counts.created).toBe(0);
+    expect(ctx.repo.inspect().units).toHaveLength(2);
   });
 });
