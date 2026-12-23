@@ -1,0 +1,65 @@
+[
+  {
+    "source": "zillow",
+    "sourceListingId": "2061458803",
+    "url": "https://www.zillow.com/homedetails/39800-Fremont-Blvd-APT-214-Fremont-CA-94538/2061458803_zpid/",
+    "title": "39800 Fremont Blvd APT 214, Fremont, CA 94538",
+    "priceText": "$2,650/mo",
+    "beds": "2 bds",
+    "baths": "1 ba",
+    "sqft": "912 sqft",
+    "address": {
+      "street": "39800 Fremont Blvd APT 214",
+      "unit": null,
+      "city": "Fremont",
+      "region": "CA",
+      "postal": "94538"
+    },
+    "lat": "37.54521",
+    "lon": "-121.98632",
+    "photos": [
+      "https://photos.zillowstatic.com/fp/7c1d0e9f2b3a4c5d6e7f8a9b0c1d2e3f-p_e.jpg"
+    ]
+  },
+  {
+    "source": "zillow",
+    "sourceListingId": "5XjKpQ",
+    "url": "https://www.zillow.com/apartments/fremont-ca/the-rexford/5XjKpQ/",
+    "title": "The Rexford | 4100 Stevenson Blvd, Fremont, CA",
+    "priceText": "$2,450+ 1 bd",
+    "beds": "1 bd",
+    "baths": null,
+    "sqft": null,
+    "address": {
+      "street": "4100 Stevenson Blvd",
+      "city": "Fremont",
+      "region": "CA",
+      "postal": "94538"
+    },
+    "lat": 37.5302,
+    "lon": -121.9671,
+    "photos": [
+      "https://photos.zillowstatic.com/fp/0a1b2c3d4e5f60718293a4b5c6d7e8f9-p_e.jpg",
+      "https://photos.zillowstatic.com/fp/1b2c3d4e5f60718293a4b5c6d7e8f90a-p_e.jpg"
+    ]
+  },
+  {
+    "source": "zillow",
+    "sourceListingId": "2097744120",
+    "url": "https://www.zillow.com/homedetails/1550-Mission-Blvd-Fremont-CA-94539/2097744120_zpid/",
+    "title": "1550 Mission Blvd, Fremont, CA 94539",
+    "priceText": "$3,400/mo",
+    "beds": "3 bds",
+    "baths": "2 ba",
+    "sqft": "1,240 sqft",
+    "address": {
+      "street": "1550 Mission Blvd",
+      "city": "Fremont",
+      "region": "CA",
+      "postal": 94539
+    },
+    "lat": 37.5249,
+    "lon": -121.9302,
+    "photos": []
+  }
+]

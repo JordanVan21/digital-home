@@ -1,6 +1,6 @@
 # Listings worker
 
-Scrapes apartment listings (Craigslist today) into Supabase, deduplicates them into
+Scrapes apartment listings (Craigslist directly; Zillow and Apartments.com through Claude in Chrome) into Supabase, deduplicates them into
 units, and records one `scrape_runs` row per attempt. Runs on the executive's Mac with
 the service-role key from the repo-root `.env` (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`);
 it exits with a clear message if either is missing.
@@ -43,7 +43,8 @@ apps/listings-worker/scripts/uninstall.sh
 `install.sh` renders `launchd/com.digitalhome.listings.plist.template` to
 `~/Library/LaunchAgents/com.digitalhome.listings.plist` with absolute paths, unloads any
 existing copy (`launchctl bootout`), and loads it (`launchctl bootstrap gui/$UID`). It
-runs `pnpm listings:once` at 08:00 every day from the given checkout, so point it at the
+runs `scripts/daily-scrape.sh` (Craigslist via `pnpm listings:once`, then Zillow and
+Apartments.com through Claude in Chrome, see below) at 08:00 every day from the given checkout, so point it at the
 checkout that stays on the branch you want to run. `install.sh --render-only` renders
 without loading (set `PLIST_OUT_DIR` to render elsewhere).
 
@@ -68,6 +69,71 @@ Logs: `~/Library/Logs/digital-home/listings.log` (stdout: ISO-timestamped start 
   a unit, not at one search's matches. With a single search that is exact; with several
   searches for the same source, a unit still shown by a search that has not run lately
   could be marked gone by another search's healthy run. Fine for now (one search).
+
+## Zillow and Apartments.com through Claude in Chrome (AGE-16)
+
+Both sites block traditional scrapers (see the spike below), so Claude Code drives the
+executive's own Chrome through the Claude in Chrome extension, on their Claude
+subscription.
+
+**The skill** `.claude/skills/scrape-listings/SKILL.md` (`/scrape-listings zillow apartments_com`):
+for each source and each active search (read with
+`pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts`, which prints
+center, radius, max rent and min beds/baths as JSON) it opens the site's rental search in
+a new tab, sets location/price/beds through the site's own UI, pages through results
+3 to 8 s apart (at most 25 result pages per site per run), and turns each card into a
+`RawListing` (site ID from the card URL, price text exactly as shown, beds/baths/sqft as
+shown, address, lat/lon only if the page exposes them, card photos). An Apartments.com
+property with several floorplan rows becomes one listing per priced row, ID
+`<property id>:<floorplan>`. It writes `apps/listings-worker/inbox/<source>-<YYYY-MM-DD>.json`
+(gitignored) and runs `pnpm listings ingest <file> --source <source>`, so these apartments
+dedup and merge with Craigslist ones like any other source. On a CAPTCHA, "press and
+hold", sign-in wall or access-denied page it stops that source at once, does not touch the
+page, and runs `pnpm listings ingest --skip <source> --reason "<what was seen>"` (and
+writes `<source>-<date>.skipped.txt` next to the inbox file). It never logs in, never
+solves a challenge and submits no form other than the site's search filters. It closes the
+tabs it opened, and ends with one `RESULT <source> ok|skipped|failed ...` line per source.
+You can also run it by hand in an interactive `claude --chrome` session.
+
+**The daily flow** `scripts/daily-scrape.sh` (what launchd runs at 08:00):
+1. `pnpm listings:once` (Craigslist). A failure is logged and the script carries on.
+2. `claude -p --chrome "/scrape-listings zillow apartments_com"` with a narrow
+   `--allowedTools` (the Claude-in-Chrome tools, `pnpm listings ingest`, the
+   active-searches script, writes under `apps/listings-worker/inbox/`, and `Read`), killed
+   after 90 min (`CLAUDE_TIMEOUT_SECS`).
+3. For each source with neither today's inbox file nor a `.skipped.txt`, or when Claude
+   exited non-zero without an `ok` result, it records
+   `pnpm listings ingest --skip <source> --reason "Chrome or Claude unavailable: ..."`.
+
+It prints timestamped start/end lines and Claude's reply into `listings.log`, and exits
+non-zero if Craigslist failed, Claude failed or timed out, or a source failed.
+
+**Requirements for the 08:00 run:**
+- The Mac is awake (see the `pmset` wake schedule above) and the executive is logged in.
+- Google Chrome is open with the Claude in Chrome extension installed and connected,
+  signed in to the same claude.ai account and organization as Claude Code.
+- Exactly one browser is selected for Claude Code. If more than one Chrome (another Mac
+  or Chrome profile) has the extension signed in to the same account, an unattended run
+  cannot choose and fails with "Multiple Chrome browsers are connected to this account
+  and none has been selected for this session". Pick this Mac's Chrome once with `/chrome`
+  in an interactive `claude --chrome` session, or sign the extension out elsewhere.
+- Claude Code (`claude`, on the PATH `install.sh` writes into the plist) is logged in with
+  `/login` on the Claude subscription. `--chrome` does not work with an API key
+  (`ANTHROPIC_API_KEY`) or a `claude setup-token` token.
+- The extension has allowed zillow.com and apartments.com (approve them once in an
+  interactive `claude --chrome` session if the daily run reports a site permission
+  refusal).
+
+**Cost.** `claude -p` runs draw on the subscription's usage (its Agent SDK / Claude Code
+allowance), not an API bill. A full run is a long browser session (up to 25 pages per
+site), so expect it to use a noticeable share of a daily allowance; lower the page cap in
+the skill if it crowds out other use.
+
+**How skips show up in the app.** Every skip is a `scrape_runs` row with status `skipped`
+and the reason, for every active search. The listings page's run summary shows it as
+"Skipped <day>: <reason>" for that source, so a day with no Zillow listings because of a
+CAPTCHA or a closed Chrome is visible, not silent. A skip never marks any apartment
+possibly gone.
 
 ## Zillow and Apartments.com (AGE-15 spike, 2026-12-22)
 

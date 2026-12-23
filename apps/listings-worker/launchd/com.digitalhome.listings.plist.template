@@ -6,8 +6,8 @@
   <string>com.digitalhome.listings</string>
   <key>ProgramArguments</key>
   <array>
-    <string>__PNPM__</string>
-    <string>listings:once</string>
+    <string>/bin/bash</string>
+    <string>__REPO__/apps/listings-worker/scripts/daily-scrape.sh</string>
   </array>
   <key>WorkingDirectory</key>
   <string>__REPO__</string>
@@ -21,7 +21,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>__NODE_BIN__:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <string>__NODE_BIN__:__PNPM_BIN__:__CLAUDE_BIN__:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>
   <key>StandardOutPath</key>
   <string>__LOG__</string>
