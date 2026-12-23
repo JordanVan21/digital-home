@@ -27,6 +27,7 @@ try {
     return { id: data.user.id, c }
   }
   const a = await mkUser('a'), b = await mkUser('b')
+  const up2 = (uid) => a.c.from('listing_reviews').upsert({ unit_id: uid, decision: 'like' }, { onConflict: 'user_id,unit_id' })
   const { data: s, error: se } = await a.c.from('listing_searches').insert({
     label: tag, center_lat: 47.6, center_lon: -122.3, radius_miles: 10, max_rent_cents: 300000, active: false,
   }).select('id').single()
@@ -67,8 +68,10 @@ try {
   check('max price filter', names(r).join() === 'u1', names(r).join())
   r = await call(a, { p_max_miles: 1.5 })
   check('max miles filter', names(r).join() === 'u1', names(r).join())
-  r = await call(a, { p_limit: 1, p_offset: 1 })
-  check('paging keeps total', names(r).join() === 'u2' && Number(r.data[0].total_count) === 2)
+  r = await call(a, { p_limit: 1 })
+  check('paging: first page', names(r).join() === 'u1' && Number(r.data[0].total_count) === 2)
+  r = await call(a, { p_limit: 1, p_after_sort: r.data[0].sort_key, p_after_id: r.data[0].id })
+  check('paging: cursor gives next', names(r).join() === 'u2', names(r).join())
 
   const rev = await a.c.from('listing_reviews').insert([{ unit_id: id('u1'), decision: 'like' }])
   check('insert review', !rev.error, rev.error?.message)
@@ -78,6 +81,33 @@ try {
   check('like filter', names(r).join() === 'u1' && r.data[0].decision === 'like', names(r).join())
   r = await call(a, { p_decision: 'pass' })
   check('pass filter empty', names(r).length === 0)
+  // upsert path used by setDecision: second upsert replaces the first
+  const up = (d) => a.c.from('listing_reviews').upsert({ unit_id: id('u1'), decision: d }, { onConflict: 'user_id,unit_id' })
+  check('upsert pass', !(await up('pass')).error)
+  const { data: revs } = await a.c.from('listing_reviews').select('decision').eq('unit_id', id('u1'))
+  check('upsert leaves one row with new decision', revs?.length === 1 && revs[0].decision === 'pass', JSON.stringify(revs))
+  await a.c.from('listing_reviews').delete().eq('unit_id', id('u1'))
+
+  // skip scenario: 5 unreviewed units in a second search; page of 2, Like both, next page by cursor
+  const { data: s2 } = await a.c.from('listing_searches').insert({
+    label: tag + '-2', center_lat: 47.6, center_lon: -122.3, radius_miles: 10, max_rent_cents: 300000, active: false,
+  }).select('id').single()
+  const { data: us2, error: e5 } = await admin.from('listing_units').insert([1, 2, 3, 4, 5].map((n) => ({
+    fingerprint: `${tag}-k${n}`, street: `k${n} Fixture St`, price_cents: 100000, is_fixture: true,
+    first_seen_at: new Date(Date.now() - n * 3600e3).toISOString(),
+  }))).select('id, fingerprint')
+  if (e5) throw new Error(e5.message)
+  unitIds.push(...us2.map((u) => u.id))
+  await admin.from('search_matches').insert(us2.map((u) => ({ search_id: s2.id, unit_id: u.id })))
+  const call2 = (args) => a.c.rpc('my_listing_units', { p_search_id: s2.id, p_decision: 'unreviewed', ...args })
+  const p1 = await call2({ p_limit: 2 })
+  check('skip: page 1 is k1,k2', names(p1).join() === 'k1,k2', names(p1).join())
+  for (const row of p1.data) await up2(row.id)
+  const last = p1.data[1]
+  const p2 = await call2({ p_limit: 2, p_after_sort: last.sort_key, p_after_id: last.id })
+  check('skip: page 2 after liking both is k3,k4 (none skipped)', names(p2).join() === 'k3,k4', names(p2).join())
+  check('skip: total shrinks to 3', Number(p2.data?.[0]?.total_count) === 3)
+
   r = await call(b, {})
   check("another user's search returns nothing", !r.error && r.data.length === 0, r.error?.message)
   r = await call(b, { p_decision: 'like' })
