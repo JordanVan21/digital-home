@@ -22,6 +22,22 @@ export function citySlug(label: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+/** What scripts/active-searches.ts prints: where to write, for which day, and the searches. */
+export type ScrapePlan = {
+  /** Absolute path of apps/listings-worker/inbox. */
+  inboxDir: string;
+  /** Local run date (America/Los_Angeles), YYYY-MM-DD, for the inbox file names. */
+  today: string;
+  searches: ScrapeSearch[];
+};
+
+export function scrapePlan(
+  searches: SearchWithId[],
+  where: { inboxDir: string; today: string },
+): ScrapePlan {
+  return { ...where, searches: toScrapeSearches(searches) };
+}
+
 export function toScrapeSearches(searches: SearchWithId[]): ScrapeSearch[] {
   return searches.map((s) => {
     const slug = citySlug(s.center.label);

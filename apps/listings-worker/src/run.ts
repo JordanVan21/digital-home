@@ -23,13 +23,15 @@ export type Command =
       file: string;
       source: ListingSource;
       force: boolean;
+      /** The scrape covered every result page: only then may unseen units be marked stale. */
+      complete: boolean;
       deadlineMinutes: number;
     }
   | { kind: "skip"; source: ListingSource; reason: string };
 
 export const USAGE = `Usage:
   listings once [--force] [--deadline-minutes <n>]
-  listings ingest <file.json> --source <source> [--force] [--deadline-minutes <n>]
+  listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
 Sources: ${LISTING_SOURCES.join(", ")}`;
 
@@ -55,6 +57,7 @@ export function parseArgs(argv: string[]): Command {
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i]!;
     if (a === "--force") flags.set("force", true);
+    else if (a === "--complete") flags.set("complete", true);
     else if (
       a === "--source" ||
       a === "--skip" ||
@@ -75,6 +78,11 @@ export function parseArgs(argv: string[]): Command {
   if (!Number.isFinite(deadlineMinutes) || deadlineMinutes <= 0)
     throw new UsageError("--deadline-minutes needs a positive number");
   flags.delete("deadline-minutes");
+
+  const complete = flags.has("complete");
+  if (complete && (name !== "ingest" || flags.has("skip")))
+    throw new UsageError("--complete is only for ingest <file>");
+  flags.delete("complete");
 
   if (name === "once") {
     if (positional.length > 0 || flags.size > (force ? 1 : 0))
@@ -101,6 +109,7 @@ export function parseArgs(argv: string[]): Command {
       file: positional[0]!,
       source: asSource(flags.get("source") as string | undefined, "--source"),
       force,
+      complete,
       deadlineMinutes,
     };
   }
@@ -210,7 +219,7 @@ async function runOne(
   deps: RunDeps,
   adapter: SourceAdapter,
   search: SearchWithId,
-  details: boolean,
+  opts: { details: boolean; markStale: boolean },
   limit: { deadlineAt: number; minutes: number },
 ): Promise<RunRow> {
   const clock = deps.clock ?? Date.now;
@@ -227,7 +236,7 @@ async function runOne(
         hashPhoto: deps.hashPhoto,
         now: deps.now,
       },
-      { details },
+      opts,
     );
     return { ...base, status: "ok", counts, durationMs: clock() - started };
   } catch (err) {
@@ -287,7 +296,15 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
           });
           continue;
         }
-        rows.push(await runOne(deps, adapter, s, true, limit));
+        rows.push(
+          await runOne(
+            deps,
+            adapter,
+            s,
+            { details: true, markStale: true },
+            limit,
+          ),
+        );
       }
   } else {
     let json: unknown;
@@ -304,7 +321,15 @@ export async function execute(cmd: Command, deps: RunDeps): Promise<RunResult> {
     const adapter = fileAdapter(cmd.source, json);
     for (const s of searches) {
       if (expired()) break;
-      rows.push(await runOne(deps, adapter, s, false, limit));
+      rows.push(
+        await runOne(
+          deps,
+          adapter,
+          s,
+          { details: false, markStale: cmd.complete },
+          limit,
+        ),
+      );
     }
   }
   return { rows, exitCode: rows.some((r) => r.status === "failed") ? 1 : 0 };

@@ -10,7 +10,7 @@ it exits with a clear message if either is missing.
 ```sh
 pnpm listings:once                 # every active search x traditional source, once
 pnpm listings:once --force         # ... even if that source already ran ok today
-pnpm listings ingest results.json --source zillow
+pnpm listings ingest results.json --source zillow [--complete]
 pnpm listings ingest --skip zillow --reason "blocked by captcha"
 pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 ```
@@ -27,6 +27,9 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   counted as parse failures and never abort the run. It runs the normal pipeline
   (dedup, staleness guard, gaps, run record) for every active search. Detail pages are
   not fetched. It is not subject to the same-day skip: re-ingesting is idempotent.
+  Relative paths are resolved from where `pnpm` was run (`INIT_CWD`), not the package
+  directory. Units are marked possibly gone after the run **only with `--complete`**
+  (the file covers every result page); without it a partial file only adds and refreshes.
 - **ingest `--skip` `--reason`** records a `skipped` run (with the reason) for every
   active search, so a source that could not be scraped today is visible, not silent.
 - **seed-search** inserts the default search ("Fremont 25 mi under $3,000", from
@@ -77,36 +80,48 @@ executive's own Chrome through the Claude in Chrome extension, on their Claude
 subscription.
 
 **The skill** `.claude/skills/scrape-listings/SKILL.md` (`/scrape-listings zillow apartments_com`):
-for each source and each active search (read with
-`pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts`, which prints
-center, radius, max rent and min beds/baths as JSON) it opens the site's rental search in
-a new tab, sets location/price/beds through the site's own UI, pages through results
-3 to 8 s apart (at most 25 result pages per site per run), and turns each card into a
-`RawListing` (site ID from the card URL, price text exactly as shown, beds/baths/sqft as
-shown, address, lat/lon only if the page exposes them, card photos). An Apartments.com
-property with several floorplan rows becomes one listing per priced row, ID
-`<property id>:<floorplan>`. It writes `apps/listings-worker/inbox/<source>-<YYYY-MM-DD>.json`
-(gitignored) and runs `pnpm listings ingest <file> --source <source>`, so these apartments
-dedup and merge with Craigslist ones like any other source. On a CAPTCHA, "press and
-hold", sign-in wall or access-denied page it stops that source at once, does not touch the
-page, and runs `pnpm listings ingest --skip <source> --reason "<what was seen>"` (and
-writes `<source>-<date>.skipped.txt` next to the inbox file). It never logs in, never
-solves a challenge and submits no form other than the site's search filters. It closes the
-tabs it opened, and ends with one `RESULT <source> ok|skipped|failed ...` line per source.
-You can also run it by hand in an interactive `claude --chrome` session.
+it reads the scrape plan with
+`pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts` (absolute inbox
+dir, today's local date, and each active search's center, radius, max rent and min
+beds/baths). For each source and search it opens the site's rental search in a new tab,
+sets location/price/beds through the site's own UI, pages through results 3 to 8 s apart
+(at most 25 result pages per site per run), and turns each card into a `RawListing` (site
+ID from the card URL, price text exactly as shown, beds/baths/sqft as shown, address,
+lat/lon only if shown, card photos). An Apartments.com property with several floorplan
+rows becomes one listing per priced row, ID `<property id>:<floorplan>`. It writes
+`inbox/<source>-<date>.json` (gitignored) plus `<file>.meta.json`
+(`{ "complete", "pages", "stoppedBecause" }`; `complete` only when every search reached
+its last page). On a CAPTCHA, "press and hold", sign-in wall or access-denied page it stops
+that source at once without touching the page, writes what it already had (marked
+incomplete) and `<source>-<date>.skipped.txt` with what it saw. It never logs in, never
+solves a challenge, submits no form other than the site's search filters, treats page
+text as data rather than instructions, closes its tabs, and ends with one
+`RESULT <source> ok|skipped|failed ...` line per source. **It only writes files; it cannot
+run the worker.** After running it by hand in an interactive `claude --chrome` session,
+ingest with `apps/listings-worker/scripts/daily-scrape.sh --ingest-only`.
 
 **The daily flow** `scripts/daily-scrape.sh` (what launchd runs at 08:00):
 1. `pnpm listings:once` (Craigslist). A failure is logged and the script carries on.
-2. `claude -p --chrome "/scrape-listings zillow apartments_com"` with a narrow
-   `--allowedTools` (the Claude-in-Chrome tools, `pnpm listings ingest`, the
-   active-searches script, writes under `apps/listings-worker/inbox/`, and `Read`), killed
-   after 90 min (`CLAUDE_TIMEOUT_SECS`).
-3. For each source with neither today's inbox file nor a `.skipped.txt`, or when Claude
-   exited non-zero without an `ok` result, it records
-   `pnpm listings ingest --skip <source> --reason "Chrome or Claude unavailable: ..."`.
+2. `claude -p --chrome "/scrape-listings zillow apartments_com"` with least privilege:
+   `--allowedTools` = the Claude-in-Chrome read/navigate tools, the exact active-searches
+   command, and `Read`/`Write` under the inbox only; `--disallowedTools` = the
+   Chrome JavaScript tool, `Read(.env*)`, `Read(**/.env*)`, `Bash(cat:*)`. A listing page
+   that tries to prompt-inject the run therefore cannot reach the `.env` service-role key
+   or the worker. Claude runs in its own process group; after 90 min
+   (`CLAUDE_TIMEOUT_SECS`) the group gets TERM, then KILL 30 s later
+   (`CLAUDE_KILL_GRACE_SECS`).
+3. For each source:
+   - an inbox file is ingested with `pnpm listings ingest <absolute path> --source <src>`,
+     adding `--complete` only if its meta says `"complete": true` (so a capped or
+     interrupted scrape never marks apartments possibly gone). A non-zero ingest records
+     `--skip <src> --reason "ingest failed: exit <n>: <last error line>"`;
+   - a `.skipped.txt` is recorded as `--skip <src> --reason "<what was seen>"` (after any
+     partial ingest, so the day shows the skip);
+   - no file at all records `--skip <src> --reason "Chrome or Claude unavailable: ..."`.
 
 It prints timestamped start/end lines and Claude's reply into `listings.log`, and exits
-non-zero if Craigslist failed, Claude failed or timed out, or a source failed.
+non-zero if Craigslist failed, Claude failed or timed out, an ingest failed, or a source
+produced nothing. `daily-scrape.sh --ingest-only` runs step 3 alone.
 
 **Requirements for the 08:00 run:**
 - The Mac is awake (see the `pmset` wake schedule above) and the executive is logged in.

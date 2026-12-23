@@ -63,8 +63,12 @@ describe("parseArgs", () => {
       file: "f.json",
       source: "zillow",
       force: false,
+      complete: false,
       deadlineMinutes: 360,
     });
+    expect(
+      parseArgs(["ingest", "f.json", "--source", "zillow", "--complete"]),
+    ).toMatchObject({ kind: "ingest", complete: true });
     expect(
       parseArgs(["ingest", "--skip", "zillow", "--reason", "blocked"]),
     ).toEqual({
@@ -82,6 +86,8 @@ describe("parseArgs", () => {
     [["ingest", "--source", "zillow"]],
     [["ingest", "--skip", "zillow"]],
     [["ingest", "f.json", "--source", "zillow", "--wat"]],
+    [["once", "--complete"]],
+    [["ingest", "--skip", "zillow", "--reason", "x", "--complete"]],
   ])("rejects %j", (argv) => {
     expect(() => parseArgs(argv)).toThrow(UsageError);
   });
@@ -161,6 +167,7 @@ describe("execute ingest file", () => {
     file: "f.json",
     source: "zillow",
     force: false,
+    complete: false,
     deadlineMinutes: 360,
   } as const;
   const z = (o = {}) => rawListing({ source: "zillow", ...o });

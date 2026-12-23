@@ -189,7 +189,7 @@ export async function runSource(
   adapter: SourceAdapter,
   search: SearchWithId,
   ctx: Omit<IngestContext, "search">,
-  opts: { details?: boolean } = {},
+  opts: { details?: boolean; markStale?: boolean } = {},
 ): Promise<RunCounts> {
   const { repo } = ctx;
   const ictx: IngestContext = { ...ctx, search };
@@ -243,9 +243,11 @@ export async function runSource(
   }
 
   await repo.finishRun(runId, "ok", counts);
-  await repo.markStale(
-    adapter.source,
-    new Date(now().getTime() - STALE_AFTER_MS),
-  );
+  // A partial scrape (page cap, challenge mid-way) must never retire what it did not see.
+  if (opts.markStale ?? true)
+    await repo.markStale(
+      adapter.source,
+      new Date(now().getTime() - STALE_AFTER_MS),
+    );
   return counts;
 }

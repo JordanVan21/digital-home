@@ -1,5 +1,6 @@
 /**
- * Print the active searches as JSON for the scrape-listings skill:
+ * Print the scrape plan as JSON for the scrape-listings skill (absolute inbox dir,
+ * today's local date and the active searches):
  *   pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts
  * Read-only. Loads the repo-root .env itself (the exact command above is what the
  * skill's --allowedTools permits, so it cannot carry --env-file).
@@ -7,8 +8,8 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
-import { toScrapeSearches } from "../src/activeSearches.js";
-import { createSupabaseRepository } from "../src/repository.js";
+import { scrapePlan } from "../src/activeSearches.js";
+import { createSupabaseRepository, localRunDate } from "../src/repository.js";
 
 const envFile = fileURLToPath(new URL("../../../.env", import.meta.url));
 if (!process.env.SUPABASE_URL && existsSync(envFile))
@@ -24,4 +25,7 @@ if (!url || !key) {
 }
 const db = createClient(url, key, { auth: { persistSession: false } });
 const searches = await createSupabaseRepository(db).activeSearches();
-console.log(JSON.stringify(toScrapeSearches(searches), null, 2));
+const inboxDir = fileURLToPath(new URL("../inbox", import.meta.url));
+console.log(
+  JSON.stringify(scrapePlan(searches, { inboxDir, today: localRunDate() }), null, 2),
+);

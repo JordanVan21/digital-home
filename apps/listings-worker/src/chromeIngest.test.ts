@@ -58,9 +58,19 @@ function setup() {
     readFile: async (p) => JSON.stringify(files[p]),
     now: ctx.now,
   };
-  const ingest = (source: "craigslist" | "zillow" | "apartments_com") =>
+  const ingest = (
+    source: "craigslist" | "zillow" | "apartments_com",
+    complete = false,
+  ) =>
     execute(
-      { kind: "ingest", file: `${source}.json`, source, force: false, deadlineMinutes: 5 },
+      {
+        kind: "ingest",
+        file: `${source}.json`,
+        source,
+        force: false,
+        complete,
+        deadlineMinutes: 5,
+      },
       deps,
     );
   return { repo: ctx.repo, ingest };
@@ -118,6 +128,16 @@ describe("Claude-in-Chrome inbox fixtures", () => {
     // A price range is the lowest figure, flagged as "from".
     const a1 = state.postings.find((p) => p.sourceListingId === "k3x9mzq:A1")!;
     expect(a1.flags).toContain("price_from");
+  });
+
+  it("a file ingest marks stale only when the scrape was complete", async () => {
+    const partial = setup();
+    expect((await partial.ingest("zillow")).rows[0]!.status).toBe("ok");
+    expect(partial.repo.inspect().staleCalls).toEqual([]);
+
+    const complete = setup();
+    expect((await complete.ingest("zillow", true)).rows[0]!.status).toBe("ok");
+    expect(complete.repo.inspect().staleCalls).toHaveLength(1);
   });
 
   it("re-ingesting the same inbox file is idempotent", async () => {

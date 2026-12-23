@@ -1,15 +1,15 @@
 // Listings worker CLI.
 //   pnpm listings:once                          every active search x traditional source, once
 //   pnpm listings:once --force                  ... even if a source already ran ok today
-//   pnpm listings ingest <file.json> --source <src>
+//   pnpm listings ingest <file.json> --source <src> [--complete]   (relative paths: from where pnpm ran)
 //   pnpm listings ingest --skip <src> --reason "<text>"
 // Runs on the Mac with the service-role key (never in a client). See README.md.
-import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { geocode } from "./geocode";
 import { stamp, trimLog } from "./logs";
+import { readInputFile } from "./inputFile";
 import { hashPhotoUrl } from "./photoHash";
 import { createSupabaseRepository } from "./repository";
 import { UsageError, execute, formatTable, parseArgs } from "./run";
@@ -56,7 +56,7 @@ try {
     adapters: [craigslistAdapter],
     geocode,
     hashPhoto: hashPhotoUrl,
-    readFile: (p) => readFile(p, "utf8"),
+    readFile: readInputFile,
   });
   console.log(rows.length ? formatTable(rows) : "No active searches.");
   finish(exitCode);

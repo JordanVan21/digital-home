@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { citySlug, toScrapeSearches } from "./activeSearches";
+import { citySlug, scrapePlan, toScrapeSearches } from "./activeSearches";
 import { SEARCH } from "./ingest.test-helpers";
 
 describe("toScrapeSearches", () => {
@@ -30,6 +30,20 @@ describe("toScrapeSearches", () => {
   it("is JSON-serialisable", () => {
     const out = toScrapeSearches([SEARCH]);
     expect(JSON.parse(JSON.stringify(out))).toEqual(out);
+  });
+});
+
+describe("scrapePlan", () => {
+  it("carries the absolute inbox dir and today's date with the searches", () => {
+    const plan = scrapePlan([SEARCH], {
+      inboxDir: "/repo/apps/listings-worker/inbox",
+      today: "2026-12-22",
+    });
+    expect(plan).toEqual({
+      inboxDir: "/repo/apps/listings-worker/inbox",
+      today: "2026-12-22",
+      searches: toScrapeSearches([SEARCH]),
+    });
   });
 });
 
