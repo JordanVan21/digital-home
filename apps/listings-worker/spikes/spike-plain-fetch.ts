@@ -1,4 +1,10 @@
 /**
+ * NOTE: unmaintained one-off. Not in package.json deps or tsconfig (spikes/ is excluded
+ * from typecheck). Run from apps/listings-worker with `npx tsx spikes/<file>`; it relies
+ * on the root-hoisted Playwright install (@playwright/test) and, if the pinned headless
+ * shell is not cached, HOUSE_BROWSER_EXECUTABLE.
+ */
+/**
  * SPIKE (AGE-15, Task 13) - throwaway. Plain politeFetch of Zillow / Apartments.com
  * rental search pages. Prints status, final URL, size and listing-data markers only;
  * writes the HTML only if SPIKE_SAVE_DIR is set (point it outside the repo). Usage: tsx spikes/spike-plain-fetch.ts <url> [<url>...]

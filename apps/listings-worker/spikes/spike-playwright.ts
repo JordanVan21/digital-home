@@ -1,4 +1,10 @@
 /**
+ * NOTE: unmaintained one-off. Not in package.json deps or tsconfig (spikes/ is excluded
+ * from typecheck). Run from apps/listings-worker with `npx tsx spikes/<file>`; it relies
+ * on the root-hoisted Playwright install (@playwright/test) and, if the pinned headless
+ * shell is not cached, HOUSE_BROWSER_EXECUTABLE.
+ */
+/**
  * SPIKE (AGE-15, Task 13) - throwaway. Headless Playwright (Chromium headless shell,
  * persistent profile, honest default UA, no stealth/evasion) loading rental search pages
  * >= 3 s apart. Stops at the first block/captcha page. HTML is never saved.

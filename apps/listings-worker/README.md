@@ -72,36 +72,59 @@ Logs: `~/Library/Logs/digital-home/listings.log` (stdout: ISO-timestamped start 
 ## Zillow and Apartments.com (AGE-15 spike, 2026-12-22)
 
 Question: can the executive's search (rentals within 25 miles of Fremont, CA, max
-$3,000/month) be scraped with traditional code, or does it need the Claude-in-Chrome path?
+$3,000/month) be scraped with traditional code, or does it need Claude in Chrome?
 Spike scripts: `spikes/spike-plain-fetch.ts` (plain `politeFetch`) and
 `spikes/spike-playwright.ts` (headless Playwright, persistent profile, default headless
-Chromium, no stealth plugins). Not part of the worker or typecheck. No HTML is committed.
+Chromium, no stealth). They are unmaintained one-offs, outside the worker and typecheck.
+No HTML is committed.
 
-Search URLs used: Zillow `https://www.zillow.com/fremont-ca/rentals/` (price/map-bounds
-filters go in a `searchQueryState` query param); Apartments.com
-`https://www.apartments.com/fremont-ca/max-3000/`.
+URLs tried: Zillow `https://www.zillow.com/fremont-ca/rentals/` (no price filter and no
+radius or map bounds were applied) and Apartments.com
+`https://www.apartments.com/fremont-ca/max-3000/` (never seen on a loaded page, so the
+URL form is unvalidated).
 
-| Site | Method | Outcome | Evidence |
-| --- | --- | --- | --- |
-| Zillow | plain `politeFetch` | Blocked (one fluke 200, not reproducible) | The very first request returned 200 with ~660 KB and `__NEXT_DATA__`/`searchResults`. Every later request (3 more via `politeFetch`, 1 via curl) returned **403**, 586 B, a PerimeterX (`px-captcha`, appId `PXHYx10rg3`) "Access to this page has been denied" page. |
-| Zillow | headless Playwright, persistent profile | Blocked | 403, title "Access to this page has been denied" (PerimeterX captcha page, 9.5 KB), no `__NEXT_DATA__`. Stopped. |
-| Apartments.com | plain `politeFetch` | Blocked | 403, 406 B, "Access Denied" (Akamai edge block), first request. Stopped. |
-| Apartments.com | headless Playwright, persistent profile | Blocked | 403, title "Access Denied" (Akamai), 314 B. Stopped. |
+### What was tried, in order
 
-Per the scraping rules we stopped at the first block per site and method: no CAPTCHA
-solving, no stealth plugins, no header or fingerprint spoofing, no headed mode (it would
-open a window on the executive's Mac), and so no 20-page durability run and no data-quality
-numbers (listings per page, lat/lon, price, beds, baths, photos); nothing worked to measure.
+Zillow (7 requests in total):
+1. Plain `politeFetch`, one request: **200**, ~660 KB, `__NEXT_DATA__` and `searchResults`
+   present. Listing data was not inspected further.
+2. One `curl` straight after (seconds later, outside `politeFetch`): **403**, PerimeterX
+   `px-captcha` page.
+3. Three more plain requests, each a separate process, about 0.4 s apart (so `politeFetch`
+   spacing did not apply): all **403**, 586 B, PerimeterX. These went out after the first
+   403, which breaks the stop-on-block rule.
+4. One headless Playwright load: **403**, "Access to this page has been denied" (9.5 KB).
+   Stopped.
 
-The one Zillow 200 is not a basis for an adapter. It shows the data would be in
-`__NEXT_DATA__` if a request got through, but PerimeterX scores each request and the
-default-fingerprint clients we are allowed to use are denied.
+Apartments.com (2 requests in total):
+1. One plain `politeFetch`: **403**, 406 B, Akamai "Access Denied".
+2. One headless Playwright load: **403**, "Access Denied". Stopped.
 
-**Recommendation: Claude in Chrome for both Zillow and Apartments.com.** A real, signed-in
-Chrome session at human pace is the only path that does not require evasion. Do not file
-traditional-adapter issues for either site. Revisit only if a site publishes an API or
-feed we may use.
+### What this does and does not show
 
-Spike hygiene note: the three back-to-back plain Zillow retries were separate processes, so
-`politeFetch`'s per-host spacing did not apply across them (roughly 0.4 s apart). Total
-requests per site were under ten.
+- Apartments.com: a single plain request and a single headless load were both denied at
+  the first try. That is a clean result for "no traditional method without evasion".
+- Zillow: the plain-fetch verdict is **confounded**. The retries in steps 2 and 3 were
+  rapid and may themselves have triggered PerimeterX, so this does not show that a
+  *polite* plain fetch fails. The first request succeeding is a data point against a
+  blanket "always blocked". The headless Playwright 403 came after those requests from the
+  same IP, so it is also not a clean test.
+- Not tried: Claude in Chrome (a real Chrome session), any headed browser, any filtered
+  Zillow search URL, any validated Apartments.com URL. No 20-page durability run and no
+  data-quality numbers (listings per page, lat/lon, price, beds, baths, photos) exist.
+- Total requests per site were under ten. No evasion, no CAPTCHA solving, no headed mode.
+
+### Recommendation
+
+**Claude in Chrome (to be validated in AGE-16)** for both sites. This is a recommendation
+by elimination: no traditional method worked without evasion, which we will not do. It is
+unverified that Chrome works; AGE-16 will prove or disprove it. Do not file adapter issues
+yet.
+
+Follow-ups:
+- AGE-16: validate Claude in Chrome on both sites, including a Zillow URL with the price
+  filter and radius or map bounds, and the Apartments.com URL form.
+- Open question for Zillow: re-test a slow, cooled-down plain fetch (for example 5
+  requests 30 s apart after 24 h without traffic), since the first request returned 200
+  with `__NEXT_DATA__`. If it holds, a traditional adapter would parse
+  `__NEXT_DATA__` search results.
