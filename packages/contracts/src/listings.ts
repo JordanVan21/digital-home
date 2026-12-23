@@ -1,0 +1,95 @@
+import { z } from "zod";
+
+/** Where a listing was scraped from. "fixture" is for recorded test data. */
+export const LISTING_SOURCES = [
+  "craigslist",
+  "zillow",
+  "apartments_com",
+  "fixture",
+] as const;
+export const ListingSourceSchema = z.enum(LISTING_SOURCES);
+export type ListingSource = z.infer<typeof ListingSourceSchema>;
+
+/** Data-quality flags. A listing with a flag is kept, never dropped. */
+export const LISTING_FLAGS = [
+  "price_unknown",
+  "price_from",
+  "not_monthly",
+  "location_unknown",
+  "beds_unknown",
+  "baths_unknown",
+] as const;
+export const ListingFlagSchema = z.enum(LISTING_FLAGS);
+export type ListingFlag = z.infer<typeof ListingFlagSchema>;
+
+export const LatLonSchema = z.object({
+  lat: z.number().finite().min(-90).max(90),
+  lon: z.number().finite().min(-180).max(180),
+});
+export type LatLon = z.infer<typeof LatLonSchema>;
+
+export const SearchCriteriaSchema = z.object({
+  center: LatLonSchema.extend({ label: z.string().min(1) }),
+  radiusMiles: z.number().finite().positive(),
+  maxRentCents: z.number().int().positive(),
+  minBeds: z.number().nonnegative().optional(),
+  minBaths: z.number().nonnegative().optional(),
+});
+export type SearchCriteria = z.infer<typeof SearchCriteriaSchema>;
+
+/** The search the app starts with: Fremont, CA, 25 miles, up to $3,000/month. */
+export const DEFAULT_SEARCH: SearchCriteria = {
+  center: { lat: 37.5485, lon: -121.9886, label: "Fremont, CA" },
+  radiusMiles: 25,
+  maxRentCents: 300000,
+};
+
+/** Untrusted scraped output, validated at the adapter boundary. */
+export const RawListingSchema = z.object({
+  source: ListingSourceSchema,
+  sourceListingId: z.string().min(1),
+  url: z.string().url(),
+  title: z.string(),
+  priceText: z.string().nullable().optional(),
+  beds: z.union([z.number(), z.string()]).nullable().optional(),
+  baths: z.union([z.number(), z.string()]).nullable().optional(),
+  sqft: z.union([z.number(), z.string()]).nullable().optional(),
+  address: z
+    .object({
+      street: z.string().nullable().optional(),
+      unit: z.string().nullable().optional(),
+      city: z.string().nullable().optional(),
+      region: z.string().nullable().optional(),
+      postal: z.string().nullable().optional(),
+    })
+    .optional(),
+  lat: z.number().nullable().optional(),
+  lon: z.number().nullable().optional(),
+  photos: z.array(z.string()).default([]),
+  postedAt: z.string().nullable().optional(),
+  raw: z.unknown().optional(),
+});
+export type RawListing = z.infer<typeof RawListingSchema>;
+
+/** Cleaned listing after normalisation. Missing data is null plus a flag. */
+export const NormalizedPostingSchema = z.object({
+  source: ListingSourceSchema,
+  sourceListingId: z.string().min(1),
+  url: z.string().url(),
+  title: z.string(),
+  priceCents: z.number().int().nonnegative().nullable(),
+  beds: z.number().nonnegative().nullable(),
+  baths: z.number().nonnegative().nullable(),
+  sqft: z.number().nonnegative().nullable(),
+  street: z.string().nullable(),
+  unit: z.string().nullable(),
+  city: z.string().nullable(),
+  region: z.string().nullable(),
+  postal: z.string().nullable(),
+  location: LatLonSchema.nullable(),
+  photos: z.array(z.string()),
+  postedAt: z.string().nullable(),
+  flags: z.array(ListingFlagSchema),
+  raw: z.unknown(),
+});
+export type NormalizedPosting = z.infer<typeof NormalizedPostingSchema>;
