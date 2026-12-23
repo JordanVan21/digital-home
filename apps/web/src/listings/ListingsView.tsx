@@ -9,7 +9,8 @@ import { saveDecision } from "./saveQueue";
 import { Shortlist } from "./Shortlist";
 import { SearchEditor, SearchForm } from "./SearchEditor";
 import { RunStatus, useRuns } from "./RunSummary";
-import { ErrorPanel, Toast } from "./ui";
+import { ErrorPanel, IncludeRoomsSwitch, Toast } from "./ui";
+import { useIncludeRooms } from "./useIncludeRooms";
 import "./listings.css";
 
 type Tab = "review" | "shortlist";
@@ -104,7 +105,7 @@ function SignedIn() {
       header={header}
       onSearchSaved={async () => {
         await load();
-        setToast("Search saved. Changes apply from the next daily check.");
+        setToast("Search saved. Price changes apply now; location and distance from the next daily check.");
       }}
       toast={toast}
       setToast={setToast}
@@ -141,17 +142,18 @@ function Main({
   };
   const [left, setLeft] = useState<number | null>(null);
   const [liked, setLiked] = useState<number | null>(null);
+  const [includeRooms, setIncludeRooms] = useIncludeRooms();
   const deck = useRef<DeckHandle>(null);
   const { runs, failed, reload, refreshIfOld } = useRuns(search.id);
   useEffect(() => {
     let live = true;
-    listUnits(search.id, { decision: "like" }, { limit: 1 })
+    listUnits(search.id, { decision: "like", ...(includeRooms ? { includeRooms } : {}) }, { limit: 1 })
       .then((p) => live && setLiked(p.total))
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [search.id]);
+  }, [search.id, includeRooms]);
   const likedDelta = useCallback(
     (d: number) => setLiked((n) => (n === null ? n : Math.max(0, n + d))),
     [],
@@ -208,12 +210,16 @@ function Main({
       )}
       <main className="listings-content">
         <div hidden={tab !== "review"} role="tabpanel" aria-label="Review">
+          <div className="deck-filters">
+            <IncludeRoomsSwitch on={includeRooms} onChange={setIncludeRooms} />
+          </div>
           <ReviewDeck
             ref={deck}
             searchId={search.id}
             centerLabel={search.center.label}
             active={tab === "review"}
             likedCount={liked}
+            includeRooms={includeRooms}
             runs={runs}
             runsFailed={failed}
             reloadRuns={() => void reload()}
@@ -230,6 +236,8 @@ function Main({
               searchId={search.id}
               centerLabel={search.center.label}
               likedTotal={liked}
+              includeRooms={includeRooms}
+              onIncludeRooms={setIncludeRooms}
               onToast={setToast}
               onLikedDelta={likedDelta}
               onReviewAgain={reviewAgain}

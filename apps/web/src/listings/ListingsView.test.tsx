@@ -40,7 +40,22 @@ const search = {
   maxRentCents: 300000,
 };
 
+/** jsdom here has no usable localStorage; a small in-memory one stands in. */
+function stubStorage() {
+  const m = new Map<string, string>();
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => void m.set(k, v),
+      removeItem: (k: string) => void m.delete(k),
+      clear: () => m.clear(),
+    },
+  });
+}
+
 beforeEach(() => {
+  stubStorage();
   history.replaceState(null, "", "/?listings");
   h.session = { user: { id: "me", email: "me@example.com" } };
   h.listMySearches.mockResolvedValue([search]);
@@ -141,6 +156,60 @@ describe("ListingsView", () => {
       ),
     );
     await waitFor(() => expect(dialog.isConnected).toBe(false));
-    expect(await screen.findByText("Search saved. Changes apply from the next daily check.")).toBeTruthy();
+    expect(await screen.findByText("Search saved. Price changes apply now; location and distance from the next daily check.")).toBeTruthy();
+  });
+  it("tells the truth about when search changes apply (AGE-28)", async () => {
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    fireEvent.click(screen.getByRole("button", { name: /^Edit search/ }));
+    expect(
+      screen.getByText(
+        "Price changes apply right away. Location and distance changes apply at the next daily check.",
+      ),
+    ).toBeTruthy();
+  });
+  it("Include rooms: off by default, remembered, reloads the deck and shortlist from the start (AGE-27)", async () => {
+    window.localStorage.removeItem("listings.includeRooms");
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    const sw = () => screen.getAllByRole("switch", { name: "Include rooms" })[0];
+    expect(sw().getAttribute("aria-checked")).toBe("false");
+    expect(h.listUnits).not.toHaveBeenCalledWith("s1", expect.objectContaining({ includeRooms: true }), expect.anything());
+    h.listUnits.mockClear();
+    fireEvent.click(sw());
+    await waitFor(() =>
+      expect(h.listUnits).toHaveBeenCalledWith(
+        "s1",
+        { decision: "unreviewed", includeRooms: true },
+        { limit: 50 },
+      ),
+    );
+    expect(window.localStorage.getItem("listings.includeRooms")).toBe("1");
+    // The shortlist asks for rooms too.
+    fireEvent.click(screen.getByRole("tab", { name: /Shortlist/ }));
+    await waitFor(() =>
+      expect(h.listUnits).toHaveBeenCalledWith("s1", { decision: "like", includeRooms: true }, { limit: 50 }),
+    );
+    cleanup();
+    // A new visit remembers it.
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    expect(sw().getAttribute("aria-checked")).toBe("true");
+    window.localStorage.removeItem("listings.includeRooms");
+  });
+  it("still works when browser storage is blocked", async () => {
+    const blocked = () => {
+      throw new Error("blocked");
+    };
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      value: { getItem: blocked, setItem: blocked, removeItem: blocked },
+    });
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    const sw = screen.getAllByRole("switch", { name: "Include rooms" })[0];
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw);
+    expect(sw.getAttribute("aria-checked")).toBe("true");
   });
 });

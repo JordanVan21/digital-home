@@ -12,7 +12,7 @@ import {
   sortedAds,
   sourceLabel,
 } from "./format";
-import { BuildButton, Chips, EmptyPanel } from "./ui";
+import { BuildButton, Chips, EmptyPanel, IncludeRoomsSwitch, RoomBadge } from "./ui";
 
 export type Filters = { city: string; maxPriceCents?: number; maxMiles?: number };
 const NO_FILTERS: Filters = { city: "" };
@@ -32,6 +32,7 @@ function useSection(
   decision: "like" | "pass",
   filters: Filters,
   enabled: boolean,
+  includeRooms: boolean,
 ) {
   const [s, setS] = useState<Section>({ units: [], total: 0, cursor: null, status: "loading" });
   const busy = useRef(false);
@@ -41,6 +42,7 @@ function useSection(
     ...(filters.city ? { city: filters.city } : {}),
     ...(filters.maxPriceCents ? { maxPriceCents: filters.maxPriceCents } : {}),
     ...(filters.maxMiles ? { maxMiles: filters.maxMiles } : {}),
+    ...(includeRooms ? { includeRooms: true } : {}),
   };
   const key = JSON.stringify(f);
   const load = useCallback(async () => {
@@ -172,6 +174,7 @@ function Card({
             onError={() => setFailed(true)}
           />
         )}
+        {card.kind === "room" && <RoomBadge />}
         {card.status === "possibly_gone" && (
           <span className="gone-badge" title="None of its ads have been seen for 3 days.">
             Possibly no longer listed
@@ -329,6 +332,8 @@ export function Shortlist({
   searchId,
   centerLabel,
   likedTotal,
+  includeRooms,
+  onIncludeRooms,
   onToast,
   onLikedDelta,
   onReviewAgain,
@@ -337,6 +342,8 @@ export function Shortlist({
   searchId: string;
   centerLabel: string;
   likedTotal: number | null;
+  includeRooms: boolean;
+  onIncludeRooms: (on: boolean) => void;
   onToast: (msg: string) => void;
   onLikedDelta: (d: number) => void;
   onReviewAgain: (card: UnitCard) => void;
@@ -344,8 +351,8 @@ export function Shortlist({
 }) {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [showPassed, setShowPassed] = useState(false);
-  const liked = useSection(searchId, "like", filters, true);
-  const passed = useSection(searchId, "pass", filters, showPassed);
+  const liked = useSection(searchId, "like", filters, true, includeRooms);
+  const passed = useSection(searchId, "pass", filters, showPassed, includeRooms);
   const filtered = Boolean(filters.city || filters.maxPriceCents || filters.maxMiles);
   const change = useCallback(
     async (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => {
@@ -443,6 +450,7 @@ export function Shortlist({
           </span>
           Show passed
         </button>
+        <IncludeRoomsSwitch on={includeRooms} onChange={onIncludeRooms} />
         <span className="short-count muted">{countText}</span>
       </div>
 

@@ -551,3 +551,166 @@ describe("load more failures", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("left to review count (AGE-28)", () => {
+  it("doesn't drift when a batch loads while saves are still in flight", async () => {
+    const cursor = { sort: "k", id: "u12" };
+    let batch!: (v: unknown) => void;
+    data.listUnits
+      .mockResolvedValueOnce({ units: cards(12), total: 100, nextCursor: cursor })
+      .mockImplementationOnce(() => new Promise((r) => (batch = r)))
+      // The refill after the batch (queue still low) finds nothing more to ask for.
+      .mockResolvedValue({ units: [], total: 95, nextCursor: null });
+    const saves: Array<() => void> = [];
+    data.setDecision.mockImplementation(() => new Promise<void>((r) => saves.push(r)));
+    setup();
+    await screen.findByText("1 Elm Ave");
+    expect(screen.getByText("100 left to review")).toBeTruthy();
+    // Two decisions bring the queue to 10 and start the next batch.
+    key("l");
+    key("x");
+    await waitFor(() => expect(data.listUnits).toHaveBeenCalledTimes(2));
+    // Three more while that batch is loading; none of the five has reached the server.
+    key("x");
+    key("l");
+    key("x");
+    expect(screen.getByText("95 left to review")).toBeTruthy();
+    // The server answered before any of those saves landed: it still says 100.
+    await act(async () => {
+      batch({ units: cards(40, 13), total: 100, nextCursor: null });
+    });
+    expect(screen.getByText("95 left to review")).toBeTruthy();
+    // Saves land afterwards; the count stays put.
+    await act(async () => {
+      saves.splice(0).forEach((done) => done());
+      await settled();
+    });
+    expect(screen.getByText("95 left to review")).toBeTruthy();
+    key("x");
+    expect(screen.getByText("94 left to review")).toBeTruthy();
+  });
+
+  it("subtracts nothing twice once the server has seen the decisions", async () => {
+    const cursor = { sort: "k", id: "u14" };
+    data.listUnits
+      .mockResolvedValueOnce({ units: cards(14), total: 100, nextCursor: cursor })
+      // Fetched after three saves landed (the fourth was still on its way): 97.
+      .mockResolvedValueOnce({ units: cards(30, 15), total: 97, nextCursor: cursor })
+      .mockResolvedValue({ units: [], total: 90, nextCursor: null });
+    setup();
+    await screen.findByText("1 Elm Ave");
+    for (const k of ["l", "x", "x"]) {
+      key(k);
+      await act(() => settled());
+    }
+    key("x");
+    await waitFor(() => expect(data.listUnits).toHaveBeenCalledTimes(2));
+    await act(() => settled());
+    // 97 left on the server, less the one decision it hadn't been sent yet.
+    await screen.findByText("96 left to review");
+    key("x");
+    expect(screen.getByText("95 left to review")).toBeTruthy();
+  });
+  it("counts an undo that the server hasn't been told about yet", async () => {
+    data.listUnits.mockResolvedValue({ units: cards(12), total: 100, nextCursor: null });
+    setup();
+    await screen.findByText("1 Elm Ave");
+    key("x");
+    key("x");
+    expect(screen.getByText("98 left to review")).toBeTruthy();
+    key("u");
+    expect(screen.getByText("99 left to review")).toBeTruthy();
+  });
+});
+
+describe("New today (AGE-28)", () => {
+  const run = (over = {}) => ({
+    source: "craigslist",
+    status: "ok",
+    runDate: "2026-12-22",
+    startedAt: "2026-12-22T16:00:00Z",
+    counts: null,
+    error: null,
+    ...over,
+  });
+  const seen = (iso: string) => {
+    data.listUnits.mockResolvedValue({
+      units: [makeCard({ id: "n1", street: "7 Pine St", firstSeenAt: iso })],
+      total: 1,
+      nextCursor: null,
+    });
+  };
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-22T20:00:00Z") });
+  });
+  const ready = async (runs: unknown[]) => {
+    setup({ runs: runs as never });
+    // Fake Date breaks Testing Library's polling, so let the load settle by hand.
+    for (let i = 0; i < 5; i++) await act(async () => Promise.resolve());
+    expect(screen.getByText("7 Pine St")).toBeTruthy();
+  };
+  it("shows it for an apartment first seen since the latest ok run began", async () => {
+    seen("2026-12-22T16:30:00Z");
+    await ready([run()]);
+    expect(screen.getByText("New today")).toBeTruthy();
+  });
+  it("says Found today for one an earlier, interrupted attempt created", async () => {
+    seen("2026-12-22T14:00:00Z");
+    await ready([run()]);
+    expect(screen.queryByText("New today")).toBeNull();
+    expect(screen.getByText("Found today")).toBeTruthy();
+  });
+  it("shows no New today when the latest Craigslist attempt wasn't ok", async () => {
+    seen("2026-12-22T16:30:00Z");
+    await ready([run({ status: "running" })]);
+    expect(screen.queryByText("New today")).toBeNull();
+  });
+});
+
+describe("rooms (AGE-27)", () => {
+  it("badges rooms and not apartments", async () => {
+    data.listUnits.mockResolvedValue({
+      units: [
+        makeCard({ id: "r1", street: "5 Cedar Ct", kind: "room" }),
+        makeCard({ id: "a1", street: "6 Cedar Ct" }),
+      ],
+      total: 2,
+      nextCursor: null,
+    });
+    setup({ includeRooms: true });
+    await screen.findByText("5 Cedar Ct");
+    expect(screen.getByText("Room in a shared home")).toBeTruthy();
+    key("x");
+    await screen.findByText("6 Cedar Ct");
+    expect(screen.queryByText("Room in a shared home")).toBeNull();
+  });
+  it("reloads from the start, without the old cursor, when the toggle changes", async () => {
+    const cursor = { sort: "k", id: "u50" };
+    data.listUnits.mockResolvedValue({ units: cards(60), total: 200, nextCursor: cursor });
+    const props = {
+      searchId: "s1",
+      centerLabel: "Fremont, CA",
+      active: true,
+      likedCount: 0,
+      runs: [],
+      runsFailed: false,
+      reloadRuns: vi.fn(),
+      onLeft: vi.fn(),
+      onLikedDelta: vi.fn(),
+      onToast: vi.fn(),
+      announce: vi.fn(),
+      onSeeShortlist: vi.fn(),
+    };
+    const view = render(<ReviewDeck {...props} includeRooms={false} />);
+    await screen.findByText("1 Elm Ave");
+    view.rerender(<ReviewDeck {...props} includeRooms />);
+    await waitFor(() =>
+      expect(data.listUnits).toHaveBeenLastCalledWith(
+        "s1",
+        { decision: "unreviewed", includeRooms: true },
+        { limit: 50 },
+      ),
+    );
+    await screen.findByText("1 Elm Ave");
+  });
+});

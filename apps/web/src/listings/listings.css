@@ -301,6 +301,25 @@
   color: var(--contrast-ink);
   backdrop-filter: blur(10px);
 }
+.room-badge {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--contrast-fill);
+  color: var(--contrast-ink);
+  backdrop-filter: blur(10px);
+}
+.deck-filters {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+.deck-filters .switch {
+  margin-left: 0;
+}
 .photo-counter {
   position: absolute;
   right: 14px;
@@ -1004,10 +1023,20 @@
   .search-summary span {
     display: none;
   }
+  .listings-tabs {
+    flex-shrink: 1;
+    min-width: 0;
+  }
   .listings-tabs button {
     height: 34px;
-    padding: 0 8px;
-    gap: 4px;
+    padding: 0 6px;
+    gap: 3px;
+  }
+  .listings-tabs .tab-count {
+    padding: 1px 5px;
+  }
+  .listings-header .room-switcher svg:last-child {
+    display: none;
   }
   .listings-header .spacer {
     min-width: 0;

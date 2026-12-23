@@ -16,7 +16,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { saveDecision, seedDecision } from "./saveQueue";
+import { confirmedDecision, saveDecision, seedDecision } from "./saveQueue";
 import {
   listUnits,
   type Cursor,
@@ -36,7 +36,7 @@ import {
   sourceLabel,
 } from "./format";
 import { RunList } from "./RunSummary";
-import { BuildButton, Chips, EmptyPanel, ErrorPanel } from "./ui";
+import { BuildButton, Chips, EmptyPanel, ErrorPanel, RoomBadge } from "./ui";
 
 export const PAGE = 50;
 export const REFILL_AT = 10;
@@ -153,6 +153,7 @@ function PhotoPanel({
               aria-hidden="true"
             />
           )}
+          {card.kind === "room" && <RoomBadge />}
           {card.status === "possibly_gone" && (
             <span
               className="gone-badge"
@@ -229,12 +230,19 @@ function PhotoPanel({
   );
 }
 
+/** When the latest successful Craigslist check began: apartments first seen after it are "New today". */
+export function newSinceOf(runs: Run[] | null): string | null {
+  return runs?.find((r) => r.source === "craigslist" && r.status === "ok")?.startedAt ?? null;
+}
+
 function Facts({
   card,
   centerLabel,
+  newSince,
 }: {
   card: UnitCard;
   centerLabel: string;
+  newSince: string | null;
 }) {
   const price = formatPrice(card);
   const ads = sortedAds(card);
@@ -270,7 +278,7 @@ function Facts({
           </a>
         ))}
       </div>
-      <p className="deck-found muted">{formatFound(card.firstSeenAt, new Date())}</p>
+      <p className="deck-found muted">{formatFound(card.firstSeenAt, new Date(), newSince)}</p>
       <BuildButton />
     </div>
   );
@@ -309,6 +317,7 @@ export function ReviewDeck({
   centerLabel,
   active,
   likedCount,
+  includeRooms = false,
   runs,
   runsFailed,
   reloadRuns,
@@ -323,6 +332,8 @@ export function ReviewDeck({
   centerLabel: string;
   active: boolean;
   likedCount: number | null;
+  /** Also deal rooms in shared homes (AGE-27); changing it reloads the deck from the start. */
+  includeRooms?: boolean;
   runs: Run[] | null;
   runsFailed: boolean;
   reloadRuns: () => void;
@@ -342,8 +353,18 @@ export function ReviewDeck({
     setQueueState(q);
   };
   const [cursor, setCursor] = useState<Cursor | null>(null);
-  const [pageTotal, setPageTotal] = useState(0);
-  const [delta, setDelta] = useState(0);
+  // The server's unreviewed total from the last fetch, and which decisions it already
+  // reflected (saved before that fetch began). Everything else is subtracted locally.
+  const [base, setBase] = useState<{ total: number; counted: ReadonlySet<string> }>({
+    total: 0,
+    counted: new Set(),
+  });
+  const [, setTick] = useState(0);
+  const bump = () => setTick((t) => t + 1);
+  /** Decisions saved to the server right now (a fresh fetch's total already excludes them). */
+  const savedNow = () =>
+    new Set([...decided.current].filter((id) => confirmedDecision(id) !== null));
+  const gen = useRef(0);
   const [undo, setUndoState] = useState<UndoEntry[]>([]);
   const undoRef = useRef<UndoEntry[]>([]);
   const setUndo = (u: UndoEntry[]) => {
@@ -367,23 +388,36 @@ export function ReviewDeck({
   const [leaving, setLeaving] = useState<{ card: UnitCard; dir: "left" | "right" } | null>(null);
 
   const first = useCallback(async () => {
+    const g = ++gen.current;
     setStatus("loading");
+    setMoreFailed(false);
+    setLoadingMore(false);
+    if (retryTimer.current) {
+      clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
     fetching.current = true;
+    const counted = savedNow();
     try {
-      const page = await listUnits(searchId, { decision: "unreviewed" }, { limit: PAGE });
+      const page = await listUnits(
+        searchId,
+        { decision: "unreviewed", ...(includeRooms ? { includeRooms } : {}) },
+        { limit: PAGE },
+      );
+      if (g !== gen.current) return;
       for (const c of page.units) seedDecision(c.id, null);
-      setQueue(page.units);
+      setQueue(page.units.filter((c) => !decided.current.has(c.id)));
       setCursor(page.nextCursor);
-      setPageTotal(page.total);
-      setDelta(0);
+      setBase({ total: page.total, counted });
       setStatus("ready");
     } catch (e) {
+      if (g !== gen.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setStatus("error");
     } finally {
-      fetching.current = false;
+      if (g === gen.current) fetching.current = false;
     }
-  }, [searchId]);
+  }, [searchId, includeRooms]);
   useEffect(() => {
     void first();
   }, [first]);
@@ -394,12 +428,15 @@ export function ReviewDeck({
       if (fetching.current || retryTimer.current || !cursor) return;
       fetching.current = true;
       setLoadingMore(true);
+      const g = gen.current;
+      const counted = savedNow();
       try {
         const page = await listUnits(
           searchId,
-          { decision: "unreviewed" },
+          { decision: "unreviewed", ...(includeRooms ? { includeRooms } : {}) },
           { limit: PAGE, cursor },
         );
+        if (g !== gen.current) return;
         for (const c of page.units) seedDecision(c.id, null);
         const have = new Set(queueRef.current.map((c) => c.id));
         setQueue([
@@ -407,12 +444,12 @@ export function ReviewDeck({
           ...page.units.filter((c) => !have.has(c.id) && !decided.current.has(c.id)),
         ]);
         setCursor(page.nextCursor);
-        setPageTotal(page.total);
-        setDelta(0);
+        setBase({ total: page.total, counted });
         setMoreFailed(false);
         fetching.current = false;
         setLoadingMore(false);
       } catch {
+        if (g !== gen.current) return;
         fetching.current = false;
         if (retry) {
           // Retry once quietly before showing anything.
@@ -426,14 +463,19 @@ export function ReviewDeck({
         }
       }
     },
-    [cursor, searchId],
+    [cursor, searchId, includeRooms],
   );
   useEffect(() => {
     if (status === "ready" && queue.length <= REFILL_AT && cursor && !moreFailed)
       void more(true);
   }, [status, queue.length, cursor, moreFailed, more]);
 
-  const left = status === "ready" ? Math.max(0, pageTotal - delta, queue.length) : null;
+  // The server's total, less what was decided here that it did not yet know about
+  // (plus what was undone here that it did).
+  let delta = 0;
+  for (const id of decided.current) if (!base.counted.has(id)) delta++;
+  for (const id of base.counted) if (!decided.current.has(id)) delta--;
+  const left = status === "ready" ? Math.max(0, base.total - delta, queue.length) : null;
   useEffect(() => onLeft(left), [left, onLeft]);
 
   // An empty deck: "No apartments yet" or "All caught up"?
@@ -449,13 +491,13 @@ export function ReviewDeck({
     }
     let live = true;
     setProbe("pending");
-    listUnits(searchId, { decision: "all" }, { limit: 1 })
+    listUnits(searchId, { decision: "all", ...(includeRooms ? { includeRooms } : {}) }, { limit: 1 })
       .then((p) => live && setProbe(p.total > 0 ? "some" : "none"))
       .catch(() => live && setProbe("some"));
     return () => {
       live = false;
     };
-  }, [empty, searchId]);
+  }, [empty, searchId, includeRooms]);
 
   useEffect(() => {
     if (!leaving) return;
@@ -480,7 +522,7 @@ export function ReviewDeck({
         setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
         if (!inQueue) {
           setQueue([{ ...card, decision: null }, ...queueRef.current]);
-          setDelta((d) => d - 1);
+          bump();
           setPhoto(0);
         }
       } else {
@@ -495,7 +537,7 @@ export function ReviewDeck({
         );
         if (inQueue) {
           setQueue(queueRef.current.filter((c) => c.id !== card.id));
-          setDelta((d) => d + 1);
+          bump();
         }
       }
       onToast(message);
@@ -521,7 +563,7 @@ export function ReviewDeck({
       decided.current.add(card.id);
       shown.current.set(card.id, decision);
       setUndo([...undoRef.current, { card, decision }]);
-      setDelta((d) => d + 1);
+      bump();
       if (decision === "like") onLikedDelta(1);
       setPhoto(0);
       setEnter("up");
@@ -550,7 +592,7 @@ export function ReviewDeck({
     decided.current.delete(card.id);
     shown.current.set(card.id, null);
     setQueue([card, ...queueRef.current.filter((c) => c.id !== card.id)]);
-    setDelta((d) => d - 1);
+    bump();
     if (decision === "like") onLikedDelta(-1);
     setPhoto(0);
     setEnter(decision === "like" ? "from-right" : "from-left");
@@ -568,7 +610,7 @@ export function ReviewDeck({
         setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
         if (queueRef.current.some((c) => c.id === card.id)) return;
         setQueue([{ ...card, decision: null }, ...queueRef.current]);
-        setDelta((d) => d - 1);
+        bump();
         setPhoto(0);
       },
       reconcile,
@@ -689,7 +731,7 @@ export function ReviewDeck({
         />
         <div className="deck-facts glass">
           <div className={`deck-facts-scroll enter-${enter}`} key={`${current.id}-${enter}`}>
-            <Facts card={current} centerLabel={centerLabel} />
+            <Facts card={current} centerLabel={centerLabel} newSince={newSinceOf(runs)} />
           </div>
           <div className="deck-actions">
             {phone && undoButton}

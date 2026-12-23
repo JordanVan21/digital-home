@@ -205,7 +205,7 @@ export function SearchForm({
         </select>,
       )}
       <p className="muted search-note">
-        Changes apply from the next daily check (8 AM).
+        Price changes apply right away. Location and distance changes apply at the next daily check.
       </p>
       <div className="search-actions">
         {onCancel && (

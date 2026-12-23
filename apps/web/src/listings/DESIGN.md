@@ -201,8 +201,9 @@ Desktop: a `.glass` popover (380px wide, radius 18px) anchored under the search 
 │ Bedrooms      ( Any ▾ )               │  Any · Studio or more · 1+ · 2+ · 3+
 │ Bathrooms     ( Any ▾ )               │  Any · 1+ · 1.5+ · 2+
 │                                       │
-│ Changes apply from the next daily     │
-│ check (8 AM).                         │
+│ Price changes apply right away.       │
+│ Location and distance changes apply   │
+│ at the next daily check.              │
 │               [ Cancel ] [ Save ]     │  ← Save is the warm button here (only primary action)
 └───────────────────────────────────────┘
 ```
@@ -424,9 +425,9 @@ After a decision made with a button, focus stays on that button (now for the nex
 - Save calls `saveSearch({ id, label, center:{label, lat, lon}, radiusMiles, maxRentCents, minBeds?, minBaths? })`. The label is regenerated (§6.4).
 - After saving:
   - The popover closes.
-  - Toast: "Search saved. Changes apply from the next daily check."
+  - Toast: "Search saved. Price changes apply now; location and distance from the next daily check."
   - The header pill updates.
-  - The deck isn't reloaded: matches are recomputed by the next daily check, so reloading now would change nothing and lose the queue.
+  - The deck isn't reloaded: location and distance matches are recomputed by the next daily check, so reloading now would change nothing and lose the queue. (A lower max rent hides over-budget apartments on the next load, since the server filters by price at read time.)
 
 ### 7.8 Run summary
 - Load `latestRuns(searchId)` once on entering the view and again when the popover opens (if the last load is more than 60 s old). It's read-only.
@@ -514,3 +515,11 @@ Also touched: `main.tsx` (route), `components/TopBar.tsx` (Listings entry, phone
 - **Contacting landlords, saving ads offline, sharing the shortlist.**
 - **Keyboard shortcuts on the Shortlist.** It's a browsing view; L/X there would be ambiguous.
 - **A theme toggle on this route.** It follows the existing panel preference.
+
+## 11. Addendum: rooms, "New today", count and phone header (AGE-27, AGE-28)
+
+- **Include rooms** is a switch (the existing `.switch`) labelled "Include rooms", off by default and remembered per browser (`localStorage`, `listings.includeRooms`; storage errors are ignored and it just isn't remembered). It sits right-aligned above the deck and in the Shortlist filter bar, and both share one value. Changing it reloads the deck, the shortlist and the liked count from the start (cursor reset).
+- A card whose `kind` is `room` shows a small pill "Room in a shared home" on the photo, bottom-left (same look as the "Possibly no longer listed" pill, which stays top-left).
+- **"New today"** appears only for an apartment first seen at or after the start of the latest **ok** Craigslist check (`latestRuns`). The same day but earlier (for example an interrupted attempt created it) reads "Found today". With no ok check on record the line reads "Found today" or the older wording; it never claims "New today".
+- **"N left to review"** is the server's total from the last load, less the decisions made here that the server had not yet saved when that load began (plus undos not yet saved). Loading the next batch never resets it.
+- **Phone header (390 px):** the tab buttons and their counts tighten, and the account button drops its chevron, so everything stays inside the pill.

@@ -9,11 +9,14 @@ vi.mock("./data", () => data);
 import { Shortlist } from "./Shortlist";
 import { resetSaveQueue, settled } from "./saveQueue";
 
-function setup() {
+function setup(over: { includeRooms?: boolean } = {}) {
   const props = {
     searchId: "s1",
     centerLabel: "Fremont, CA",
     likedTotal: 1,
+    includeRooms: false,
+    onIncludeRooms: vi.fn(),
+    ...over,
     onToast: vi.fn(),
     onLikedDelta: vi.fn(),
     onReviewAgain: vi.fn(),
@@ -128,5 +131,36 @@ describe("Shortlist decisions", () => {
     });
     expect(p.onReviewAgain).toHaveBeenCalledWith(expect.objectContaining({ id: "a", decision: "pass" }));
     expect(screen.queryByText("9 Oak St")).toBeNull();
+  });
+});
+
+describe("Include rooms (AGE-27)", () => {
+  it("lists rooms with a badge only when the switch is on, and says so to the server", async () => {
+    data.listUnits.mockResolvedValue({
+      units: [
+        makeCard({ id: "r", street: "3 Bay Rd", decision: "like", kind: "room" }),
+        makeCard({ id: "a", street: "9 Oak St", decision: "like" }),
+      ],
+      total: 2,
+      nextCursor: null,
+    });
+    const p = setup({ includeRooms: true });
+    await screen.findByText("3 Bay Rd");
+    expect(screen.getAllByText("Room in a shared home")).toHaveLength(1);
+    expect(data.listUnits).toHaveBeenCalledWith(
+      "s1",
+      { decision: "like", includeRooms: true },
+      { limit: 50 },
+    );
+    const sw = screen.getByRole("switch", { name: "Include rooms" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(sw);
+    expect(p.onIncludeRooms).toHaveBeenCalledWith(false);
+  });
+  it("is off by default and asks for apartments only", async () => {
+    setup();
+    await screen.findByText("9 Oak St");
+    expect(screen.getByRole("switch", { name: "Include rooms" }).getAttribute("aria-checked")).toBe("false");
+    expect(data.listUnits.mock.calls[0][1]).toEqual({ decision: "like" });
   });
 });

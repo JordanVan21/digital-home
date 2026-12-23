@@ -94,8 +94,17 @@ describe("sources, dates and search labels", () => {
     });
     expect(sortedAds(card).map((a) => a.url)).toEqual(["c", "b", "a"]);
   });
+  it("'New today' only for apartments first seen since the latest good check began (AGE-28)", () => {
+    const since = "2026-12-22T16:00:00Z";
+    expect(formatFound("2026-12-22T16:00:00Z", now, since)).toBe("New today");
+    expect(formatFound("2026-12-22T17:30:00Z", now, since)).toBe("New today");
+    // Same day, but before that check (an interrupted attempt found it).
+    expect(formatFound("2026-12-22T14:00:00Z", now, since)).toBe("Found today");
+    // No successful check to compare with.
+    expect(formatFound("2026-12-22T17:30:00Z", now)).toBe("Found today");
+  });
   it("says when an apartment was found (Pacific days)", () => {
-    expect(formatFound("2026-12-22T16:00:00Z", now)).toBe("New today");
+    expect(formatFound("2026-12-22T16:00:00Z", now, "2026-12-22T15:00:00Z")).toBe("New today");
     expect(formatFound("2026-12-21T20:00:00Z", now)).toBe("Found yesterday");
     expect(formatFound("2026-12-20T20:00:00Z", now)).toBe("Found Dec 20");
     expect(formatFound("2025-11-02T20:00:00Z", now)).toBe("Found Nov 2, 2025");

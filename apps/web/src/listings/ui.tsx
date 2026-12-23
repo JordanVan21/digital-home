@@ -98,3 +98,36 @@ export function EmptyPanel({
     </div>
   );
 }
+
+/** "Include rooms" switch, shared by the deck and the shortlist (AGE-27). */
+export function IncludeRoomsSwitch({
+  on,
+  onChange,
+}: {
+  on: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="switch"
+      role="switch"
+      aria-checked={on}
+      onClick={() => onChange(!on)}
+    >
+      <span className="switch-track" aria-hidden="true">
+        <span className="switch-thumb" />
+      </span>
+      Include rooms
+    </button>
+  );
+}
+
+/** Small badge for a room in a shared home (AGE-27). */
+export function RoomBadge() {
+  return (
+    <span className="room-badge" title="This is a room, not a whole apartment.">
+      Room in a shared home
+    </span>
+  );
+}

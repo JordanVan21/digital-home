@@ -133,12 +133,19 @@ export function sortedAds(card: UnitCard): UnitCard["postings"] {
   );
 }
 
-/** "New today", "Found yesterday", "Found Dec 20" (or "Found Dec 20, 2025"). */
-export function formatFound(iso: string, now: Date): string {
+/**
+ * "New today", "Found today", "Found yesterday", "Found Dec 20" (or "Found Dec 20, 2025").
+ * "New today" only when it first appeared at or after `newSince` (when the latest
+ * successful check began), so the count matches the run summary's "new" number.
+ */
+export function formatFound(iso: string, now: Date, newSince: string | null = null): string {
   const found = new Date(iso);
   const day = pacificDay(found);
   const today = pacificDay(now);
-  if (day === today) return "New today";
+  if (day === today)
+    return newSince !== null && found.getTime() >= new Date(newSince).getTime()
+      ? "New today"
+      : "Found today";
   if (day === dayBefore(today)) return "Found yesterday";
   const sameYear = day.slice(0, 4) === today.slice(0, 4);
   return `Found ${new Intl.DateTimeFormat("en-US", {
