@@ -1,6 +1,8 @@
 {
   "extends": "./tsconfig.base.json",
   "include": [
+    "apps/listings-worker/src",
+    "apps/listings-worker/scripts",
     "apps/planner-server/src",
     "apps/web/src",
     "packages/aesthetic-planner/src",

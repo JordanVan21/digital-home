@@ -1,0 +1,390 @@
+import { parse, type HTMLElement } from "node-html-parser";
+import {
+  RawListingSchema,
+  type RawListing,
+  type SearchCriteria,
+} from "@house/contracts";
+import { politeFetch } from "../http.js";
+import type { SourceAdapter } from "./types.js";
+
+export type { SourceAdapter } from "./types.js";
+
+/**
+ * Craigslist serves ~360 results per search page and ignores offset parameters
+ * (`s=`) on the static page, so we get past that cap by splitting the search into
+ * price bands (`min_price`/`max_price`, inclusive, whole dollars) until every band fits.
+ */
+export interface PriceBand {
+  min?: number;
+  max?: number;
+}
+
+/** A band returning at least this many results may have been truncated, so it is split. */
+const FULL_PAGE = 300;
+
+const SEARCH_ORIGIN = "https://www.craigslist.org";
+
+/** `Fremont, CA` -> `fremont-ca`; Craigslist redirects to the right city slug anyway. */
+const citySlug = (label: string) =>
+  label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "") || "search";
+
+export function searchUrl(c: SearchCriteria, band: PriceBand = {}): string {
+  const q = new URLSearchParams({ cat: "apa" });
+  q.set("lat", String(c.center.lat));
+  q.set("lon", String(c.center.lon));
+  q.set("radius", String(c.radiusMiles));
+  const min = band.min ?? 0;
+  if (min > 0) q.set("min_price", String(min));
+  q.set("max_price", String(band.max ?? Math.floor(c.maxRentCents / 100)));
+  if (c.minBeds) q.set("min_bedrooms", String(c.minBeds));
+  if (c.minBaths) q.set("min_bathrooms", String(c.minBaths));
+  return `${SEARCH_ORIGIN}/search/city/${citySlug(c.center.label)}?${q}`;
+}
+
+const text = (el: HTMLElement | null | undefined) =>
+  el ? el.text.replace(/\s+/g, " ").trim() : "";
+
+/** The post ID is the last path segment of the post URL (`/view/d/<slug>/<id>`). */
+function postId(url: string): string {
+  const path = new URL(url).pathname.replace(/\/+$/, "");
+  return (path.split("/").pop() ?? "").replace(/\.html$/, "");
+}
+
+interface LdItem {
+  name?: string;
+  latitude?: unknown;
+  longitude?: unknown;
+  numberOfBedrooms?: unknown;
+  numberOfBathroomsTotal?: unknown;
+  address?: {
+    addressLocality?: string;
+    addressRegion?: string;
+    streetAddress?: string;
+    postalCode?: string;
+  };
+}
+
+function readLdResults(root: HTMLElement): LdItem[] {
+  const node = root.querySelector("script#ld_searchpage_results");
+  if (!node) return [];
+  try {
+    const json = JSON.parse(node.text) as {
+      itemListElement?: { item?: LdItem; position?: string | number }[];
+    };
+    const out: LdItem[] = [];
+    for (const el of json.itemListElement ?? []) {
+      out[Number(el.position ?? out.length)] = el.item ?? {};
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+const squash = (v: string) => v.replace(/\s+/g, " ").trim();
+
+const nonEmpty = (v: unknown) =>
+  typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+
+/** The static HTML page does not carry a result total; see `fetchSiteTotal`. */
+export function parseSearchPage(html: string): {
+  listings: RawListing[];
+  total: number | null;
+} {
+  const root = parse(html);
+  const ld = readLdResults(root);
+  const listings: RawListing[] = [];
+  const items = root.querySelectorAll("li.cl-static-search-result");
+
+  items.forEach((li, i) => {
+    const href = li.querySelector("a")?.getAttribute("href");
+    if (!href) return;
+    const title =
+      text(li.querySelector(".title")) || (li.getAttribute("title") ?? "");
+    // JSON-LD aligns by position; trust it only when the names agree.
+    const meta = ld[i];
+    const aligned =
+      meta !== undefined &&
+      (meta.name === undefined || squash(meta.name) === squash(title));
+    const m = aligned ? meta : undefined;
+    const addr = m?.address;
+    const candidate = {
+      source: "craigslist" as const,
+      sourceListingId: postId(href),
+      url: href,
+      title,
+      priceText: text(li.querySelector(".price")) || null,
+      beds: (m?.numberOfBedrooms as number | string | undefined) ?? null,
+      baths: (m?.numberOfBathroomsTotal as number | string | undefined) ?? null,
+      address: m
+        ? {
+            street: nonEmpty(addr?.streetAddress),
+            city: nonEmpty(addr?.addressLocality),
+            region: nonEmpty(addr?.addressRegion),
+            postal: nonEmpty(addr?.postalCode),
+          }
+        : null,
+      lat: m?.latitude ?? null,
+      lon: m?.longitude ?? null,
+      photos: [],
+      raw: { location: text(li.querySelector(".location")) || null },
+    };
+    const parsed = RawListingSchema.safeParse(candidate);
+    if (parsed.success) listings.push(parsed.data);
+    else console.warn(`craigslist: skipped unparseable result ${href}`);
+  });
+
+  return { listings, total: null };
+}
+
+interface ApiResponse {
+  data?: { items?: unknown[]; totalResultCount?: unknown };
+}
+
+function readApi(json: string): ApiResponse["data"] | null {
+  try {
+    return (JSON.parse(json) as ApiResponse).data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** `totalResultCount` from Craigslist's JSON search API response, or null. */
+export function parseSiteTotal(json: string): number | null {
+  const n = readApi(json)?.totalResultCount;
+  return typeof n === "number" && Number.isFinite(n) ? n : null;
+}
+
+/**
+ * The JSON search API the website itself uses. It has no working offset, so like the
+ * static page it is capped at 360 results per request, but it also returns the few
+ * postings (about 3%) that the static HTML page leaves out.
+ */
+export function apiUrl(c: SearchCriteria, band: PriceBand = {}): string {
+  const q = new URLSearchParams({
+    batch: "1-0-360-0-0",
+    cc: "US",
+    lang: "en",
+    searchPath: "apa",
+    lat: String(c.center.lat),
+    lon: String(c.center.lon),
+    search_distance: String(c.radiusMiles),
+  });
+  if ((band.min ?? 0) > 0) q.set("min_price", String(band.min));
+  q.set("max_price", String(band.max ?? Math.floor(c.maxRentCents / 100)));
+  if (c.minBeds) q.set("min_bedrooms", String(c.minBeds));
+  if (c.minBaths) q.set("min_bathrooms", String(c.minBaths));
+  return `https://sapi.craigslist.org/web/v8/postings/search/full?${q}`;
+}
+
+/**
+ * Items are positional arrays: [idDelta, dateDelta, _, price, "a:b:c~lat~lon", _, ...tagged, title]
+ * where tagged entries are `[tag, ...values]`: 4 photos, 5 [beds, sqft], 6 slug, 13 post id.
+ * Anything we cannot read is left null; an item without a post id is skipped.
+ */
+export function parseApiResults(json: string): {
+  listings: RawListing[];
+  total: number | null;
+} {
+  const data = readApi(json);
+  const listings: RawListing[] = [];
+  for (const item of data?.items ?? []) {
+    if (!Array.isArray(item)) continue;
+    const tagged = new Map<number, unknown[]>();
+    for (const part of item.slice(5)) {
+      if (Array.isArray(part) && typeof part[0] === "number")
+        tagged.set(part[0], part.slice(1));
+    }
+    const id = tagged.get(13)?.[0];
+    if (typeof id !== "string" || id === "") continue;
+    const slug = tagged.get(6)?.[0];
+    const [, latText, lonText] =
+      typeof item[4] === "string" ? item[4].split("~") : [];
+    const [beds, sqft] = (tagged.get(5) ?? []) as (number | undefined)[];
+    const price =
+      tagged.get(10)?.[0] ??
+      (typeof item[3] === "number" ? `$${item[3]}` : null);
+    const title =
+      [...item].reverse().find((x): x is string => typeof x === "string") ?? "";
+    const parsed = RawListingSchema.safeParse({
+      source: "craigslist",
+      sourceListingId: id,
+      url: `${SEARCH_ORIGIN}/view/d/${typeof slug === "string" && slug ? slug : "post"}/${id}`,
+      title,
+      priceText: typeof price === "string" ? price : null,
+      beds: beds ?? null,
+      sqft: sqft ? sqft : null,
+      lat: latText ?? null,
+      lon: lonText ?? null,
+      photos: ((tagged.get(4) ?? []) as unknown[])
+        .filter((p): p is string => typeof p === "string" && p.startsWith("3:"))
+        .map((p) => `https://images.craigslist.org/${p.slice(2)}_1200x900.jpg`),
+      raw: { source: "sapi" },
+    });
+    if (parsed.success) listings.push(parsed.data);
+  }
+  return { listings, total: parseSiteTotal(json) };
+}
+
+/** Best-effort site-reported result count for the whole search (one request). */
+export async function fetchSiteTotal(
+  c: SearchCriteria,
+): Promise<number | null> {
+  try {
+    const res = await politeFetch(apiUrl(c));
+    return res.status === 200 ? parseSiteTotal(res.text) : null;
+  } catch {
+    return null;
+  }
+}
+
+function postedAtIso(value: string | undefined): string | null {
+  if (!value) return null;
+  const d = new Date(value.replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function readImages(html: string): string[] {
+  const m = /var imgList = (\[[\s\S]*?\]);/.exec(html);
+  if (!m) return [];
+  try {
+    const arr = JSON.parse(m[1]!) as { url?: unknown }[];
+    return arr
+      .map((i) =>
+        typeof i.url === "string"
+          ? i.url.replace(/_\d+x\d+c?\.jpg$/, "_1200x900.jpg")
+          : "",
+      )
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function parseDetailPage(html: string, base: RawListing): RawListing {
+  const root = parse(html);
+  const out: RawListing = { ...base };
+
+  let ld: LdItem = {};
+  try {
+    ld = JSON.parse(
+      root.querySelector("script#ld_posting_data")?.text ?? "{}",
+    ) as LdItem;
+  } catch {
+    // keep going with what the page body offers
+  }
+
+  const photos = readImages(html);
+  if (photos.length > 0) out.photos = photos;
+
+  const housing = text(root.querySelector("span.housing"));
+  const sq =
+    /(\d[\d,]*)\s*ft/.exec(housing) ??
+    /(\d[\d,]*)\s*ft/.exec(text(root.querySelector(".attrgroup")));
+  if (sq) out.sqft = Number(sq[1]!.replace(/,/g, ""));
+
+  const street =
+    nonEmpty(ld.address?.streetAddress) ??
+    nonEmpty(text(root.querySelector("div.mapaddress")));
+  const postal = nonEmpty(ld.address?.postalCode);
+  if (street || postal) {
+    out.address = {
+      ...base.address,
+      ...(street ? { street } : {}),
+      ...(postal ? { postal } : {}),
+    };
+  }
+
+  if (out.lat == null || out.lon == null) {
+    const map = root.querySelector("#map");
+    const lat = Number(map?.getAttribute("data-latitude") ?? ld.latitude);
+    const lon = Number(map?.getAttribute("data-longitude") ?? ld.longitude);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      map?.getAttribute("data-latitude") !== undefined
+    ) {
+      out.lat = lat;
+      out.lon = lon;
+    }
+  }
+
+  const posted = root
+    .querySelectorAll("p.postinginfo")
+    .find((p) => /^posted/i.test(text(p)));
+  const iso = postedAtIso(
+    posted?.querySelector("time")?.getAttribute("datetime"),
+  );
+  if (iso) out.postedAt = iso;
+
+  return out;
+}
+
+async function fetchBand(
+  c: SearchCriteria,
+  band: PriceBand,
+): Promise<RawListing[]> {
+  const url = searchUrl(c, band);
+  const res = await politeFetch(url);
+  if (res.status !== 200)
+    throw new Error(`craigslist search failed: HTTP ${res.status} for ${url}`);
+  const listings = parseSearchPage(res.text).listings;
+
+  // Gap-fill: postings the static page omits. Best-effort, never fatal.
+  try {
+    const api = await politeFetch(apiUrl(c, band));
+    if (api.status !== 200) throw new Error(`HTTP ${api.status}`);
+    const have = new Set(listings.map((l) => l.sourceListingId));
+    for (const l of parseApiResults(api.text).listings) {
+      if (!have.has(l.sourceListingId)) listings.push(l);
+    }
+  } catch (err) {
+    console.warn(`craigslist: API gap-fill failed for ${url}: ${String(err)}`);
+  }
+  return listings;
+}
+
+export const craigslistAdapter: SourceAdapter = {
+  source: "craigslist",
+
+  async *search(c) {
+    const seen = new Set<string>();
+    const pending: PriceBand[] = [
+      { min: 0, max: Math.floor(c.maxRentCents / 100) },
+    ];
+    while (pending.length > 0) {
+      const band = pending.shift()!;
+      const listings = await fetchBand(c, band);
+      for (const l of listings) {
+        if (seen.has(l.sourceListingId)) continue;
+        seen.add(l.sourceListingId);
+        yield l;
+      }
+      const lo = band.min ?? 0;
+      const hi = band.max ?? 0;
+      if (listings.length >= FULL_PAGE) {
+        if (lo >= hi) {
+          console.warn(
+            `craigslist: $${lo} band returned ${listings.length} results and cannot be split; some may be missed`,
+          );
+          continue;
+        }
+        const mid = Math.floor((lo + hi) / 2);
+        pending.unshift({ min: lo, max: mid }, { min: mid + 1, max: hi });
+      }
+    }
+  },
+
+  async detail(r) {
+    try {
+      const res = await politeFetch(r.url);
+      if (res.status !== 200) return r;
+      return parseDetailPage(res.text, r);
+    } catch {
+      return r;
+    }
+  },
+};

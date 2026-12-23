@@ -1,0 +1,23 @@
+{
+  "name": "@house/listings-worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "run": "tsx --env-file=../../.env src/main.ts",
+    "ingest": "tsx --env-file=../../.env src/main.ts ingest",
+    "test": "vitest run --root ../.. apps/listings-worker",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@house/contracts": "workspace:*",
+    "@house/listings": "workspace:*",
+    "@supabase/supabase-js": "^2.45.0",
+    "node-html-parser": "^7.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.6.2"
+  }
+}
