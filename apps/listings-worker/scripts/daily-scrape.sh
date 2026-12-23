@@ -66,6 +66,7 @@ settings="$(mktemp -t daily-scrape-settings.XXXXXX)"
 timed_out="$(mktemp -u -t daily-scrape-timeout.XXXXXX)"
 trap 'rm -f "$out" "$settings" "$timed_out"' EXIT
 no_searches=0
+guard_failed=0
 
 stamp "daily-scrape start$([ "$INGEST_ONLY" = 1 ] && echo " --ingest-only" || true)"
 
@@ -102,47 +103,67 @@ SCRAPE PLAN (read by the daily script; use it and run nothing):
 $plan"
     # Hook settings: the guard runs as `"<node>" "<guard>"` (paths double-quoted for the shell).
     node -e 'const [node, guard, matcher] = process.argv.slice(1); const command = [node, guard].map((p) => JSON.stringify(p)).join(" "); console.log(JSON.stringify({ hooks: { PreToolUse: [{ matcher, hooks: [{ type: "command", command }] }] } }, null, 2))' \
-      "$(command -v node)" "$HERE/chrome-url-guard.mjs" "$URL_GUARD_TOOLS" >"$settings"
+      "$(command -v node)" "$HERE/chrome-url-guard.mjs" "$URL_GUARD_TOOLS" >"$settings" || true
 
-    # claude leads its own process group so the timeout can TERM, then KILL, all of it.
-    (
-      cd "$INBOX"
-      exec perl -e 'setpgrp(0, 0); exec @ARGV or die "exec: $!"' -- \
-        claude -p --chrome \
-        --settings "$settings" \
-        --allowedTools "${ALLOWED_TOOLS[@]}" \
-        --disallowedTools "${DISALLOWED_TOOLS[@]}" \
-        -- "$prompt"
-    ) >"$out" 2>&1 &
-    claude_pid=$!
-    (
-      sleep "$CLAUDE_TIMEOUT_SECS"
-      : >"$timed_out"
-      stamp "claude timed out after ${CLAUDE_TIMEOUT_SECS}s; sending TERM to its process group"
-      kill -TERM -- "-$claude_pid" 2>/dev/null || exit 0
-      # Escalate while anything in the group is left, even after the leader has exited.
-      i=0
-      while [ "$i" -lt "$CLAUDE_KILL_GRACE_SECS" ]; do
-        kill -0 -- "-$claude_pid" 2>/dev/null || exit 0
-        sleep 1
-        i=$((i + 1))
-      done
-      stamp "process group still alive after ${CLAUDE_KILL_GRACE_SECS}s; sending KILL"
-      kill -KILL -- "-$claude_pid" 2>/dev/null || true
-    ) </dev/null &
-    watchdog=$!
-    wait "$claude_pid" || claude_rc=$?
-    if [ -e "$timed_out" ]; then
-      wait "$watchdog" 2>/dev/null || true # let it finish the KILL escalation
-    else
-      pkill -P "$watchdog" 2>/dev/null || true
-      kill "$watchdog" 2>/dev/null || true
-      wait "$watchdog" 2>/dev/null || true
-    fi
-    cat "$out"
-    if [ "$claude_rc" -ne 0 ]; then
-      stamp "claude exited $claude_rc$([ -e "$timed_out" ] && echo " (stopped by the ${CLAUDE_TIMEOUT_SECS}s timeout)" || true)"
+    # Fail closed: a hook that errors (guard or node missing) would let calls through, so
+    # run the exact wired command once on a file: URL and once on zillow before starting.
+    hook_cmd="$(node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(s.hooks.PreToolUse[0].hooks[0].command)' "$settings" 2>/dev/null || true)"
+    guard_verdict() { # <url> -> deny | allow | error
+      local o rc=0
+      o="$(printf '{"hook_event_name":"PreToolUse","tool_name":"mcp__claude-in-chrome__navigate","tool_input":{"url":"%s","tabId":1}}' "$1" |
+        /bin/bash -c "$hook_cmd" 2>/dev/null)" || rc=$?
+      if [ "$rc" -eq 2 ] || printf '%s' "$o" | grep -q '"permissionDecision":"deny"'; then echo deny
+      elif [ "$rc" -eq 0 ] && [ -z "$o" ]; then echo allow
+      else echo error; fi
+    }
+    if [ -z "$hook_cmd" ] ||
+       [ "$(guard_verdict "file:///etc/passwd")" != deny ] ||
+       [ "$(guard_verdict "https://www.zillow.com/")" != allow ]; then
+      stamp "URL guard self-test failed (${hook_cmd:-no hook command}); not starting claude"
+      guard_failed=1
+      claude_rc=1
       failed=1
+    else
+      # claude leads its own process group so the timeout can TERM, then KILL, all of it.
+      (
+        cd "$INBOX"
+        exec perl -e 'setpgrp(0, 0); exec @ARGV or die "exec: $!"' -- \
+          claude -p --chrome \
+          --settings "$settings" \
+          --allowedTools "${ALLOWED_TOOLS[@]}" \
+          --disallowedTools "${DISALLOWED_TOOLS[@]}" \
+          -- "$prompt"
+      ) >"$out" 2>&1 &
+      claude_pid=$!
+      (
+        sleep "$CLAUDE_TIMEOUT_SECS"
+        : >"$timed_out"
+        stamp "claude timed out after ${CLAUDE_TIMEOUT_SECS}s; sending TERM to its process group"
+        kill -TERM -- "-$claude_pid" 2>/dev/null || exit 0
+        # Escalate while anything in the group is left, even after the leader has exited.
+        i=0
+        while [ "$i" -lt "$CLAUDE_KILL_GRACE_SECS" ]; do
+          kill -0 -- "-$claude_pid" 2>/dev/null || exit 0
+          sleep 1
+          i=$((i + 1))
+        done
+        stamp "process group still alive after ${CLAUDE_KILL_GRACE_SECS}s; sending KILL"
+        kill -KILL -- "-$claude_pid" 2>/dev/null || true
+      ) </dev/null &
+      watchdog=$!
+      wait "$claude_pid" || claude_rc=$?
+      if [ -e "$timed_out" ]; then
+        wait "$watchdog" 2>/dev/null || true # let it finish the KILL escalation
+      else
+        pkill -P "$watchdog" 2>/dev/null || true
+        kill "$watchdog" 2>/dev/null || true
+        wait "$watchdog" 2>/dev/null || true
+      fi
+      cat "$out"
+      if [ "$claude_rc" -ne 0 ]; then
+        stamp "claude exited $claude_rc$([ -e "$timed_out" ] && echo " (stopped by the ${CLAUDE_TIMEOUT_SECS}s timeout)" || true)"
+        failed=1
+      fi
     fi
   fi
 fi
@@ -191,9 +212,13 @@ for src in ${SOURCES[@]+"${SOURCES[@]}"}; do
   elif [ ! -f "$file" ] && [ "$INGEST_ONLY" = 1 ]; then
     stamp "$src: no inbox file for $TODAY; nothing to ingest"
   elif [ ! -f "$file" ]; then
-    detail="${result#RESULT "$src" }"
-    [ -n "$result" ] || detail="claude exit $claude_rc, no inbox file for $TODAY"
-    skip "$src" "Chrome or Claude unavailable: $detail"
+    if [ "$guard_failed" = 1 ]; then
+      skip "$src" "URL guard self-test failed"
+    else
+      detail="${result#RESULT "$src" }"
+      [ -n "$result" ] || detail="claude exit $claude_rc, no inbox file for $TODAY"
+      skip "$src" "Chrome or Claude unavailable: $detail"
+    fi
     failed=1
   fi
 done

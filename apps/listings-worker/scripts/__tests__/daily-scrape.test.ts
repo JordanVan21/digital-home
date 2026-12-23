@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -200,6 +201,27 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
       encoding: "utf8",
     });
     expect(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  it.each([
+    ["the guard file is missing", (guard: string) => rmSync(guard)],
+    ["the guard allows everything", (guard: string) => writeFileSync(guard, "")],
+    ["the guard denies everything", (guard: string) =>
+      writeFileSync(guard, 'console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } }))')],
+    ["the guard crashes", (guard: string) => writeFileSync(guard, "process.exit(1)")],
+  ])("never starts claude when %s, and records both sources as skipped", (_why, breakGuard) => {
+    const { root, run } = sandbox(`touch "$STUB_RAN"`);
+    breakGuard(join(root, "apps/listings-worker/scripts/chrome-url-guard.mjs"));
+    const r = run({ STUB_RAN: join(root, "ran") });
+    expect(r.status).toBe(1);
+    expect(existsSync(join(root, "ran"))).toBe(false);
+    expect(r.stdout).toMatch(/URL guard self-test failed .*; not starting claude/);
+    expect(r.calls).toEqual([
+      "listings:once",
+      PLAN_CALL,
+      "listings ingest --skip zillow --reason URL guard self-test failed",
+      "listings ingest --skip apartments_com --reason URL guard self-test failed",
+    ]);
   });
 
   it("does not start Chrome when there are no active searches", () => {

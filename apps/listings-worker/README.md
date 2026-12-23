@@ -117,7 +117,11 @@ ingest with `apps/listings-worker/scripts/daily-scrape.sh --ingest-only`.
      open only `https://` `zillow.com`, `www.zillow.com`, `apartments.com` and
      `www.apartments.com`, and denies everything else (`file:`, `chrome:`, `data:`,
      `javascript:`, other hosts, history back/forward, unreadable input). Permission
-     rules cannot restrict MCP tool arguments, hence the hook.
+     rules cannot restrict MCP tool arguments, hence the hook. A hook that errors would
+     fail open, so before starting claude the script runs the exact wired hook command on
+     a `file:///etc/passwd` navigate (must be denied) and on `https://www.zillow.com/` (must
+     pass). If either check fails (guard or node missing, guard broken), claude is not
+     started and both sources get `--skip <src> --reason "URL guard self-test failed"`.
 
    Claude runs in its own process group. After 90 min (`CLAUDE_TIMEOUT_SECS`) the group
    gets TERM; anything still in the group after 30 s (`CLAUDE_KILL_GRACE_SECS`) gets
@@ -152,9 +156,12 @@ produced nothing. `daily-scrape.sh --ingest-only` runs step 3 alone.
 - Claude Code (`claude`, on the PATH `install.sh` writes into the plist) is logged in with
   `/login` on the Claude subscription. `--chrome` does not work with an API key
   (`ANTHROPIC_API_KEY`) or a `claude setup-token` token.
-- The extension's site access is limited to zillow.com and apartments.com (in
-  `chrome://extensions` > Claude > Details > Site access: "On specific sites"; Craigslist
-  is not needed, the worker fetches it directly), and those two are allowed in its
+- **One-time setup: set the extension's site access to "On specific sites"** with
+  exactly `https://*.zillow.com/*` and `https://*.apartments.com/*` (in
+  `chrome://extensions` > Claude > Details > Site access > "On specific sites" > Add a
+  new page; Craigslist is not needed, the worker fetches it directly). This is the
+  backstop for anything the URL hook cannot see, such as typing into the address bar.
+  Those two sites must also be allowed in the extension's
   permissions (approve them once in an interactive `claude --chrome` session if the daily
   run reports a site permission refusal).
 - **"Allow access to file URLs" stays off** for the extension (same Details page), so no
