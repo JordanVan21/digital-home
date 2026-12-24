@@ -1,3 +1,4 @@
+import { MiniMap } from "./MiniMap";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Heart, ImageOff, X } from "lucide-react";
 import { listUnits, type Cursor, type UnitCard } from "./data";
@@ -109,12 +110,14 @@ function Sentinel({ onVisible }: { onVisible: () => void }) {
 function Card({
   card,
   centerLabel,
+  center,
   onChange,
   onRevert,
   onReviewAgain,
 }: {
   card: UnitCard;
   centerLabel: string;
+  center?: { lat: number; lon: number } | null;
   onChange: (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => Promise<SaveResult>;
   onRevert: (card: UnitCard, from: "like" | "pass", to: "like" | "pass") => void;
   onReviewAgain: (card: UnitCard) => void;
@@ -213,6 +216,12 @@ function Card({
           {heading(card)}
         </p>
         {city && <p className="short-city muted">{city}</p>}
+        <MiniMap
+          point={card.lat !== null && card.lon !== null ? { lat: card.lat, lon: card.lon } : null}
+          center={center}
+          centerLabel={centerLabel}
+          city={card.city}
+        />
         <Chips labels={flagChips(card)} />
         <div className="segmented" role="group" aria-label="Your decision">
           <button aria-pressed={decision === "like"} onClick={() => void choose("like")}>
@@ -259,6 +268,7 @@ function Card({
 function Grid({
   section,
   centerLabel,
+  center,
   onChange,
   onRevert,
   onReviewAgain,
@@ -266,6 +276,7 @@ function Grid({
 }: {
   section: ReturnType<typeof useSection>;
   centerLabel: string;
+  center?: { lat: number; lon: number } | null;
   onChange: (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => Promise<SaveResult>;
   onRevert: (card: UnitCard, from: "like" | "pass", to: "like" | "pass") => void;
   onReviewAgain: (card: UnitCard) => void;
@@ -302,6 +313,7 @@ function Grid({
             key={u.id}
             card={u}
             centerLabel={centerLabel}
+            center={center}
             onChange={onChange}
             onRevert={onRevert}
             onReviewAgain={(c) => {
@@ -331,6 +343,7 @@ function Grid({
 export function Shortlist({
   searchId,
   centerLabel,
+  center,
   likedTotal,
   includeRooms,
   onIncludeRooms,
@@ -341,6 +354,7 @@ export function Shortlist({
 }: {
   searchId: string;
   centerLabel: string;
+  center?: { lat: number; lon: number } | null;
   likedTotal: number | null;
   includeRooms: boolean;
   onIncludeRooms: (on: boolean) => void;
@@ -473,6 +487,7 @@ export function Shortlist({
         <Grid
           section={liked}
           centerLabel={centerLabel}
+          center={center}
           onChange={change}
           onRevert={revert}
           onReviewAgain={onReviewAgain}
@@ -498,6 +513,7 @@ export function Shortlist({
             <Grid
               section={passed}
               centerLabel={centerLabel}
+              center={center}
               onChange={change}
               onRevert={revert}
               onReviewAgain={onReviewAgain}

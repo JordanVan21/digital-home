@@ -14,6 +14,8 @@ export function makeCard(over: Partial<UnitCard> = {}): UnitCard {
     city: "San Jose",
     street: "1234 N 1st St",
     distanceMiles: 8.43,
+    lat: 37.3382,
+    lon: -121.8863,
     photos: ["https://img/1.jpg", "https://img/2.jpg", "https://img/3.jpg"],
     status: "active",
     postings: [

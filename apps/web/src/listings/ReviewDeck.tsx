@@ -36,6 +36,7 @@ import {
   sourceLabel,
 } from "./format";
 import { RunList, schedulePromised } from "./RunSummary";
+import { MiniMap } from "./MiniMap";
 import { BuildButton, Chips, EmptyPanel, ErrorPanel, RoomBadge } from "./ui";
 
 export const PAGE = 50;
@@ -238,10 +239,12 @@ export function newSinceOf(runs: Run[] | null): string | null {
 function Facts({
   card,
   centerLabel,
+  center,
   newSince,
 }: {
   card: UnitCard;
   centerLabel: string;
+  center?: { lat: number; lon: number } | null;
   newSince: string | null;
 }) {
   const price = formatPrice(card);
@@ -259,6 +262,12 @@ function Facts({
         <MapPin size={14} />
         {formatDistance(card, centerLabel)}
       </p>
+      <MiniMap
+        point={card.lat !== null && card.lon !== null ? { lat: card.lat, lon: card.lon } : null}
+        center={center}
+        centerLabel={centerLabel}
+        city={card.city}
+      />
       <Chips labels={flagChips(card)} />
       <div className="deck-ads">
         <h3>{ads.length === 1 ? "In 1 ad" : `In ${ads.length} ads`}</h3>
@@ -315,6 +324,7 @@ function DeckSkeleton() {
 export function ReviewDeck({
   searchId,
   centerLabel,
+  center,
   active,
   likedCount,
   includeRooms = false,
@@ -330,6 +340,8 @@ export function ReviewDeck({
 }: {
   searchId: string;
   centerLabel: string;
+  /** The search centre, shown as the second map marker. */
+  center?: { lat: number; lon: number } | null;
   active: boolean;
   likedCount: number | null;
   /** Also deal rooms in shared homes (AGE-27); changing it reloads the deck from the start. */
@@ -784,7 +796,7 @@ export function ReviewDeck({
         />
         <div className="deck-facts glass">
           <div className={`deck-facts-scroll enter-${enter}`} key={`${current.id}-${enter}`}>
-            <Facts card={current} centerLabel={centerLabel} newSince={newSinceOf(runs)} />
+            <Facts card={current} centerLabel={centerLabel} center={center} newSince={newSinceOf(runs)} />
           </div>
           <div className="deck-actions">
             {phone && undoButton}

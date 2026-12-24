@@ -527,3 +527,12 @@ Also touched: `main.tsx` (route), `components/TopBar.tsx` (Listings entry, phone
 - **"New today"** appears only for an apartment first seen at or after the start of the latest **ok** Craigslist check (`latestRuns[].lastOkStartedAt`). The same day but earlier (for example an interrupted attempt created it) reads "Found today". With no ok check on record the line reads "Found today" or the older wording; it never claims "New today".
 - **"N left to review"** is the server's total from the last load, less the decisions made here that the server had not yet saved when that load began (plus undos not yet saved). Loading the next batch never resets it.
 - **Phone header (390 px):** the tab buttons and their counts tighten, and the account button drops its chevron, so everything stays inside the pill.
+
+## 12. Addendum: minimap on each card (AGE-46)
+
+- **Where:** `MiniMap` sits under the distance line on the deck's facts panel and under the city line on each shortlist card (150 px tall, 14 px radius, full width of its column; same at 390 px).
+- **Map:** Leaflet with OpenStreetMap tiles (no key). The attribution "© OpenStreetMap" stays visible and clickable. The map is not draggable or zoomable; the whole map is one link that opens the spot in OpenStreetMap in a new tab ("Open this location in OpenStreetMap"). Its bottom 18 px are left free for the attribution link.
+- **Markers:** the apartment is a round `--like`-coloured dot; the search centre (e.g. Fremont) is a dark rounded square. A small key at the top-left names both ("Apartment", "Fremont"). The view fits both markers (padding 22 px, never closer than zoom 15).
+- **No coordinates:** a quiet inset row, pin icon + "Location not listed · San Jose" (city omitted when unknown). No map and no tiles are requested; no pin is ever invented.
+- **Lazy:** Leaflet is imported and the map built only when the element is within 100 px of the viewport (IntersectionObserver). The deck renders only the current card, so it builds one map at a time; the shortlist builds maps as cards scroll in.
+- **"Approximate":** not shown. The geocoder does not record how precise a location was (see report), so there is nothing true to label with.

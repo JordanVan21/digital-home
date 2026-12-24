@@ -20,6 +20,9 @@ export type UnitCard = {
   city: string | null;
   street: string | null;
   distanceMiles: number | null;
+  /** The apartment's map position; null when its ads gave none (AGE-46). */
+  lat: number | null;
+  lon: number | null;
   photos: string[];
   status: "active" | "possibly_gone";
   postings: {
@@ -168,6 +171,8 @@ type UnitRow = {
   sort_key: string;
   total_count: number | string;
   kind?: ListingKind | null;
+  lat?: number | string | null;
+  lon?: number | string | null;
 };
 
 /** "Not listed" flags each say a fact is unknown; the card shows the unit's facts. */
@@ -229,6 +234,8 @@ function toCard(r: UnitRow): UnitCard {
     city: r.city,
     street: r.street,
     distanceMiles,
+    lat: num(r.lat),
+    lon: num(r.lon),
     photos,
     status: r.status,
     postings: postings.map((p) => ({

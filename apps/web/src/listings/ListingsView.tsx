@@ -230,6 +230,7 @@ function Main({
             ref={deck}
             searchId={search.id}
             centerLabel={search.center.label}
+            center={search.center}
             active={tab === "review"}
             likedCount={liked}
             includeRooms={includeRooms}
@@ -249,6 +250,7 @@ function Main({
               key={reloadKey}
               searchId={search.id}
               centerLabel={search.center.label}
+              center={search.center}
               likedTotal={liked}
               includeRooms={includeRooms}
               onIncludeRooms={setIncludeRooms}

@@ -1204,3 +1204,85 @@
     opacity: 1;
   }
 }
+
+/* Minimap (AGE-46) */
+.minimap {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  margin: 8px 0 4px;
+  background: var(--glass-inset);
+}
+.minimap-map {
+  height: 150px;
+  width: 100%;
+  position: relative;
+  z-index: 0;
+}
+.minimap .leaflet-container {
+  font: inherit;
+  font-size: 10px;
+  background: var(--glass-inset);
+}
+/* The whole map is a link; its bottom strip is left free for the attribution link. */
+.minimap-open {
+  position: absolute;
+  inset: 0 0 18px 0;
+  z-index: 500;
+}
+.minimap-open:focus-visible {
+  outline: 2px solid var(--like);
+  outline-offset: -2px;
+}
+.minimap .leaflet-control-attribution {
+  z-index: 600;
+}
+.minimap-legend {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 550;
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 8px;
+  list-style: none;
+  font-size: 11px;
+  color: #3a3a3a;
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: 999px;
+  pointer-events: none;
+}
+.minimap-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.minimap-legend .map-pin {
+  width: 10px;
+  height: 10px;
+}
+.map-pin {
+  display: block;
+  width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.map-pin-home {
+  background: var(--like, #bc6848);
+}
+.map-pin-centre {
+  background: #3a3a3a;
+  border-radius: 3px;
+}
+.minimap-none {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--muted);
+}

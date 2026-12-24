@@ -134,6 +134,22 @@ describe("Shortlist decisions", () => {
   });
 });
 
+describe("Minimap (AGE-46)", () => {
+  it("shows a map for an apartment with coordinates and a note for one without", async () => {
+    data.listUnits.mockResolvedValue({
+      units: [
+        makeCard({ id: "a", street: "9 Oak St", decision: "like" }),
+        makeCard({ id: "b", street: "4 Elm St", city: "Milpitas", lat: null, lon: null, decision: "like" }),
+      ],
+      total: 2,
+      nextCursor: null,
+    });
+    setup();
+    expect(await screen.findByText("Location not listed · Milpitas")).toBeTruthy();
+    expect(screen.getAllByTestId("minimap")).toHaveLength(1);
+  });
+});
+
 describe("Include rooms (AGE-27)", () => {
   it("lists rooms with a badge only when the switch is on, and says so to the server", async () => {
     data.listUnits.mockResolvedValue({

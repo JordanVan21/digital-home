@@ -143,6 +143,17 @@ describe("listUnits", () => {
     expect(units[1]!.flags.sort()).toEqual(["baths_unknown", "beds_unknown", "price_unknown"]);
   });
 
+  it("maps lat/lon to numbers, and a pinless unit to null (AGE-46)", async () => {
+    h.rpc.mockResolvedValue({
+      data: [row({ id: "p", lat: 37.5, lon: "-121.98" }), row({ id: "n", lat: null, lon: null }), row({ id: "o" })],
+      error: null,
+    });
+    const { units } = await listUnits("s1", { decision: "all" });
+    expect(units[0]).toMatchObject({ lat: 37.5, lon: -121.98 });
+    expect(units[1]).toMatchObject({ lat: null, lon: null });
+    expect(units[2]).toMatchObject({ lat: null, lon: null });
+  });
+
   it("maps rows: price range, deduped photos, flag union, total", async () => {
     h.rpc.mockResolvedValue({ data: [row()], error: null });
     const { units, total } = await listUnits("s1", { decision: "all" });
