@@ -46,8 +46,11 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
 
 ## Limits
 
-- At most **25 result pages per site per run** (all searches together), or fewer if the
-  arguments say so.
+- Page caps come from the plan's `pageCaps`, never from your own judgement:
+  `pageCaps.<source>.perRun` result pages per source per run (all searches and URLs
+  together), and, where given, `pageCaps.<source>.perUrl` pages per results URL
+  (Apartments.com: per city search). The arguments may lower them, never raise them.
+  Without a plan `pageCaps` (an old plan), use 25 per site per run.
 - Pause **3 to 8 seconds** (vary it) between result pages and after each filter change,
   using the `computer` tool's `wait` action.
 - If a page does not load or browser tools fail 2 or 3 times in a row, stop that source,
@@ -82,8 +85,9 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
    Then open a **new tab** with `mcp__claude-in-chrome__tabs_create_mcp` for each source.
    Never reuse the person's own tabs.
 
-3. For each source, for each active search, for each URL in that source's list (the
-   page cap counts across all of them; when it is reached, stop with `page_cap`):
+3. For each source, for each active search, for each URL in that source's list, **in the
+   plan's order** (Apartments.com cities are nearest first, so the run cap cuts the
+   farthest ones):
    1. Navigate to the URL. Check for a block page right away (safety rules).
    2. Check the filters **in the site's own UI**: rentals only (Zillow: "For Rent"), max
       price = `maxRentDollars`, min beds = `minBeds` and min baths = `minBaths` when not
@@ -97,13 +101,15 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
       only some of the results for the area (for example "showing 500 of 1,234") or stops
       offering a next page before the count shown, read what it offers and finish with
       `stoppedBecause: "result_cap"`.
-      **Apartments.com** (`mode: "cities"`): one city search per URL, biggest nearby
-      markets first. Its city pages overlap at the edges; de-duplicate by
-      `sourceListingId`.
+      **Apartments.com** (`mode: "cities"`): one city search per URL, nearest first. Its
+      city pages overlap at the edges; de-duplicate by `sourceListingId`.
    4. Extract every card on the page (see "Extracting a card") and **save the inbox file
       right away** (step 4) before you do anything else, then go to the next results page
       with the site's own "Next" control, pausing 3 to 8 s. Move to the next URL when
-      there is no next page; stop the source when the page cap is reached (`page_cap`).
+      there is no next page, or when this URL has used `perUrl` pages while a next page
+      still exists (that city is **capped**). When the source has used `perRun` pages,
+      stop it: the city in progress (if it has a next page) and every city not started
+      yet are **capped** too. Either cap makes the source `stoppedBecause: "page_cap"`.
    5. Check for a block page after every navigation.
 
 4. **Save after every results page**, so a crash, a sleeping Mac or a timeout keeps
@@ -111,7 +117,7 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
    `<inbox>/<source>-<date>.json.meta.json` with the pages read so far:
 
    ```json
-   { "complete": false, "pages": 3, "stoppedBecause": "in_progress" }
+   { "complete": false, "pages": 3, "stoppedBecause": "in_progress", "cappedCities": [] }
    ```
 
    **then** overwrite `<inbox>/<source>-<date>.json` with one JSON array of all the
@@ -123,11 +129,16 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
    the final meta with the final `stoppedBecause`:
 
    ```json
-   { "complete": true, "pages": 7, "stoppedBecause": "end" }
+   { "complete": true, "pages": 7, "stoppedBecause": "end", "cappedCities": [] }
    ```
 
+   `cappedCities` lists the `label` of every results URL stopped by a page cap or never
+   reached because of one (for example `["San Jose, CA", "Walnut Creek, CA"]`); `[]`
+   when none. The daily script never treats a meta with capped cities as complete.
+
    `complete` is `true` **only** in that last write, and only if every URL for this
-   source (every search) reached its last results page (`stoppedBecause: "end"`).
+   source (every search) reached its own last results page (`stoppedBecause: "end"`,
+   `cappedCities: []`).
    Anything else (`"in_progress"`, `"page_cap"`, `"result_cap"`, `"challenge"`,
    `"sign_in"`, `"access_denied"`) is
    `complete: false`, so a partial or interrupted scrape never marks unseen apartments as

@@ -33,10 +33,9 @@ export function searchBounds(center: LatLon, radiusMiles: number): Bounds {
 export type NearbyCity = { label: string; distanceMiles: number };
 
 /**
- * Places whose centre lies within `radiusMiles` of `center`, with the distance to one
- * decimal. Biggest nearby markets first, so a run that hits the page cap has covered
- * them: ordered by housing units x (1 - distance / radius), which ranks a big city at the
- * edge of the radius (most of its listings outside it) below a mid-size one near the centre.
+ * Places whose centre lies within `radiusMiles` of `center`, nearest first (so a run that
+ * hits the source's page cap drops the farthest ones), with the distance to one decimal.
+ * A distance tie goes to more housing units, then the name.
  */
 export function citiesWithin(
   center: LatLon,
@@ -46,7 +45,6 @@ export function citiesWithin(
   return places
     .map(([label, lat, lon, units]) => ({ label, units, d: haversineMiles(center, { lat, lon }) }))
     .filter((p) => p.d <= radiusMiles)
-    .map((p) => ({ ...p, score: p.units * (1 - p.d / radiusMiles) }))
-    .sort((a, b) => b.score - a.score || a.d - b.d || a.label.localeCompare(b.label))
+    .sort((a, b) => a.d - b.d || b.units - a.units || a.label.localeCompare(b.label))
     .map((p) => ({ label: p.label, distanceMiles: Math.round(p.d * 10) / 10 }));
 }

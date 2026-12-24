@@ -15,14 +15,14 @@ export type ScrapeSearch = {
   /**
    * The whole radius (AGE-43): neither site has a radius filter, so the plan, not the
    * model, decides what is searched. `cities` are the listed places whose centre lies in
-   * the radius, most housing units first; ingest still drops listings outside it.
+   * the radius, nearest first; ingest still drops listings outside it.
    */
   coverage: { bounds: Bounds; cities: NearbyCity[] };
   /** The searches to run per site, in order, built here so the model never writes a URL. */
   sites: {
     /** One map-bounds search over `coverage.bounds`; the city searches if it fails. */
     zillow: { mode: "map_bounds"; urls: SiteUrl[]; fallbackUrls: SiteUrl[] };
-    /** No usable bounds URL is known, so one city search per `coverage.cities`. */
+    /** No usable bounds URL is known, so one city search per `coverage.cities`, in order. */
     apartments_com: { mode: "cities"; urls: SiteUrl[] };
   };
 };
@@ -37,12 +37,28 @@ export function citySlug(label: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+/**
+ * Result pages the skill may read per source and run, all searches together (`perRun`),
+ * and per results URL (`perUrl`). Apartments.com: 5 per city search, 80 per run
+ * (orchestrator ruling on AGE-43), so with cities nearest first the run cap cuts the
+ * farthest cities. A source that stops at either cap is incomplete (no stale marking).
+ */
+export type PageCaps = {
+  zillow: { perRun: number };
+  apartments_com: { perUrl: number; perRun: number };
+};
+export const PAGE_CAPS: PageCaps = {
+  zillow: { perRun: 25 },
+  apartments_com: { perUrl: 5, perRun: 80 },
+};
+
 /** What scripts/active-searches.ts prints: where to write, for which day, and the searches. */
 export type ScrapePlan = {
   /** Absolute path of apps/listings-worker/inbox. */
   inboxDir: string;
   /** Local run date (America/Los_Angeles), YYYY-MM-DD, for the inbox file names. */
   today: string;
+  pageCaps: PageCaps;
   searches: ScrapeSearch[];
 };
 
@@ -50,7 +66,7 @@ export function scrapePlan(
   searches: SearchWithId[],
   where: { inboxDir: string; today: string },
 ): ScrapePlan {
-  return { ...where, searches: toScrapeSearches(searches) };
+  return { ...where, pageCaps: PAGE_CAPS, searches: toScrapeSearches(searches) };
 }
 
 /** Zillow's map zoom for a box `lonSpan` degrees wide in a ~800 px map. */

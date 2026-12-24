@@ -276,9 +276,10 @@ for src in ${SOURCES[@]+"${SOURCES[@]}"}; do
   result="$(grep -E "^RESULT $src " "$out" 2>/dev/null | tail -n 1 || true)"
 
   if [ -f "$file" ]; then
-    # Only a scrape that reached the last results page may mark unseen units stale.
+    # Only a scrape that reached the last results page of every search may mark unseen
+    # units stale: a meta listing a city stopped by a page cap is never complete.
     complete=""
-    if [ -f "$meta" ] && node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(m.complete === true ? 0 : 1)' "$meta" 2>/dev/null; then
+    if [ -f "$meta" ] && node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const capped = m.cappedCities ?? []; process.exit(m.complete === true && Array.isArray(capped) && capped.length === 0 ? 0 : 1)' "$meta" 2>/dev/null; then
       complete="--complete"
     fi
     ingest_rc=0

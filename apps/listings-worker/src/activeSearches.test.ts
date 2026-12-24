@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { citySlug, scrapePlan, toScrapeSearches } from "./activeSearches";
+import { citySlug, PAGE_CAPS, scrapePlan, toScrapeSearches } from "./activeSearches";
 import { SEARCH } from "./ingest.test-helpers";
 import { searchBounds } from "./places";
 
@@ -15,7 +15,7 @@ describe("toScrapeSearches", () => {
       minBaths: null,
       coverage: { bounds: searchBounds(SEARCH.center, 25) },
     });
-    expect(s!.coverage.cities[0]).toEqual({ label: "San Jose, CA", distanceMiles: 19.7 });
+    expect(s!.coverage.cities[0]).toEqual({ label: "Newark, CA", distanceMiles: 3.9 });
   });
 
   it("keeps bed and bath minimums and rounds rent down to whole dollars", () => {
@@ -69,16 +69,20 @@ describe("whole-radius coverage (AGE-43)", () => {
   it("falls back to Zillow city searches for every coordinate-derived city", () => {
     expect(s!.sites.zillow.fallbackUrls.map((u) => u.label)).toEqual(cityLabels);
     expect(s!.sites.zillow.fallbackUrls[0]).toEqual({
-      label: "San Jose, CA",
-      url: "https://www.zillow.com/san-jose-ca/rentals/",
+      label: "Newark, CA",
+      url: "https://www.zillow.com/newark-ca/rentals/",
     });
   });
 
-  it("gives Apartments.com one city search per city in the radius, San Jose first", () => {
+  it("gives Apartments.com one city search per city in the radius, nearest first", () => {
     const { apartments_com } = s!.sites;
     expect(apartments_com.mode).toBe("cities");
     expect(apartments_com.urls.map((u) => u.label)).toEqual(cityLabels);
     expect(apartments_com.urls[0]).toEqual({
+      label: "Newark, CA",
+      url: "https://www.apartments.com/newark-ca/",
+    });
+    expect(apartments_com.urls).toContainEqual({
       label: "San Jose, CA",
       url: "https://www.apartments.com/san-jose-ca/",
     });
@@ -108,7 +112,15 @@ describe("scrapePlan", () => {
     expect(plan).toEqual({
       inboxDir: "/repo/apps/listings-worker/inbox",
       today: "2026-12-22",
+      pageCaps: PAGE_CAPS,
       searches: toScrapeSearches([SEARCH]),
+    });
+  });
+
+  it("carries the page caps per source (orchestrator ruling on AGE-43)", () => {
+    expect(PAGE_CAPS).toEqual({
+      zillow: { perRun: 25 },
+      apartments_com: { perUrl: 5, perRun: 80 },
     });
   });
 });

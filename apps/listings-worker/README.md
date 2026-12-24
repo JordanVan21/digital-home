@@ -212,7 +212,7 @@ beds/baths and the results URLs that cover the radius, see "Whole-radius coverag
 below). For each source and search it opens those URLs in a new tab, in order, checks
 price/beds/baths in the site's own UI (it never types a location or moves the map), pages
 through results 3 to 8 s apart
-(at most 25 result pages per site per run), and turns each card into a `RawListing` (site
+(within the plan's page caps), and turns each card into a `RawListing` (site
 ID from the card URL, price text exactly as shown, beds/baths/sqft as shown, address,
 lat/lon only if shown, card photos). An Apartments.com property with several floorplan
 rows becomes one listing per priced row, ID `<property id>:<floorplan>`; a single-unit
@@ -253,10 +253,14 @@ radius (`src/activeSearches.ts`, `src/places.ts`); the model never writes one:
   (`https://www.apartments.com/<city-st>/`) per place whose Census internal point lies
   inside the radius, from `src/data/us-places.json` (Census 2010 Gazetteer places with
   at least 10,000 housing units; regenerate with `scripts/build-places.ts`, see its
-  header). Ordered by housing units x (1 - distance / radius) so the biggest nearby markets
-  come first if the 25-page cap is hit; for Fremont 25 mi that is 34 cities starting San
-  Jose, Fremont, Oakland, Hayward, Sunnyvale, Santa Clara. A search with no listed place
-  inside its radius uses its own center label.
+  header). Nearest first (ties: more housing units), so the run cap cuts the farthest
+  cities; for Fremont 25 mi that is 34 cities starting Newark, Union City, Fremont. A
+  search with no listed place inside its radius uses its own center label.
+- **Page caps** are in the plan (`pageCaps`, `PAGE_CAPS` in `src/activeSearches.ts`):
+  Zillow 25 result pages per run; Apartments.com 5 per city search and 80 per run. A city
+  stopped by either cap (or never reached because of the run cap) goes in the meta's
+  `cappedCities`, the source ends `page_cap`, and `daily-scrape.sh` never ingests a meta
+  with capped cities as `--complete`.
 - The ingest radius filter still decides what is shown; city pages overlap at the edges
   and are de-duplicated by site ID.
 A source is `complete` only if every one of its URLs reached its last page, so a run that

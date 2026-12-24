@@ -500,4 +500,16 @@ sleep 60 & wait`,
       expect(r.calls).toEqual([]);
     });
   });
+
+  it("never ingests --complete when the meta lists capped cities, even if it says complete", () => {
+    const { inbox, run } = sandbox(
+      `echo '[]' > "apartments_com-$TODAY.json"
+echo '{"complete":true,"pages":80,"stoppedBecause":"end","cappedCities":["Oakland, CA"]}' > "apartments_com-$TODAY.json.meta.json"
+echo '[]' > "zillow-$TODAY.json"
+echo '{"complete":true,"pages":3,"stoppedBecause":"end","cappedCities":[]}' > "zillow-$TODAY.json.meta.json"`,
+    );
+    const r = run();
+    expect(r.calls).toContain(`listings ingest ${join(inbox, `apartments_com-${today}.json`)} --source apartments_com`);
+    expect(r.calls).toContain(`listings ingest ${join(inbox, `zillow-${today}.json`)} --source zillow --complete`);
+  });
 });

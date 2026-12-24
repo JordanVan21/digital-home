@@ -43,21 +43,23 @@ describe("citiesWithin", () => {
     ["Far, CA", 38.5, -121.5, 500_000],
   ];
 
-  it("keeps places whose centre is inside the radius, biggest nearby market first", () => {
+  it("keeps places whose centre is inside the radius, nearest first", () => {
     expect(citiesWithin(FREMONT, 25, places)).toEqual([
-      { label: "Near Big, CA", distanceMiles: 11.4 },
       { label: "Near Small, CA", distanceMiles: 0.1 },
+      { label: "Near Big, CA", distanceMiles: 11.4 },
     ]);
   });
 
-  it("ranks a big city at the edge of the radius below a mid-size one near the centre", () => {
-    const edge: Place[] = [
-      ["Edge Big, CA", 37.9, -121.9886, 200_000], // ~24 mi
-      ["Centre Mid, CA", 37.56, -121.99, 50_000],
+  it("breaks a distance tie by more housing units, then by name", () => {
+    const tie: Place[] = [
+      ["B Small, CA", 37.6, -121.9886, 10_000],
+      ["A Small, CA", 37.6, -121.9886, 10_000],
+      ["C Big, CA", 37.6, -121.9886, 90_000],
     ];
-    expect(citiesWithin(FREMONT, 25, edge).map((c) => c.label)).toEqual([
-      "Centre Mid, CA",
-      "Edge Big, CA",
+    expect(citiesWithin(FREMONT, 25, tie).map((c) => c.label)).toEqual([
+      "C Big, CA",
+      "A Small, CA",
+      "B Small, CA",
     ]);
   });
 
@@ -65,9 +67,12 @@ describe("citiesWithin", () => {
     expect(citiesWithin(FREMONT, 25, [places[2]!])).toEqual([]);
   });
 
-  it("covers the Fremont 25 mi search from the Census list, San Jose first", () => {
-    const labels = citiesWithin(FREMONT, 25).map((c) => c.label);
-    expect(labels.slice(0, 2)).toEqual(["San Jose, CA", "Fremont, CA"]);
+  it("covers the Fremont 25 mi search from the Census list, nearest first", () => {
+    const cities = citiesWithin(FREMONT, 25);
+    const labels = cities.map((c) => c.label);
+    expect(labels.slice(0, 3)).toEqual(["Newark, CA", "Union City, CA", "Fremont, CA"]);
+    const d = cities.map((c) => c.distanceMiles);
+    expect(d).toEqual([...d].sort((a, b) => a - b));
     expect(labels).toEqual(
       expect.arrayContaining(
         [
