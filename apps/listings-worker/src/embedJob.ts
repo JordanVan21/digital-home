@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { textModelId } from "@house/contracts";
 import { chunkUnitText, selectUnitPhotos, unitText } from "@house/listings";
 import { politeFetchBytes } from "./http";
 import type { EmbedUnit, ListingRepository, PhotoEmbeddingRow } from "./repository";
@@ -30,7 +31,7 @@ export interface FailureMemory {
 }
 
 export type EmbedCounts = {
-  /** Units that had anything written or removed. */
+  /** Units that had anything written or removed (photo rows, pruned rows or the text row). */
   units: number;
   /** Photo vectors written. */
   photos: number;
@@ -50,19 +51,16 @@ export type EmbedCounts = {
 export type EmbedOptions = {
   /** Most units to work on in this run. */
   limit: number;
-  fetchPhoto?: (url: string) => Promise<{ status: number; body: Buffer }>;
+  fetchPhoto?: (url: string) => Promise<{ status: number; body: Buffer; contentType?: string | null }>;
+  /** A known-good image: when a photo fails alone, this tells the photo's fault from the model's. */
+  probeImage?: Buffer;
   failures?: FailureMemory;
   deadlineMinutes?: number;
   clock?: () => number;
 };
 
-/**
- * How text vectors are made, stored as the text row's `model` (`<model id>@chunked-v1`):
- * the normalized mean of `chunkUnitText` chunk vectors. A row with any other marker
- * (the plain model id: one 64-token vector, before chunking) is re-embedded.
- */
-export const TEXT_EMBED_VERSION = "chunked-v1";
-export const textModelId = (modelId: string) => `${modelId}@${TEXT_EMBED_VERSION}`;
+// The text-row marker lives in contracts: vibe_rank and the browser read rows by it.
+export { TEXT_EMBED_VERSION, textModelId } from "@house/contracts";
 
 /** The normalized mean of unit vectors (null for none). */
 function meanVector(vs: Float32Array[]): Float32Array | null {
@@ -77,11 +75,13 @@ function meanVector(vs: Float32Array[]): Float32Array | null {
 /** What decides whether a unit's text vector is current (the full text, not the chunks). */
 export const textSourceHash = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-/** Downloads failing this many times in a row (not as gone) look like a block: stop. */
+/** Downloads failing this many times in a row (403, 429, 5xx, network) look like a block: stop. */
 const MAX_FAILURES_IN_A_ROW = 5;
 
-/** A gone photo, or a resource that is not one: retrying tomorrow will not help. */
-const permanent = (status: number) => status === 404 || status === 410 || status === 403;
+/** A gone photo: retrying tomorrow will not help. 403/429 are a block or rate limit, never cached. */
+const gone = (status: number) => status === 404 || status === 410;
+const notAnImage = (contentType: string | null | undefined) =>
+  !!contentType && !/^image\//i.test(contentType.trim());
 
 type Plan = {
   unit: EmbedUnit;
@@ -96,14 +96,15 @@ type Plan = {
 function plan(unit: EmbedUnit, failures: FailureMemory, counts: EmbedCounts): Plan {
   const embedded = new Set(unit.embeddedPhotos);
   // A photo that failed for good is left out, so the next one takes its place.
-  const postings = unit.postings.map((p) => ({
-    ...p,
-    photos: p.photos.filter((u) => {
+  const postings = unit.postings.map((p) => {
+    const photos = p.photos.filter((u) => {
       if (embedded.has(u) || !failures.skip(u)) return true;
       counts.skipped++;
       return false;
-    }),
-  }));
+    });
+    // The stored hash is the original lead's: it must not pass to the next photo.
+    return { ...p, photos, leadDropped: p.photos.length > 0 && photos[0] !== p.photos[0] };
+  });
   const keep = selectUnitPhotos(postings);
   // The newest posting that shows a photo owns its row.
   const owner = new Map<string, string>();
@@ -124,24 +125,49 @@ function plan(unit: EmbedUnit, failures: FailureMemory, counts: EmbedCounts): Pl
 
 const needsWork = (p: Plan) => p.missing.length > 0 || p.prune || p.textChanged;
 
-/** Embed `images`; when the batch fails, each image alone, so one bad photo fails only itself. */
-async function embedEach(model: EmbedModel, images: Buffer[]): Promise<(Float32Array | null)[]> {
-  if (images.length === 0) return [];
+/** A single-image failure taken as the model's (not the photo's) after this many in a row, with no probe. */
+const MODEL_FAILURES_IN_A_ROW = 3;
+
+/**
+ * Embed `images`; when the batch fails, each image alone, so one bad photo fails only
+ * itself (null). A single failure is the photo's only if the model still embeds the
+ * known-good `probe`; otherwise (or, without a probe, after 3 single failures in a row)
+ * it is the model's (load, runtime, out of memory): `modelError` is set and no photo is
+ * to blame.
+ */
+async function embedEach(
+  model: EmbedModel,
+  images: Buffer[],
+  probe: Buffer | undefined,
+): Promise<{ vectors: (Float32Array | null)[]; modelError?: string }> {
+  if (images.length === 0) return { vectors: [] };
   try {
     const out = await model.embedImages(images);
-    if (out.length === images.length) return out;
+    if (out.length === images.length) return { vectors: out };
   } catch {
     // fall through to one at a time
   }
-  const out: (Float32Array | null)[] = [];
+  const vectors: (Float32Array | null)[] = [];
+  let inARow = 0;
   for (const img of images) {
     try {
-      out.push((await model.embedImages([img]))[0] ?? null);
-    } catch {
-      out.push(null);
+      const [v] = await model.embedImages([img]);
+      if (!v) throw new Error("model returned no vector");
+      vectors.push(v);
+      inARow = 0;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (probe) {
+        try {
+          await model.embedImages([probe]);
+        } catch (probeErr) {
+          return { vectors, modelError: probeErr instanceof Error ? probeErr.message : String(probeErr) };
+        }
+      } else if (++inARow >= MODEL_FAILURES_IN_A_ROW) return { vectors, modelError: message };
+      vectors.push(null);
     }
   }
-  return out;
+  return { vectors };
 }
 
 export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: EmbedOptions): Promise<EmbedCounts> {
@@ -176,12 +202,15 @@ export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: Embe
       if (storedThisRun.has(m.url)) continue;
       try {
         const res = await fetchPhoto(m.url);
-        if (res.status === 200 && res.body.length > 0) {
+        if (res.status === 200 && notAnImage(res.contentType)) {
+          // The host answered, with something that is no photo: a dead link, not a block.
+          failures.record(m.url);
+          failuresInARow = 0;
+        } else if (res.status === 200 && res.body.length > 0) {
           fetched.push({ ...m, body: res.body });
           failuresInARow = 0;
           continue;
-        }
-        if (permanent(res.status)) {
+        } else if (gone(res.status)) {
           failures.record(m.url);
           failuresInARow = 0;
         } else {
@@ -195,10 +224,16 @@ export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: Embe
       }
       counts.failed++;
     }
-    const vectors = await embedEach(
+    const { vectors, modelError } = await embedEach(
       model,
       fetched.map((f) => f.body),
+      opts.probeImage,
     );
+    if (modelError) {
+      // The model's fault, not the photos': cache nothing, write nothing for this unit, stop.
+      counts.stopped = `model error: ${modelError}`;
+      break;
+    }
     const rows: PhotoEmbeddingRow[] = [];
     fetched.forEach((f, i) => {
       const embedding = vectors[i];
@@ -212,19 +247,25 @@ export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: Embe
     await repo.upsertPhotoEmbeddings(rows);
     for (const r of rows) storedThisRun.add(r.photoUrl);
     counts.photos += rows.length;
-    if (p.prune) counts.pruned += await repo.prunePhotoEmbeddings(unitId, p.keep);
+    let wrote = rows.length > 0;
+    if (p.prune) {
+      const n = await repo.prunePhotoEmbeddings(unitId, p.keep);
+      counts.pruned += n;
+      wrote ||= n > 0;
+    }
     if (p.textChanged) {
       // One batch: SigLIP reads 64 tokens, so each chunk is about 40 words.
       const embedding = meanVector(await model.embedTexts(chunkUnitText(p.text)));
       if (embedding) {
         await repo.upsertTextEmbedding({ unitId, embedding, model: textModel, sourceHash: p.textHash });
         counts.texts++;
+        wrote = true;
       }
     }
-    counts.units++;
+    if (wrote) counts.units++;
     counts.remaining--;
     if (failuresInARow >= MAX_FAILURES_IN_A_ROW) {
-      counts.stopped = `${MAX_FAILURES_IN_A_ROW} photo downloads failed in a row (last: ${lastFailure})`;
+      counts.stopped = `blocked by host: ${MAX_FAILURES_IN_A_ROW} photo downloads failed in a row (last: ${lastFailure})`;
       break;
     }
   }

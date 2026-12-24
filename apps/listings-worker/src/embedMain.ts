@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { EMBED_MODEL } from "@house/contracts";
 import { createClient } from "@supabase/supabase-js";
+import sharp from "sharp";
 import { createFileFailureMemory, formatEmbed, parseEmbedArgs, runEmbedJob, type EmbedCounts } from "./embedJob";
 import { createSupabaseRepository } from "./repository";
 
@@ -34,11 +35,17 @@ export async function runEmbed(
   // Loaded only here: importing the model sets up transformers.js (weights load on first use).
   const { embedImages, embedTexts } = await import("./embed/model");
   const failures = await createFileFailureMemory(FAILURES_FILE);
+  // A known-good image: if the model cannot embed even this, a failure is the model's.
+  const probeImage = await sharp({
+    create: { width: 64, height: 64, channels: 3, background: { r: 120, g: 160, b: 200 } },
+  })
+    .jpeg()
+    .toBuffer();
   try {
     const counts = await runEmbedJob(
       createSupabaseRepository(db),
       { id: EMBED_MODEL, embedImages, embedTexts },
-      { limit: args.limit, deadlineMinutes: args.deadlineMinutes, failures },
+      { limit: args.limit, deadlineMinutes: args.deadlineMinutes, failures, probeImage },
     );
     console.log(formatEmbed(counts));
     return { exitCode: counts.stopped ? 1 : 0, counts };

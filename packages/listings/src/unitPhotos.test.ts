@@ -4,6 +4,16 @@ import { CHUNK_WORDS, MAX_DESCRIPTION_CHARS, MAX_TEXT_CHUNKS, chunkUnitText, cle
 const day = (d: number) => `2026-12-${String(d).padStart(2, "0")}T12:00:00.000Z`;
 
 describe("selectUnitPhotos", () => {
+  it("a posting's hash belongs to its own first photo only", () => {
+    // The lead was dropped (a dead photo): photo 2 must not inherit the lead's hash.
+    expect(
+      selectUnitPhotos([
+        { photos: ["https://x/a.jpg"], photoHash: "255", lastSeenAt: day(3) },
+        { photos: ["https://x/b2.jpg"], photoHash: "255", leadDropped: true, lastSeenAt: day(2) },
+      ]),
+    ).toEqual(["https://x/a.jpg", "https://x/b2.jpg"]);
+  });
+
   it("dedupes by url and by hash", () => {
     const photos = selectUnitPhotos([
       // Oldest: its lead photo is the newest posting's, re-uploaded (same dHash).
@@ -103,6 +113,19 @@ describe("chunkUnitText", () => {
     expect(chunks.every((c) => words(c) <= CHUNK_WORDS)).toBe(true);
     // The 90-word sentence is cut on word boundaries.
     expect(chunks.slice(3).map(words)).toEqual([40, 40, 10]);
+  });
+
+  it("never splits inside a number or a URL (fix round 1)", () => {
+    expect(chunkUnitText("T\nRent $2,650.00 or $2.5k for 1.5 baths. See www.tempofremont.com now!")).toEqual([
+      "T",
+      "Rent $2,650.00 or $2.5k for 1.5 baths. See www.tempofremont.com now!",
+    ]);
+  });
+
+  it("keeps an empty title as an empty first line, so the ad text is never taken for it", () => {
+    const text = unitText([{ title: "", description: "Ad body here.", lastSeenAt: day(1) }]);
+    expect(text).toBe("\nAd body here.");
+    expect(chunkUnitText(text)).toEqual(["Ad body here."]);
   });
 
   it("is capped at 8 chunks", () => {

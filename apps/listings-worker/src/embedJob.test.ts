@@ -110,7 +110,7 @@ describe("runEmbedJob", () => {
     expect(state.textEmbeddings).toEqual([
       {
         unitId,
-        model: "fake-model@chunked-v1",
+        model: "fake-model@chunked-v2",
         sourceHash: textSourceHash("Title new\nCorner unit, big windows.\nTitle old"),
         dims: DIM,
       },
@@ -144,9 +144,12 @@ describe("runEmbedJob", () => {
       limit: 10,
       fetchPhoto: fakeFetch({ [photo("ok1")]: "\x01", [photo("bad")]: "bad", [photo("ok2")]: "\x03" }),
       failures,
+      probeImage: Buffer.from("\x09"),
     });
     expect(r).toMatchObject({ photos: 2, failed: 1 });
-    expect(model.imageCalls).toEqual([3, 1, 1, 1]);
+    expect(r.stopped).toBeUndefined();
+    // The batch, then each alone; the bad one's failure is checked on the known-good probe.
+    expect(model.imageCalls).toEqual([3, 1, 1, 1, 1]);
     expect(repo.inspect().photoEmbeddings.map((e) => e.photoUrl).sort()).toEqual([photo("ok1"), photo("ok2")]);
     expect(failures.record).toHaveBeenCalledWith(photo("bad"));
   });
@@ -168,12 +171,69 @@ describe("runEmbedJob", () => {
     fetchPhoto.mockImplementation(async () => ({ status: 429, body: Buffer.alloc(0) }));
     const r = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto, failures: noFailures() });
     expect(fetchPhoto).toHaveBeenCalledTimes(5);
-    expect(r.stopped).toMatch(/5 photo downloads failed in a row \(last: HTTP 429\)/);
+    expect(r.stopped).toMatch(/blocked by host: 5 photo downloads failed in a row \(last: HTTP 429\)/);
     // A gone photo is no sign of a block.
     const gone = fakeFetch({});
     const r2 = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto: gone, failures: noFailures() });
     expect(gone).toHaveBeenCalledTimes(6);
     expect(r2.stopped).toBeUndefined();
+  });
+
+  it("a run of 403s is a block: the run stops and nothing is cached", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, [posting("a", { photos: [photo("a1"), photo("a2"), photo("a3")] })]);
+    await seed(repo, [posting("b", { photos: [photo("b1"), photo("b2"), photo("b3")] })]);
+    const fetchPhoto = fakeFetch({});
+    fetchPhoto.mockImplementation(async () => ({ status: 403, body: Buffer.alloc(0) }));
+    const failures = noFailures();
+    const r = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto, failures });
+    expect(fetchPhoto).toHaveBeenCalledTimes(5);
+    expect(r.stopped).toMatch(/blocked by host.*HTTP 403/);
+    expect(failures.record).not.toHaveBeenCalled();
+  });
+
+  it("a 404, and a response that is not an image, are cached as dead photos", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, [posting("a", { photos: [photo("gone"), photo("html")] })]);
+    const fetchPhoto = vi.fn(async (url: string) =>
+      url === photo("gone")
+        ? { status: 404, body: Buffer.alloc(0) }
+        : { status: 200, body: Buffer.from("<html>"), contentType: "text/html" },
+    );
+    const failures = noFailures();
+    const r = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto, failures });
+    expect(r).toMatchObject({ failed: 2, photos: 0 });
+    expect(failures.record.mock.calls.map(([u]) => u)).toEqual([photo("gone"), photo("html")]);
+  });
+
+  it("a model error stops the run and caches nothing", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, [posting("a", { photos: [photo("a1"), photo("a2")] })]);
+    await seed(repo, [posting("b", { photos: [photo("b1")] })]);
+    const broken: EmbedModel = {
+      id: "fake-model",
+      embedImages: async () => {
+        throw new Error("onnxruntime: failed to allocate memory");
+      },
+      embedTexts: async (t) => t.map(() => new Float32Array(DIM)),
+    };
+    const served = { [photo("a1")]: "\x01", [photo("a2")]: "\x01", [photo("b1")]: "\x01" };
+    const failures = noFailures();
+    const r = await runEmbedJob(repo, broken, { limit: 10, fetchPhoto: fakeFetch(served), failures, probeImage: Buffer.from("\x09") });
+    expect(r.stopped).toMatch(/model error: onnxruntime: failed to allocate memory/);
+    expect(failures.record).not.toHaveBeenCalled();
+    expect(r.units).toBe(0);
+    expect(repo.inspect().photoEmbeddings).toEqual([]);
+  });
+
+  it("without a probe, several single-image failures in a row are taken as the model's", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, [posting("a", { photos: [photo("1"), photo("2"), photo("3"), photo("4")] })]);
+    const served = Object.fromEntries(["1", "2", "3", "4"].map((n) => [photo(n), "bad"]));
+    const failures = noFailures();
+    const r = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto: fakeFetch(served), failures });
+    expect(r.stopped).toMatch(/model error/);
+    expect(failures.record).not.toHaveBeenCalled();
   });
 
   it("a photo two units share is embedded once and never bounces between them", async () => {
@@ -257,7 +317,7 @@ describe("chunked text vectors", () => {
     const r = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto: fakeFetch({}), failures: noFailures() });
     expect(r.texts).toBe(1);
     expect(repo.inspect().textEmbeddings.map((t) => t.model)).toEqual([textModelId("fake-model")]);
-    expect(textModelId("fake-model")).toBe("fake-model@chunked-v1");
+    expect(textModelId("fake-model")).toBe("fake-model@chunked-v2");
   });
 });
 

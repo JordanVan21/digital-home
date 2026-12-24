@@ -31,7 +31,7 @@ const weekday = new Intl.DateTimeFormat("en-US", {
 const otherDay = weekday === "Sun" ? "Mon" : "Sun";
 const ALL_DAYS = "Mon,Tue,Wed,Thu,Fri,Sat,Sun";
 /** The last steps of every run: vibe-search vectors (AGE-50), then place ids (AGE-47). */
-const EMBED_CALL = "listings embed --limit 400";
+const EMBED_CALL = "listings embed --limit 400 --deadline-minutes 150";
 const PLACES_CALL = "listings places-match --limit 200";
 const TAIL = [EMBED_CALL, PLACES_CALL];
 const PLAN_CALL =

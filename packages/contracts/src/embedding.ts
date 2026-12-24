@@ -11,3 +11,12 @@ export const EMBED_DIM = 768;
  * as `revision`), so a re-upload of the weights cannot drift the shared vector space.
  */
 export const EMBED_REVISION = "4649052661e53c7000355844105f8a1792088239";
+
+/**
+ * How unit text vectors are made, stored in `listing_text_embeddings.model` as
+ * `<EMBED_MODEL>@<TEXT_EMBED_VERSION>`: the normalized mean of ~40-word chunk vectors
+ * (SigLIP reads 64 tokens). Read text rows by this marker; a row with another one is
+ * re-embedded. v2: sentences split only at . ! ? followed by whitespace.
+ */
+export const TEXT_EMBED_VERSION = "chunked-v2";
+export const textModelId = (modelId: string = EMBED_MODEL): string => `${modelId}@${TEXT_EMBED_VERSION}`;

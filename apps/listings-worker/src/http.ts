@@ -52,6 +52,7 @@ export async function politeFetch(
 export interface PoliteBytesResult {
   status: number;
   body: Buffer;
+  contentType: string | null;
 }
 
 /** `politeFetch` for a binary resource (a listing photo, AGE-50): same spacing, retries and User-Agent. */
@@ -62,6 +63,7 @@ export async function politeFetchBytes(
   return politeRequest(url, opts, "image/*", async (res) => ({
     status: res.status,
     body: Buffer.from(await res.arrayBuffer()),
+    contentType: res.headers.get("content-type"),
   }));
 }
 

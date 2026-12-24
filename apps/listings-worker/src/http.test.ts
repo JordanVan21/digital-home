@@ -128,7 +128,9 @@ describe("politeFetchBytes (AGE-50)", () => {
 
   it("returns the body as bytes, asks for images, and shares the per-host spacing", async () => {
     const bytes = new Uint8Array([0xff, 0xd8, 0x00, 0x01]);
-    fetchMock.mockImplementation(() => Promise.resolve(new Response(bytes, { status: 200 })));
+    fetchMock.mockImplementation(() =>
+      Promise.resolve(new Response(bytes, { status: 200, headers: { "content-type": "image/jpeg" } })),
+    );
     await politeFetch("https://img.test/page");
     const second = politeFetchBytes("https://img.test/a.jpg");
     await vi.advanceTimersByTimeAsync(1999);
@@ -137,6 +139,7 @@ describe("politeFetchBytes (AGE-50)", () => {
     const out = await second;
     expect(out.status).toBe(200);
     expect([...out.body]).toEqual([...bytes]);
+    expect(out.contentType).toBe("image/jpeg");
     const init = fetchMock.mock.calls[1]![1] as RequestInit;
     expect((init.headers as Record<string, string>).accept).toMatch(/^image\//);
     expect((init.headers as Record<string, string>)["user-agent"]).toBe(USER_AGENT);

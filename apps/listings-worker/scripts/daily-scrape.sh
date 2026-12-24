@@ -9,7 +9,7 @@
 #      and records a `skipped` run for any source with no file, a failed ingest, or a
 #      challenge. A source is never silent.
 #      On other days steps 2 and 3 are left out: nothing is recorded for those sources.
-#   4. pnpm listings embed --limit 400: vibe-search photo and ad-text vectors for units
+#   4. pnpm listings embed --limit 400 --deadline-minutes 150: vibe-search photo and ad-text vectors for units
 #      that miss them (AGE-50), every run, at most 400 units. Only on AC power; a failure
 #      is logged and never fails the scrape.
 #   5. pnpm listings places-match --limit 200: Google place ids for new apartment units
@@ -331,7 +331,7 @@ on_battery() { # pmset's first line: "Now drawing from 'Battery Power'" (no pmse
 }
 if on_battery; then
   stamp "embed skipped: on battery power"
-elif pnpm listings embed --limit 400; then :; else
+elif pnpm listings embed --limit 400 --deadline-minutes 150; then :; else
   stamp "embed failed (exit $?); continuing"
 fi
 

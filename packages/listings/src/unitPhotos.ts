@@ -41,14 +41,20 @@ const toHash = (h: bigint | string | null | undefined): bigint | null => {
  * has a stored hash (`photoHash`), so the hash test catches a re-uploaded lead photo.
  */
 export function selectUnitPhotos(
-  postings: { photos: string[]; photoHash?: bigint | string | null; lastSeenAt: string }[],
+  postings: {
+    photos: string[];
+    photoHash?: bigint | string | null;
+    /** The posting's first photo was left out (e.g. dead): `photoHash` is not this list's first's. */
+    leadDropped?: boolean;
+    lastSeenAt: string;
+  }[],
   max = MAX_UNIT_PHOTOS,
 ): string[] {
   const out: string[] = [];
   const urls = new Set<string>();
   const hashes: bigint[] = [];
   for (const p of newestFirst(postings)) {
-    const hash = toHash(p.photoHash);
+    const hash = p.leadDropped ? null : toHash(p.photoHash);
     p.photos.forEach((url, i) => {
       if (out.length >= max || urls.has(url)) return;
       const h = i === 0 ? hash : null;
@@ -81,7 +87,12 @@ export function unitText(
     seen.add(k);
     parts.push(t.replace(/\s+/g, " ").trim());
   };
-  if (sorted[0]) addTitle(sorted[0].title);
+  // Line 1 is always the newest title, even empty: chunkUnitText takes line 1 as the title.
+  if (sorted[0]) {
+    const t = sorted[0].title.replace(/\s+/g, " ").trim();
+    parts.push(t);
+    if (t) seen.add(titleKey(t));
+  }
   const description = sorted.map((p) => p.description?.trim() ?? "").find((d) => d !== "");
   if (description) parts.push(description);
   for (const p of sorted.slice(1)) addTitle(p.title);
@@ -106,8 +117,8 @@ export function chunkUnitText(text: string): string[] {
   const title = wordsOf(first).slice(0, CHUNK_WORDS);
   if (title.length > 0) chunks.push(title.join(" "));
   const body = rest.join(" ");
-  // Sentences end at . ! ? followed by space; anything left over is a sentence too.
-  const sentences = body.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [];
+  // Sentences end at . ! ? followed by whitespace, so "1.5", "$2.5k" and URLs stay whole.
+  const sentences = body.split(/(?<=[.!?])\s+/);
   let cur: string[] = [];
   const flush = () => {
     if (cur.length > 0) chunks.push(cur.join(" "));
