@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { selectUnitPhotos, unitText } from "@house/listings";
+import { chunkUnitText, selectUnitPhotos, unitText } from "@house/listings";
 import { politeFetchBytes } from "./http";
 import type { EmbedUnit, ListingRepository, PhotoEmbeddingRow } from "./repository";
 
@@ -56,7 +56,25 @@ export type EmbedOptions = {
   clock?: () => number;
 };
 
-/** What decides whether a unit's text vector is current. */
+/**
+ * How text vectors are made, stored as the text row's `model` (`<model id>@chunked-v1`):
+ * the normalized mean of `chunkUnitText` chunk vectors. A row with any other marker
+ * (the plain model id: one 64-token vector, before chunking) is re-embedded.
+ */
+export const TEXT_EMBED_VERSION = "chunked-v1";
+export const textModelId = (modelId: string) => `${modelId}@${TEXT_EMBED_VERSION}`;
+
+/** The normalized mean of unit vectors (null for none). */
+function meanVector(vs: Float32Array[]): Float32Array | null {
+  if (vs.length === 0) return null;
+  const out = new Float32Array(vs[0]!.length);
+  for (const v of vs) for (let i = 0; i < out.length; i++) out[i]! += v[i]!;
+  const n = Math.hypot(...out) || 1;
+  for (let i = 0; i < out.length; i++) out[i]! /= n;
+  return out;
+}
+
+/** What decides whether a unit's text vector is current (the full text, not the chunks). */
 export const textSourceHash = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /** Downloads failing this many times in a row (not as gone) look like a block: stop. */
@@ -133,7 +151,8 @@ export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: Embe
   const failures = opts.failures ?? { skip: () => false, record: () => {} };
   const counts: EmbedCounts = { units: 0, photos: 0, failed: 0, texts: 0, pruned: 0, skipped: 0, remaining: 0 };
 
-  const plans = (await repo.unitsNeedingEmbeddings({ model: model.id }))
+  const textModel = textModelId(model.id);
+  const plans = (await repo.unitsNeedingEmbeddings({ model: model.id, textModel }))
     .map((u) => plan(u, failures, counts))
     .filter(needsWork);
   // Units never embedded first: one whose photos keep failing must not starve new ones.
@@ -195,9 +214,10 @@ export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: Embe
     counts.photos += rows.length;
     if (p.prune) counts.pruned += await repo.prunePhotoEmbeddings(unitId, p.keep);
     if (p.textChanged) {
-      const [embedding] = await model.embedTexts([p.text]);
+      // One batch: SigLIP reads 64 tokens, so each chunk is about 40 words.
+      const embedding = meanVector(await model.embedTexts(chunkUnitText(p.text)));
       if (embedding) {
-        await repo.upsertTextEmbedding({ unitId, embedding, model: model.id, sourceHash: p.textHash });
+        await repo.upsertTextEmbedding({ unitId, embedding, model: textModel, sourceHash: p.textHash });
         counts.texts++;
       }
     }

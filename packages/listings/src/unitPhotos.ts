@@ -87,3 +87,48 @@ export function unitText(
   for (const p of sorted.slice(1)) addTitle(p.title);
   return cap(parts.join("\n"), MAX_DESCRIPTION_CHARS);
 }
+
+/** Words per text chunk: SigLIP's text encoder reads 64 tokens, about 40 words. */
+export const CHUNK_WORDS = 40;
+/** Chunks embedded per unit, the title's included. */
+export const MAX_TEXT_CHUNKS = 8;
+
+const wordsOf = (s: string) => s.split(/\s+/).filter(Boolean);
+
+/**
+ * `unitText` split for the text encoder (AGE-50): the title (its first line) is chunk 1,
+ * then the rest (ad text, other titles) in chunks of at most 40 words, whole sentences
+ * where they fit, else cut on word boundaries. At most 8 chunks; later text is dropped.
+ */
+export function chunkUnitText(text: string): string[] {
+  const [first = "", ...rest] = text.split("\n");
+  const chunks: string[] = [];
+  const title = wordsOf(first).slice(0, CHUNK_WORDS);
+  if (title.length > 0) chunks.push(title.join(" "));
+  const body = rest.join(" ");
+  // Sentences end at . ! ? followed by space; anything left over is a sentence too.
+  const sentences = body.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [];
+  let cur: string[] = [];
+  const flush = () => {
+    if (cur.length > 0) chunks.push(cur.join(" "));
+    cur = [];
+  };
+  for (const s of sentences) {
+    const w = wordsOf(s);
+    if (w.length === 0) continue;
+    if (cur.length + w.length <= CHUNK_WORDS) {
+      cur.push(...w);
+      continue;
+    }
+    flush();
+    // A sentence longer than a chunk is cut on word boundaries.
+    for (let i = 0; i < w.length; i += CHUNK_WORDS) {
+      const part = w.slice(i, i + CHUNK_WORDS);
+      if (part.length === CHUNK_WORDS) chunks.push(part.join(" "));
+      else cur = part;
+    }
+    if (chunks.length >= MAX_TEXT_CHUNKS) break;
+  }
+  flush();
+  return chunks.slice(0, MAX_TEXT_CHUNKS);
+}

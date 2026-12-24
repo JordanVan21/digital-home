@@ -181,7 +181,7 @@ export type EmbedUnit = {
   embeddedPhotos: string[];
   /** Photo URLs whose row (with the given model) belongs to this unit. */
   ownPhotos: string[];
-  /** `source_hash` of the unit's text embedding with the given model; null when it has none. */
+  /** `source_hash` of the unit's text embedding with the given text model; null when it has none. */
   textHash: string | null;
 };
 
@@ -410,7 +410,12 @@ export interface ListingRepository {
    * only test fixtures, with its postings and what is already embedded with `model`. The
    * embedding job decides what is missing (AGE-50).
    */
-  unitsNeedingEmbeddings(opts: { model: string; fixtures?: boolean }): Promise<EmbedUnit[]>;
+  unitsNeedingEmbeddings(opts: {
+    model: string;
+    /** The `model` text rows must carry to count (default `model`). */
+    textModel?: string;
+    fixtures?: boolean;
+  }): Promise<EmbedUnit[]>;
   /** Insert or replace photo vectors, keyed by photo URL. */
   upsertPhotoEmbeddings(rows: PhotoEmbeddingRow[]): Promise<void>;
   /** Insert or replace the unit's text vector. */
@@ -861,7 +866,7 @@ export function createSupabaseRepository(
 
     fingerprintConflicts: () => [...conflicts],
 
-    async unitsNeedingEmbeddings({ model, fixtures = false }) {
+    async unitsNeedingEmbeddings({ model, textModel = model, fixtures = false }) {
       type UnitRow = { id: string };
       type PostingRow = {
         id: string;
@@ -928,7 +933,7 @@ export function createSupabaseRepository(
       for (const [url, unitId] of byUrl) out.get(unitId)?.ownPhotos.push(url);
       for (const r of texts) {
         const u = out.get(r.unit_id);
-        if (u && r.model === model) u.textHash = r.source_hash;
+        if (u && r.model === textModel) u.textHash = r.source_hash;
       }
       return [...out.values()];
     },
@@ -2316,7 +2321,7 @@ export function createMemoryRepository(
       meta.description = description;
     },
 
-    async unitsNeedingEmbeddings({ model, fixtures = false }) {
+    async unitsNeedingEmbeddings({ model, textModel = model, fixtures = false }) {
       return [...units.values()]
         .filter((u) => fixtureUnits.has(u.id) === fixtures && unitKindOf(u.id) !== "not_housing")
         .map((u) => ({
@@ -2344,7 +2349,7 @@ export function createMemoryRepository(
             .map(([url]) => url),
           textHash: (() => {
             const t = textEmbeddings.get(u.id);
-            return t && t.model === model ? t.sourceHash : null;
+            return t && t.model === textModel ? t.sourceHash : null;
           })(),
         }));
     },

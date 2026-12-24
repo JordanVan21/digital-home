@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_DESCRIPTION_CHARS, cleanDescription, selectUnitPhotos, unitText } from "./unitPhotos";
+import { CHUNK_WORDS, MAX_DESCRIPTION_CHARS, MAX_TEXT_CHUNKS, chunkUnitText, cleanDescription, selectUnitPhotos, unitText } from "./unitPhotos";
 
 const day = (d: number) => `2026-12-${String(d).padStart(2, "0")}T12:00:00.000Z`;
 
@@ -78,5 +78,42 @@ describe("cleanDescription", () => {
     expect(cleanDescription("  a \n\n b\t c ")).toBe("a b c");
     expect([...cleanDescription("é".repeat(4100))]).toHaveLength(4000);
     expect(cleanDescription(" \n ")).toBe("");
+  });
+});
+
+describe("chunkUnitText", () => {
+  const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
+
+  it("gives one chunk for a title alone, and the title first otherwise", () => {
+    expect(chunkUnitText("Sunny 2BR")).toEqual(["Sunny 2BR"]);
+    expect(chunkUnitText("Sunny 2BR\nBig windows. Near BART.\nOther title")).toEqual([
+      "Sunny 2BR",
+      "Big windows. Near BART. Other title",
+    ]);
+    expect(chunkUnitText("")).toEqual([]);
+  });
+
+  it("keeps sentences whole when they fit, and no chunk exceeds the word limit", () => {
+    const sentence = (n: number) => `${Array.from({ length: n }, (_, i) => `w${i}`).join(" ")}.`;
+    const text = `Title\n${sentence(25)} ${sentence(25)} ${sentence(90)}`;
+    const chunks = chunkUnitText(text);
+    expect(chunks[0]).toBe("Title");
+    expect(chunks[1]).toBe(sentence(25));
+    expect(chunks[2]).toBe(sentence(25));
+    expect(chunks.every((c) => words(c) <= CHUNK_WORDS)).toBe(true);
+    // The 90-word sentence is cut on word boundaries.
+    expect(chunks.slice(3).map(words)).toEqual([40, 40, 10]);
+  });
+
+  it("is capped at 8 chunks", () => {
+    const long = Array.from({ length: 1000 }, (_, i) => `w${i}`).join(" ");
+    const chunks = chunkUnitText(`A title\n${long}`);
+    expect(chunks).toHaveLength(MAX_TEXT_CHUNKS);
+    expect(chunks[0]).toBe("A title");
+  });
+
+  it("caps an over-long title at the word limit too", () => {
+    const title = Array.from({ length: 50 }, (_, i) => `t${i}`).join(" ");
+    expect(words(chunkUnitText(title)[0]!)).toBe(CHUNK_WORDS);
   });
 });

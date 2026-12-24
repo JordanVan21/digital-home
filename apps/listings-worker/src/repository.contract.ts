@@ -1032,6 +1032,11 @@ export function runRepositoryContract(
       expect([...after!.embeddedPhotos].sort()).toEqual([photo(1), photo(2)]);
       expect([...after!.ownPhotos].sort()).toEqual([photo(1), photo(2)]);
       expect(after!.textHash).toBe("h2");
+      // Text rows count only with the text model asked for (chunked vectors are marked).
+      const marked = (await h.repo.unitsNeedingEmbeddings({ model: "m1", textModel: "m1@v2", fixtures: true })).find(
+        (u) => u.unitId === unitId,
+      );
+      expect(marked).toMatchObject({ textHash: null, ownPhotos: expect.arrayContaining([photo(1)]) });
       // Another model's vectors do not count.
       expect(await find("m2")).toMatchObject({ embeddedPhotos: [], ownPhotos: [], textHash: null });
 

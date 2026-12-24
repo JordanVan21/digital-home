@@ -3,7 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { NormalizedPosting } from "@house/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { createFileFailureMemory, parseEmbedArgs, runEmbedJob, textSourceHash, type EmbedModel } from "./embedJob";
+import {
+  createFileFailureMemory,
+  parseEmbedArgs,
+  runEmbedJob,
+  textModelId,
+  textSourceHash,
+  type EmbedModel,
+} from "./embedJob";
 import { createMemoryRepository, type MemoryRepository } from "./repository";
 
 const DIM = 4;
@@ -98,11 +105,12 @@ describe("runEmbedJob", () => {
     // Taken from the newest posting that shows it.
     expect(a).toMatchObject({ postingId: postingId("new"), unitId, model: "fake-model", dims: DIM });
     expect(state.photoEmbeddings.map((e) => e.photoUrl).sort()).toEqual([photo("a"), photo("b")]);
-    expect(model.textCalls).toEqual([["Title new\nCorner unit, big windows.\nTitle old"]]);
+    // One batch of chunks: the title, then the ad text and other titles.
+    expect(model.textCalls).toEqual([["Title new", "Corner unit, big windows. Title old"]]);
     expect(state.textEmbeddings).toEqual([
       {
         unitId,
-        model: "fake-model",
+        model: "fake-model@chunked-v1",
         sourceHash: textSourceHash("Title new\nCorner unit, big windows.\nTitle old"),
         dims: DIM,
       },
@@ -219,6 +227,37 @@ describe("runEmbedJob", () => {
     );
     expect(r.units).toBe(1);
     expect(r.stopped).toMatch(/deadline/);
+  });
+});
+
+describe("chunked text vectors", () => {
+  it("stores the normalized mean of the chunk vectors", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, [posting("p", { description: "Ad text." })]);
+    const stored: Float32Array[] = [];
+    const model: EmbedModel = {
+      id: "m",
+      embedImages: async () => [],
+      // Chunk 1 along x, chunk 2 along y: the mean, normalized, is (1, 1) / sqrt 2.
+      embedTexts: async (texts) => texts.map((_, i) => Float32Array.from([i === 0 ? 1 : 0, i === 1 ? 1 : 0])),
+    };
+    await runEmbedJob(
+      { ...repo, upsertTextEmbedding: async (row) => void stored.push(row.embedding) },
+      model,
+      { limit: 10, fetchPhoto: fakeFetch({}), failures: noFailures() },
+    );
+    expect([...stored[0]!].map((x) => x.toFixed(4))).toEqual(["0.7071", "0.7071"]);
+  });
+
+  it("re-embeds a text row written before chunking (plain model id)", async () => {
+    const repo = createMemoryRepository();
+    const unitId = await seed(repo, [posting("p", { description: "Ad text." })]);
+    const text = "Title p\nAd text.";
+    await repo.upsertTextEmbedding({ unitId, embedding: new Float32Array(DIM), model: "fake-model", sourceHash: textSourceHash(text) });
+    const r = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto: fakeFetch({}), failures: noFailures() });
+    expect(r.texts).toBe(1);
+    expect(repo.inspect().textEmbeddings.map((t) => t.model)).toEqual([textModelId("fake-model")]);
+    expect(textModelId("fake-model")).toBe("fake-model@chunked-v1");
   });
 });
 
