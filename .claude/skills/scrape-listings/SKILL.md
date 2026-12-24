@@ -88,23 +88,34 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
       map", zoom the map out with its own zoom button until it spans roughly
       `radiusMiles` around the center; otherwise keep the city results. Listings outside
       the radius are filtered at ingest anyway, so do not over-work this.
-   4. Extract every card on the page (see "Extracting a card"), then go to the next
-      results page with the site's own "Next" control, pausing 3 to 8 s. Stop when there
-      is no next page (`end`) or the page cap is reached (`page_cap`).
+   4. Extract every card on the page (see "Extracting a card") and **save the inbox file
+      right away** (step 4) before you do anything else, then go to the next results page
+      with the site's own "Next" control, pausing 3 to 8 s. Stop when there is no next
+      page (`end`) or the page cap is reached (`page_cap`).
    5. Check for a block page after every navigation.
 
-4. Write the source's cards (all searches together, de-duplicated by
-   `sourceListingId`) as one JSON array to `<inbox>/<source>-<date>.json`, and next to it
-   `<inbox>/<source>-<date>.json.meta.json`:
+4. **Save after every results page**, so a crash, a sleeping Mac or a timeout keeps
+   everything scraped so far. Each time, overwrite `<inbox>/<source>-<date>.json` with
+   one JSON array of all the source's cards so far (all searches together,
+   de-duplicated by `sourceListingId`), then overwrite
+   `<inbox>/<source>-<date>.json.meta.json` with the pages read so far:
+
+   ```json
+   { "complete": false, "pages": 3, "stoppedBecause": "in_progress" }
+   ```
+
+   Write the cards file first and the meta file second. When the source is finished,
+   write both one last time with the final `stoppedBecause`:
 
    ```json
    { "complete": true, "pages": 7, "stoppedBecause": "end" }
    ```
 
-   `complete` is `true` **only** if every search for this source reached its last results
-   page (`stoppedBecause: "end"`). Anything else (`"page_cap"`, `"challenge"`,
-   `"sign_in"`, `"access_denied"`) is `complete: false`, so a partial scrape never marks
-   unseen apartments as gone. `pages` is the number of result pages read for the source.
+   `complete` is `true` **only** in that last write, and only if every search for this
+   source reached its last results page (`stoppedBecause: "end"`). Anything else
+   (`"in_progress"`, `"page_cap"`, `"challenge"`, `"sign_in"`, `"access_denied"`) is
+   `complete: false`, so a partial or interrupted scrape never marks unseen apartments as
+   gone. `pages` is the number of result pages read for the source.
    If no cards were found at all (and no block was seen), still write the empty array:
    the worker records that as a failed run, which is the honest outcome.
 
@@ -124,9 +135,10 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
 
 On a block page, stop the source (safety rules), then:
 
-1. If you already extracted cards for it, write them to `<inbox>/<source>-<date>.json`
-   with the meta file `{ "complete": false, "pages": <n>, "stoppedBecause": "challenge" }`
-   (or `"sign_in"`, `"access_denied"`). They are ingested without stale-marking.
+1. If you already extracted cards for it, they are already in `<inbox>/<source>-<date>.json`
+   (saved after each page); rewrite its meta file as
+   `{ "complete": false, "pages": <n>, "stoppedBecause": "challenge" }` (or `"sign_in"`,
+   `"access_denied"`). They are ingested without stale-marking.
 2. Write a short factual reason to `<inbox>/<source>-<date>.skipped.txt`, e.g.
    `zillow: PerimeterX press-and-hold challenge on page 3`. The daily script records it
    as today's skipped run for that source.

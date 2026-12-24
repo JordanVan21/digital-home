@@ -50,6 +50,12 @@ function sandbox(claudeBody: string, pnpmBody = "exit 0", searches = 1) {
 case "$*" in *active-searches*) printf '%s' '${plan(searches)}'; exit 0;; esac
 ${pnpmBody}`,
   );
+  // Stands in for macOS caffeinate on every host: logs its args, then runs the command.
+  stub(
+    "caffeinate",
+    `[ -n "\${STUB_CAF:-}" ] && printf '%s\\n' "$*" >> "$STUB_CAF"
+shift 2; exec "$@"`,
+  );
   const log = join(root, "pnpm.log");
   const run = (env: Record<string, string> = {}, args: string[] = []) => {
     const started = Date.now();
@@ -74,8 +80,14 @@ ${pnpmBody}`,
       : [];
     return { ...r, calls, ms: Date.now() - started };
   };
-  return { root, inbox, run };
+  return { root, inbox, scripts, run };
 }
+
+// The two watchdog tests take timeout (1 s) + grace (2 s) + script start-up (the guard
+// self-test and plan parsing start node several times: 0.3 to 2.5 s, more on a busy host),
+// so 3.3 to 6 s in all. vitest's 5 s default made them fail about half the time. Wall time
+// also counts host sleep, so run these on an awake machine.
+const WATCHDOG_TEST_MS = 20_000;
 
 const dead = (pidsFile: string) => {
   for (const pid of readFileSync(pidsFile, "utf8").trim().split("\n"))
@@ -105,7 +117,7 @@ describe("daily-scrape.sh", () => {
       expect.stringMatching(/^listings ingest --skip zillow --reason Chrome or Claude unavailable: claude exit 137/),
       expect.stringMatching(/^listings ingest --skip apartments_com --reason Chrome or Claude unavailable: claude exit 137/),
     ]);
-  });
+  }, WATCHDOG_TEST_MS);
 
   it("KILLs a TERM-ignoring group member after the leader exits on TERM", () => {
     const { root, run } = sandbox(
@@ -125,7 +137,7 @@ sleep 60 & wait`,
     expect(r.stdout).toMatch(/claude exited 143 \(stopped by the 1s timeout\)/);
     expect(r.stdout).toMatch(/still alive after 2s; sending KILL/);
     dead(pids);
-  });
+  }, WATCHDOG_TEST_MS);
 
   it("runs claude sandboxed: inbox cwd, skill + plan prompt, hook settings, no Bash", () => {
     const { root, run } = sandbox(
@@ -153,10 +165,11 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
       "mcp__claude-in-chrome__form_input",
       "mcp__claude-in-chrome__get_page_text",
       `Read(/${inbox}/**)`,
-      `Write(/${inbox}/**)`,
+      // Edit rules cover every file-editing tool; a Write(...) rule is ignored with a warning.
       `Edit(/${inbox}/**)`,
     ]);
     expect(allowed.some((t) => t.startsWith("Bash"))).toBe(false);
+    expect(allowed.some((t) => t.startsWith("Write"))).toBe(false);
     expect(denied).toEqual([
       "Bash",
       "mcp__claude-in-chrome__javascript_tool",
@@ -279,5 +292,25 @@ echo 'zillow: press-and-hold challenge on page 3' > "zillow-$TODAY.skipped.txt"`
       `listings ingest ${z} --source zillow`,
     ]);
     expect(again.stdout).toMatch(/apartments_com: no inbox file for .*; nothing to ingest/);
+  });
+
+  it("re-runs itself once under caffeinate -i -s so the Mac stays awake for the whole run", () => {
+    const { root, scripts, run } = sandbox("exit 0");
+    const caf = join(root, "caf.log");
+    const r = run({ STUB_CAF: caf }, ["--ingest-only"]);
+    expect(r.status).toBe(0);
+    expect(readFileSync(caf, "utf8").trim().split("\n")).toEqual([
+      `-i -s /bin/bash ${join(scripts, "daily-scrape.sh")} --ingest-only`,
+    ]);
+    expect(r.stdout).toMatch(/daily-scrape start --ingest-only/);
+    expect(r.stdout).toMatch(/zillow: no inbox file for .*; nothing to ingest/);
+  });
+
+  it("runs without caffeinate where it is missing, and says the Mac may sleep", () => {
+    const { run } = sandbox("exit 0");
+    const r = run({ CAFFEINATE: "no-such-caffeinate" }, ["--ingest-only"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/caffeinate not found; the Mac may sleep during this run/);
+    expect(r.stdout).toMatch(/zillow: no inbox file for .*; nothing to ingest/);
   });
 });

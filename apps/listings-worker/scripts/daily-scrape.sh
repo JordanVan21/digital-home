@@ -12,6 +12,19 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+
+# Keep the Mac awake for the whole run: re-run this script once under `caffeinate -i -s`
+# (no idle sleep; no system sleep while on AC power). A closed lid on battery still
+# sleeps. caffeinate is macOS-only, so elsewhere the script runs as is.
+CAFFEINATE="${CAFFEINATE:-caffeinate}"
+if [ -z "${DAILY_SCRAPE_AWAKE:-}" ]; then
+  export DAILY_SCRAPE_AWAKE=1
+  if command -v "$CAFFEINATE" >/dev/null 2>&1; then
+    exec "$CAFFEINATE" -i -s /bin/bash "$HERE/${0##*/}" "$@"
+  fi
+  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] caffeinate not found; the Mac may sleep during this run"
+fi
+
 REPO="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || (cd "$HERE/../../.." && pwd))"
 cd "$REPO"
 
@@ -27,7 +40,8 @@ INBOX="$REPO/apps/listings-worker/inbox"
 # The nested run is sandboxed (page text is untrusted and may try to prompt-inject it):
 # - cwd is the inbox, so the auto-allowed file tools see nothing else in the repo;
 # - the script reads the plan itself and passes it in the prompt, so no Bash at all;
-# - only the browser read/navigate tools plus Read/Write/Edit under the inbox;
+# - only the browser read/navigate tools plus Read/Edit under the inbox (an Edit rule
+#   covers every file-editing tool, Write included; a Write(...) rule is ignored);
 # - a PreToolUse hook (chrome-url-guard.mjs, via --settings) limits navigate and new
 #   tabs to https://(www.)zillow.com and https://(www.)apartments.com.
 ALLOWED_TOOLS=(
@@ -41,7 +55,6 @@ ALLOWED_TOOLS=(
   "mcp__claude-in-chrome__form_input"
   "mcp__claude-in-chrome__get_page_text"
   "Read(/$INBOX/**)"
-  "Write(/$INBOX/**)"
   "Edit(/$INBOX/**)"
 )
 DISALLOWED_TOOLS=(

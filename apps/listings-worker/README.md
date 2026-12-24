@@ -168,6 +168,14 @@ first, the executive runs once:
 sudo pmset repeat wakeorpoweron MTWRFSU 07:55:00
 ```
 
+**Power.** The wake schedule only wakes the Mac; it does not keep it awake. Once
+running, `daily-scrape.sh` re-runs itself under `caffeinate -i -s`, which keeps the Mac
+awake until the script ends, but `-s` only holds while the Mac is **on AC power**. On
+battery a closed lid still sleeps the Mac within a minute, and the Chrome run dies with
+"Your computer went to sleep mid-response" (this happened in the AGE-16 validation run,
+AGE-41). So keep the Mac plugged in for the 08:00 run. Without `caffeinate` (not macOS)
+the script logs "caffeinate not found; the Mac may sleep during this run" and carries on.
+
 Logs: `~/Library/Logs/digital-home/listings.log` (stdout: ISO-timestamped start and end lines with exit code and duration, plus the count table) and `listings.err.log` (stderr). Each is trimmed to its last 5,000 lines whenever the worker starts.
 
 **Deadline.** `once` and `ingest` accept `--deadline-minutes <n>` (default 360). If the run is still going then, the in-flight run is recorded `failed` with `deadline exceeded after <n> min`, no further runs start, and the exit code is 1. This keeps a hung run from blocking every later daily run.
@@ -198,10 +206,12 @@ sets location/price/beds through the site's own UI, pages through results 3 to 8
 (at most 25 result pages per site per run), and turns each card into a `RawListing` (site
 ID from the card URL, price text exactly as shown, beds/baths/sqft as shown, address,
 lat/lon only if shown, card photos). An Apartments.com property with several floorplan
-rows becomes one listing per priced row, ID `<property id>:<floorplan>`. It writes
-`inbox/<source>-<date>.json` (gitignored) plus `<file>.meta.json`
-(`{ "complete", "pages", "stoppedBecause" }`; `complete` only when every search reached
-its last page). On a CAPTCHA, "press and hold", sign-in wall or access-denied page it stops
+rows becomes one listing per priced row, ID `<property id>:<floorplan>`. After every
+results page it overwrites `inbox/<source>-<date>.json` (gitignored) with all cards so
+far, then `<file>.meta.json` (`{ "complete", "pages", "stoppedBecause" }`), so a crash,
+a sleeping Mac or the timeout keeps what was scraped. `complete` stays `false`
+(`"in_progress"`) until the final write, and is `true` only when every search reached
+its last page. On a CAPTCHA, "press and hold", sign-in wall or access-denied page it stops
 that source at once without touching the page, writes what it already had (marked
 incomplete) and `<source>-<date>.skipped.txt` with what it saw. It never logs in, never
 solves a challenge, submits no form other than the site's search filters, treats page
@@ -219,8 +229,10 @@ ingest with `apps/listings-worker/scripts/daily-scrape.sh --ingest-only`.
    - **cwd = `apps/listings-worker/inbox/`**, so the file tools Claude Code auto-allows in
      its working directory see only the inbox, not the repo or `.env`;
    - **no shell**: `--allowedTools` is only the Claude-in-Chrome tabs/navigate/computer/
-     read_page/find/form_input/get_page_text tools plus `Read`/`Write`/`Edit` under the
-     inbox; `--disallowedTools` adds `Bash`, the Chrome JavaScript, batch, file-upload,
+     read_page/find/form_input/get_page_text tools plus `Read` and `Edit` under the
+     inbox (an `Edit(path)` rule covers every file-editing tool, `Write` included; Claude
+     Code ignores a `Write(path)` rule and logs "Permission allow rule ... is not
+     matched"); `--disallowedTools` adds `Bash`, the Chrome JavaScript, batch, file-upload,
      shortcut and browser-switching tools, `Read(.env*)` and `Read(**/.env*)`;
    - **URL allowlist hook**: `scripts/chrome-url-guard.mjs`, wired as a PreToolUse hook
      through a generated `--settings` file, lets the Chrome navigate and new-tab tools
@@ -255,7 +267,8 @@ non-zero if Craigslist failed, Claude failed or timed out, an ingest failed, or 
 produced nothing. `daily-scrape.sh --ingest-only` runs step 3 alone.
 
 **Requirements for the 08:00 run:**
-- The Mac is awake (see the `pmset` wake schedule above) and the executive is logged in.
+- The Mac is awake (see the `pmset` wake schedule above), **on AC power** (see Power
+  above: on battery a closed lid sleeps it mid-run), and the executive is logged in.
 - Google Chrome is open with the Claude in Chrome extension installed and connected,
   signed in to the same claude.ai account and organization as Claude Code.
 - Exactly one browser is selected for Claude Code. If more than one Chrome (another Mac
