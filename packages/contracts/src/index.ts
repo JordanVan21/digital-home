@@ -15,3 +15,4 @@ export {
   Vec3,
 } from "./compat";
 export * from "./listings";
+export * from "./embedding";

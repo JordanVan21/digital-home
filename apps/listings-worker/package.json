@@ -7,12 +7,14 @@
     "start": "tsx --env-file=../../.env src/main.ts",
     "once": "tsx --env-file=../../.env src/main.ts once",
     "seed-search": "tsx --env-file=../../.env scripts/seed-search.ts",
+    "model-sanity": "tsx --env-file=../../.env scripts/model-sanity.ts",
     "test": "vitest run --root ../.. apps/listings-worker",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@house/contracts": "workspace:*",
     "@house/listings": "workspace:*",
+    "@huggingface/transformers": "4.3.2",
     "@supabase/supabase-js": "^2.45.0",
     "node-html-parser": "^7.0.1",
     "sharp": "^0.35.5"
