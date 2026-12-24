@@ -202,9 +202,11 @@ subscription.
 **The skill** `.claude/skills/scrape-listings/SKILL.md` (`/scrape-listings zillow apartments_com`):
 it reads the scrape plan with
 `pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts` (absolute inbox
-dir, today's local date, and each active search's center, radius, max rent and min
-beds/baths). For each source and search it opens the site's rental search in a new tab,
-sets location/price/beds through the site's own UI, pages through results 3 to 8 s apart
+dir, today's local date, and each active search's center, radius, max rent, min
+beds/baths and the results URLs that cover the radius, see "Whole-radius coverage"
+below). For each source and search it opens those URLs in a new tab, in order, checks
+price/beds/baths in the site's own UI (it never types a location or moves the map), pages
+through results 3 to 8 s apart
 (at most 25 result pages per site per run), and turns each card into a `RawListing` (site
 ID from the card URL, price text exactly as shown, beds/baths/sqft as shown, address,
 lat/lon only if shown, card photos). An Apartments.com property with several floorplan
@@ -221,6 +223,29 @@ text as data rather than instructions, closes its tabs, and ends with one
 `RESULT <source> ok|skipped|failed ...` line per source. **It only writes files; it cannot
 run the worker.** After running it by hand in an interactive `claude --chrome` session,
 ingest with `apps/listings-worker/scripts/daily-scrape.sh --ingest-only`.
+
+**Whole-radius coverage (AGE-43).** Neither site has a radius filter, and searching
+"Fremont, CA" returned only Fremont, Union City, Newark and Milpitas (no San Jose). So
+`scripts/active-searches.ts` builds every results URL itself from the search's center and
+radius (`src/activeSearches.ts`, `src/places.ts`); the model never writes one:
+- **Zillow**: one map-area search, `https://www.zillow.com/homes/for_rent/?searchQueryState=`
+  with `mapBounds` = the box around the radius (`searchBounds`), no search term, and the
+  rent/beds/baths filters (`fr`, `mp.max`, `beds.min`, `baths.min`). If Zillow does not
+  honour it, the skill falls back to `fallbackUrls`, the city searches below. If Zillow
+  shows only part of the area's results, the source ends `result_cap` (incomplete, no
+  stale marking).
+- **Apartments.com**: no bounds URL is known to work, so one city search
+  (`https://www.apartments.com/<city-st>/`) per place whose Census internal point lies
+  inside the radius, from `src/data/us-places.json` (Census 2010 Gazetteer places with
+  at least 10,000 housing units; regenerate with `scripts/build-places.ts`, see its
+  header). Ordered by housing units x (1 - distance / radius) so the biggest nearby markets
+  come first if the 25-page cap is hit; for Fremont 25 mi that is 34 cities starting San
+  Jose, Fremont, Oakland, Hayward, Sunnyvale, Santa Clara. A search with no listed place
+  inside its radius uses its own center label.
+- The ingest radius filter still decides what is shown; city pages overlap at the edges
+  and are de-duplicated by site ID.
+A source is `complete` only if every one of its URLs reached its last page, so a run that
+hits the page cap does not mark that source's unseen units stale.
 
 **The daily flow** `scripts/daily-scrape.sh` (what launchd runs at 08:00):
 1. `pnpm listings:once` (Craigslist). A failure is logged and the script carries on.

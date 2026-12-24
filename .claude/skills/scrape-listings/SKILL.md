@@ -66,7 +66,11 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
 
    It prints JSON: `inboxDir` (absolute path), `today` (YYYY-MM-DD) and `searches`. Each
    search has `center` (`lat`, `lon`, `label`), `radiusMiles`, `maxRentDollars`,
-   `minBeds`, `minBaths` (null = any) and `start` (a starting URL per site). Below,
+   `minBeds`, `minBaths` (null = any), `coverage` (the radius as a map box and the cities
+   inside it) and `sites`: per site, the results URLs to open, in order
+   (`sites.zillow.urls`, `sites.zillow.fallbackUrls`, `sites.apartments_com.urls`; each
+   `{ label, url }`). The plan covers the whole radius; open only its URLs, exactly as
+   given, and never build or edit a search URL yourself. Below,
    `<inbox>` is `inboxDir` and `<date>` is `today`; always use these absolute paths. If
    `searches` is empty, report "no active searches" and stop. If the command fails,
    report `failed` for every source with its error and stop.
@@ -78,20 +82,28 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
    Then open a **new tab** with `mcp__claude-in-chrome__tabs_create_mcp` for each source.
    Never reuse the person's own tabs.
 
-3. For each source, for each active search:
-   1. Navigate to `start.<source>`. Check for a block page right away (safety rules).
-   2. Set the filters **through the site's own UI**: location = `center.label` (in the
-      site's search box, if the page is not already on it), max price =
-      `maxRentDollars`, min beds = `minBeds` and min baths = `minBaths` when not null.
-      Rentals only (Zillow: "For Rent"). Wait 3 to 8 s after applying filters.
-   3. Radius: neither site has a radius filter. If the site offers "Search as I move the
-      map", zoom the map out with its own zoom button until it spans roughly
-      `radiusMiles` around the center; otherwise keep the city results. Listings outside
-      the radius are filtered at ingest anyway, so do not over-work this.
+3. For each source, for each active search, for each URL in that source's list (the
+   page cap counts across all of them; when it is reached, stop with `page_cap`):
+   1. Navigate to the URL. Check for a block page right away (safety rules).
+   2. Check the filters **in the site's own UI**: rentals only (Zillow: "For Rent"), max
+      price = `maxRentDollars`, min beds = `minBeds` and min baths = `minBaths` when not
+      null. Set any that are not already applied there, then wait 3 to 8 s. Never type a
+      location into the search box, and never move or zoom the map: the URL already sets
+      the area, and a typed location would replace it.
+   3. **Zillow** (`mode: "map_bounds"`): its one URL searches the map box around the
+      whole radius. If the page does not show rental results for that map area (it shows
+      an error, a home page or a single city's boundary instead), use
+      `sites.zillow.fallbackUrls` (one city search each) instead. If Zillow says it shows
+      only some of the results for the area (for example "showing 500 of 1,234") or stops
+      offering a next page before the count shown, read what it offers and finish with
+      `stoppedBecause: "result_cap"`.
+      **Apartments.com** (`mode: "cities"`): one city search per URL, biggest nearby
+      markets first. Its city pages overlap at the edges; de-duplicate by
+      `sourceListingId`.
    4. Extract every card on the page (see "Extracting a card") and **save the inbox file
       right away** (step 4) before you do anything else, then go to the next results page
-      with the site's own "Next" control, pausing 3 to 8 s. Stop when there is no next
-      page (`end`) or the page cap is reached (`page_cap`).
+      with the site's own "Next" control, pausing 3 to 8 s. Move to the next URL when
+      there is no next page; stop the source when the page cap is reached (`page_cap`).
    5. Check for a block page after every navigation.
 
 4. **Save after every results page**, so a crash, a sleeping Mac or a timeout keeps
@@ -114,9 +126,10 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
    { "complete": true, "pages": 7, "stoppedBecause": "end" }
    ```
 
-   `complete` is `true` **only** in that last write, and only if every search for this
-   source reached its last results page (`stoppedBecause: "end"`). Anything else
-   (`"in_progress"`, `"page_cap"`, `"challenge"`, `"sign_in"`, `"access_denied"`) is
+   `complete` is `true` **only** in that last write, and only if every URL for this
+   source (every search) reached its last results page (`stoppedBecause: "end"`).
+   Anything else (`"in_progress"`, `"page_cap"`, `"result_cap"`, `"challenge"`,
+   `"sign_in"`, `"access_denied"`) is
    `complete: false`, so a partial or interrupted scrape never marks unseen apartments as
    gone. `pages` is the number of result pages read for the source.
    If no cards were found at all (and no block was seen), still write the empty array:

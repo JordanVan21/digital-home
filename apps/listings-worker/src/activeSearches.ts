@@ -1,4 +1,8 @@
+import { citiesWithin, searchBounds, type Bounds, type NearbyCity } from "./places";
 import type { SearchWithId } from "./repository";
+
+/** A results page to open, with what it covers. */
+export type SiteUrl = { label: string; url: string };
 
 /** One active search as the scrape-listings skill reads it (scripts/active-searches.ts prints these). */
 export type ScrapeSearch = {
@@ -8,8 +12,19 @@ export type ScrapeSearch = {
   maxRentDollars: number;
   minBeds: number | null;
   minBaths: number | null;
-  /** Where to start in each site's own UI before setting filters there. */
-  start: { zillow: string; apartments_com: string };
+  /**
+   * The whole radius (AGE-43): neither site has a radius filter, so the plan, not the
+   * model, decides what is searched. `cities` are the listed places whose centre lies in
+   * the radius, most housing units first; ingest still drops listings outside it.
+   */
+  coverage: { bounds: Bounds; cities: NearbyCity[] };
+  /** The searches to run per site, in order, built here so the model never writes a URL. */
+  sites: {
+    /** One map-bounds search over `coverage.bounds`; the city searches if it fails. */
+    zillow: { mode: "map_bounds"; urls: SiteUrl[]; fallbackUrls: SiteUrl[] };
+    /** No usable bounds URL is known, so one city search per `coverage.cities`. */
+    apartments_com: { mode: "cities"; urls: SiteUrl[] };
+  };
 };
 
 /** "San José, CA" -> "san-jose-ca", the city path both sites use. */
@@ -38,19 +53,75 @@ export function scrapePlan(
   return { ...where, searches: toScrapeSearches(searches) };
 }
 
+/** Zillow's map zoom for a box `lonSpan` degrees wide in a ~800 px map. */
+function zillowZoom(lonSpan: number): number {
+  return Math.max(1, Math.min(18, Math.floor(Math.log2((800 * 360) / (256 * lonSpan)))));
+}
+
+/**
+ * A Zillow rentals search over a map area: `searchQueryState` with `mapBounds` and no
+ * `usersSearchTerm` (a search term would replace the area with that place's boundary).
+ */
+export function zillowMapUrl(
+  bounds: Bounds,
+  f: { maxRentDollars: number; minBeds: number | null; minBaths: number | null },
+): string {
+  const off = { value: false };
+  const state = {
+    pagination: {},
+    isMapVisible: true,
+    isListVisible: true,
+    mapBounds: { west: bounds.west, east: bounds.east, south: bounds.south, north: bounds.north },
+    mapZoom: zillowZoom(bounds.east - bounds.west),
+    filterState: {
+      fr: { value: true },
+      fsba: off,
+      fsbo: off,
+      nc: off,
+      cmsn: off,
+      auc: off,
+      fore: off,
+      mp: { max: f.maxRentDollars },
+      ...(f.minBeds !== null ? { beds: { min: f.minBeds } } : {}),
+      ...(f.minBaths !== null ? { baths: { min: f.minBaths } } : {}),
+    },
+  };
+  return `https://www.zillow.com/homes/for_rent/?searchQueryState=${encodeURIComponent(JSON.stringify(state))}`;
+}
+
 export function toScrapeSearches(searches: SearchWithId[]): ScrapeSearch[] {
   return searches.map((s) => {
-    const slug = citySlug(s.center.label);
+    const filters = {
+      maxRentDollars: Math.floor(s.maxRentCents / 100),
+      minBeds: s.minBeds ?? null,
+      minBaths: s.minBaths ?? null,
+    };
+    const bounds = searchBounds(s.center, s.radiusMiles);
+    const found = citiesWithin(s.center, s.radiusMiles);
+    const cities = found.length ? found : [{ label: s.center.label, distanceMiles: 0 }];
+    const cityUrls = (url: (slug: string) => string) =>
+      cities.map((c) => ({ label: c.label, url: url(citySlug(c.label)) }));
     return {
       id: s.id,
       center: { lat: s.center.lat, lon: s.center.lon, label: s.center.label },
       radiusMiles: s.radiusMiles,
-      maxRentDollars: Math.floor(s.maxRentCents / 100),
-      minBeds: s.minBeds ?? null,
-      minBaths: s.minBaths ?? null,
-      start: {
-        zillow: `https://www.zillow.com/${slug}/rentals/`,
-        apartments_com: `https://www.apartments.com/${slug}/`,
+      ...filters,
+      coverage: { bounds, cities },
+      sites: {
+        zillow: {
+          mode: "map_bounds",
+          urls: [
+            {
+              label: `${s.radiusMiles} mi around ${s.center.label} (map area)`,
+              url: zillowMapUrl(bounds, filters),
+            },
+          ],
+          fallbackUrls: cityUrls((slug) => `https://www.zillow.com/${slug}/rentals/`),
+        },
+        apartments_com: {
+          mode: "cities",
+          urls: cityUrls((slug) => `https://www.apartments.com/${slug}/`),
+        },
       },
     };
   });

@@ -1,23 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { citySlug, scrapePlan, toScrapeSearches } from "./activeSearches";
 import { SEARCH } from "./ingest.test-helpers";
+import { searchBounds } from "./places";
 
 describe("toScrapeSearches", () => {
   it("prints what the scrape-listings skill needs for each active search", () => {
-    expect(toScrapeSearches([SEARCH])).toEqual([
-      {
-        id: SEARCH.id,
-        center: { lat: 37.5485, lon: -121.9886, label: "Fremont, CA" },
-        radiusMiles: 25,
-        maxRentDollars: 3000,
-        minBeds: null,
-        minBaths: null,
-        start: {
-          zillow: "https://www.zillow.com/fremont-ca/rentals/",
-          apartments_com: "https://www.apartments.com/fremont-ca/",
-        },
-      },
-    ]);
+    const [s] = toScrapeSearches([SEARCH]);
+    expect(s).toMatchObject({
+      id: SEARCH.id,
+      center: { lat: 37.5485, lon: -121.9886, label: "Fremont, CA" },
+      radiusMiles: 25,
+      maxRentDollars: 3000,
+      minBeds: null,
+      minBaths: null,
+      coverage: { bounds: searchBounds(SEARCH.center, 25) },
+    });
+    expect(s!.coverage.cities[0]).toEqual({ label: "San Jose, CA", distanceMiles: 19.7 });
   });
 
   it("keeps bed and bath minimums and rounds rent down to whole dollars", () => {
@@ -30,6 +28,74 @@ describe("toScrapeSearches", () => {
   it("is JSON-serialisable", () => {
     const out = toScrapeSearches([SEARCH]);
     expect(JSON.parse(JSON.stringify(out))).toEqual(out);
+  });
+});
+
+describe("whole-radius coverage (AGE-43)", () => {
+  const [s] = toScrapeSearches([SEARCH]);
+  const cityLabels = s!.coverage.cities.map((c) => c.label);
+
+  it("gives Zillow one map-bounds search over the whole radius", () => {
+    const { zillow } = s!.sites;
+    expect(zillow.mode).toBe("map_bounds");
+    expect(zillow.urls).toHaveLength(1);
+    const url = new URL(zillow.urls[0]!.url);
+    expect(url.origin + url.pathname).toBe("https://www.zillow.com/homes/for_rent/");
+    const state = JSON.parse(url.searchParams.get("searchQueryState")!);
+    const b = s!.coverage.bounds;
+    expect(state.mapBounds).toEqual({ west: b.west, east: b.east, south: b.south, north: b.north });
+    expect(state).toMatchObject({ isMapVisible: true, isListVisible: true, mapZoom: 10 });
+    expect(state.usersSearchTerm).toBeUndefined(); // a search term would replace the map area
+    expect(state.filterState).toEqual({
+      fr: { value: true },
+      fsba: { value: false },
+      fsbo: { value: false },
+      nc: { value: false },
+      cmsn: { value: false },
+      auc: { value: false },
+      fore: { value: false },
+      mp: { max: 3000 },
+    });
+  });
+
+  it("puts bed and bath minimums in Zillow's filter state when set", () => {
+    const [t] = toScrapeSearches([{ ...SEARCH, minBeds: 2, minBaths: 1.5 }]);
+    const state = JSON.parse(
+      new URL(t!.sites.zillow.urls[0]!.url).searchParams.get("searchQueryState")!,
+    );
+    expect(state.filterState).toMatchObject({ beds: { min: 2 }, baths: { min: 1.5 } });
+  });
+
+  it("falls back to Zillow city searches for every coordinate-derived city", () => {
+    expect(s!.sites.zillow.fallbackUrls.map((u) => u.label)).toEqual(cityLabels);
+    expect(s!.sites.zillow.fallbackUrls[0]).toEqual({
+      label: "San Jose, CA",
+      url: "https://www.zillow.com/san-jose-ca/rentals/",
+    });
+  });
+
+  it("gives Apartments.com one city search per city in the radius, San Jose first", () => {
+    const { apartments_com } = s!.sites;
+    expect(apartments_com.mode).toBe("cities");
+    expect(apartments_com.urls.map((u) => u.label)).toEqual(cityLabels);
+    expect(apartments_com.urls[0]).toEqual({
+      label: "San Jose, CA",
+      url: "https://www.apartments.com/san-jose-ca/",
+    });
+    expect(apartments_com.urls).toContainEqual({
+      label: "Fremont, CA",
+      url: "https://www.apartments.com/fremont-ca/",
+    });
+  });
+
+  it("falls back to the centre's own city when no listed place is inside the radius", () => {
+    const [t] = toScrapeSearches([
+      { ...SEARCH, center: { lat: 44.3, lon: -110.5, label: "Yellowstone, WY" }, radiusMiles: 5 },
+    ]);
+    expect(t!.coverage.cities).toEqual([{ label: "Yellowstone, WY", distanceMiles: 0 }]);
+    expect(t!.sites.apartments_com.urls).toEqual([
+      { label: "Yellowstone, WY", url: "https://www.apartments.com/yellowstone-wy/" },
+    ]);
   });
 });
 
