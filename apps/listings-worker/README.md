@@ -253,9 +253,10 @@ radius (`src/activeSearches.ts`, `src/places.ts`); the model never writes one:
   (`https://www.apartments.com/<city-st>/`) per place whose Census internal point lies
   inside the radius, from `src/data/us-places.json` (Census 2010 Gazetteer places with
   at least 10,000 housing units; regenerate with `scripts/build-places.ts`, see its
-  header). Nearest first (ties: more housing units), so the run cap cuts the farthest
-  cities; for Fremont 25 mi that is 34 cities starting Newark, Union City, Fremont. A
-  search with no listed place inside its radius uses its own center label.
+  header; it also carries each place's 2010 population). Most people first (ties: the
+  nearer place), so the run cap cuts the smallest cities, not San Jose; for Fremont 25 mi
+  that is 34 cities starting San Jose, Oakland, Fremont, Hayward, Sunnyvale, Santa Clara.
+  A search with no listed place inside its radius uses its own center label.
 - **Page caps** are in the plan (`pageCaps`, `PAGE_CAPS` in `src/activeSearches.ts`):
   Zillow 25 result pages per run; Apartments.com 5 per city search and 80 per run. A city
   stopped by either cap (or never reached because of the run cap) goes in the meta's

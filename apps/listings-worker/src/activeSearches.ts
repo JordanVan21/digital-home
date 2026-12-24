@@ -15,7 +15,7 @@ export type ScrapeSearch = {
   /**
    * The whole radius (AGE-43): neither site has a radius filter, so the plan, not the
    * model, decides what is searched. `cities` are the listed places whose centre lies in
-   * the radius, nearest first; ingest still drops listings outside it.
+   * the radius, most people first; ingest still drops listings outside it.
    */
   coverage: { bounds: Bounds; cities: NearbyCity[] };
   /** The searches to run per site, in order, built here so the model never writes a URL. */
@@ -40,8 +40,8 @@ export function citySlug(label: string): string {
 /**
  * Result pages the skill may read per source and run, all searches together (`perRun`),
  * and per results URL (`perUrl`). Apartments.com: 5 per city search, 80 per run
- * (orchestrator ruling on AGE-43), so with cities nearest first the run cap cuts the
- * farthest cities. A source that stops at either cap is incomplete (no stale marking).
+ * (orchestrator ruling on AGE-43), so with cities most people first the run cap cuts the
+ * smallest ones. A source that stops at either cap is incomplete (no stale marking).
  */
 export type PageCaps = {
   zillow: { perRun: number };

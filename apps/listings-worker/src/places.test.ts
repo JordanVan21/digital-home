@@ -38,28 +38,39 @@ describe("searchBounds", () => {
 
 describe("citiesWithin", () => {
   const places: Place[] = [
-    ["Near Small, CA", 37.55, -121.99, 10_000],
-    ["Near Big, CA", 37.4, -121.9, 300_000],
-    ["Far, CA", 38.5, -121.5, 500_000],
+    ["Near Small, CA", 37.55, -121.99, 4_000, 10_000],
+    ["Near Big, CA", 37.4, -121.9, 100_000, 300_000],
+    ["Far, CA", 38.5, -121.5, 200_000, 500_000],
   ];
 
-  it("keeps places whose centre is inside the radius, nearest first", () => {
+  it("keeps places whose centre is inside the radius, most people first", () => {
     expect(citiesWithin(FREMONT, 25, places)).toEqual([
-      { label: "Near Small, CA", distanceMiles: 0.1 },
       { label: "Near Big, CA", distanceMiles: 11.4 },
+      { label: "Near Small, CA", distanceMiles: 0.1 },
     ]);
   });
 
-  it("breaks a distance tie by more housing units, then by name", () => {
+  it("ranks a big city at the edge of the radius above a smaller one at the centre", () => {
+    const edge: Place[] = [
+      ["Centre Mid, CA", 37.56, -121.99, 20_000, 50_000],
+      ["Edge Big, CA", 37.9, -121.9886, 80_000, 200_000], // ~24 mi
+    ];
+    expect(citiesWithin(FREMONT, 25, edge).map((c) => c.label)).toEqual([
+      "Edge Big, CA",
+      "Centre Mid, CA",
+    ]);
+  });
+
+  it("breaks a population tie by distance, then by name", () => {
     const tie: Place[] = [
-      ["B Small, CA", 37.6, -121.9886, 10_000],
-      ["A Small, CA", 37.6, -121.9886, 10_000],
-      ["C Big, CA", 37.6, -121.9886, 90_000],
+      ["B Far, CA", 37.7, -121.9886, 1, 10_000],
+      ["A Far, CA", 37.7, -121.9886, 1, 10_000],
+      ["C Near, CA", 37.6, -121.9886, 1, 10_000],
     ];
     expect(citiesWithin(FREMONT, 25, tie).map((c) => c.label)).toEqual([
-      "C Big, CA",
-      "A Small, CA",
-      "B Small, CA",
+      "C Near, CA",
+      "A Far, CA",
+      "B Far, CA",
     ]);
   });
 
@@ -67,12 +78,12 @@ describe("citiesWithin", () => {
     expect(citiesWithin(FREMONT, 25, [places[2]!])).toEqual([]);
   });
 
-  it("covers the Fremont 25 mi search from the Census list, nearest first", () => {
-    const cities = citiesWithin(FREMONT, 25);
-    const labels = cities.map((c) => c.label);
-    expect(labels.slice(0, 3)).toEqual(["Newark, CA", "Union City, CA", "Fremont, CA"]);
-    const d = cities.map((c) => c.distanceMiles);
-    expect(d).toEqual([...d].sort((a, b) => a - b));
+  it("covers the Fremont 25 mi search from the Census list, San Jose first", () => {
+    const labels = citiesWithin(FREMONT, 25).map((c) => c.label);
+    expect(labels[0]).toBe("San Jose, CA");
+    expect(labels.slice(0, 6)).toEqual(
+      expect.arrayContaining(["Oakland, CA", "Fremont, CA", "Hayward, CA", "Sunnyvale, CA"]),
+    );
     expect(labels).toEqual(
       expect.arrayContaining(
         [
@@ -88,15 +99,16 @@ describe("citiesWithin", () => {
 });
 
 describe("US_PLACES", () => {
-  it("is the generated Census list, sorted by housing units", () => {
+  it("is the generated Census list with population, most people first", () => {
     expect(US_PLACES.length).toBeGreaterThan(1000);
-    for (const [label, lat, lon, units] of US_PLACES) {
+    for (const [label, lat, lon, units, population] of US_PLACES) {
       expect(label).toMatch(/^.+, [A-Z]{2}$/);
       expect(Math.abs(lat)).toBeLessThanOrEqual(90);
       expect(Math.abs(lon)).toBeLessThanOrEqual(180);
       expect(units).toBeGreaterThanOrEqual(10_000);
+      expect(population).toBeGreaterThan(0);
     }
-    const units = US_PLACES.map((p) => p[3]);
-    expect(units).toEqual([...units].sort((a, b) => b - a));
+    const pop = US_PLACES.map((p) => p[4]);
+    expect(pop).toEqual([...pop].sort((a, b) => b - a));
   });
 });

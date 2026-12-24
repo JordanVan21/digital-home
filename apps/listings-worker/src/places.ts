@@ -4,12 +4,12 @@ import placesFile from "./data/us-places.json";
 
 export { placeLabel } from "./placeLabel";
 
-/** `[label, lat, lon, housingUnits]`, e.g. `["San Jose, CA", 37.296933, -121.819306, 314038]`. */
-export type Place = [label: string, lat: number, lon: number, housingUnits: number];
+/** `[label, lat, lon, housingUnits, population]`, e.g. `["San Jose, CA", 37.296933, -121.819306, 314038, 945942]`. */
+export type Place = [label: string, lat: number, lon: number, housingUnits: number, population: number];
 
 /**
  * US places with at least 10,000 housing units (Census 2010 Gazetteer; regenerate with
- * scripts/build-places.ts). Most housing units first.
+ * scripts/build-places.ts), with their 2010 population. Most people first.
  */
 export const US_PLACES = placesFile.places as Place[];
 
@@ -33,9 +33,9 @@ export function searchBounds(center: LatLon, radiusMiles: number): Bounds {
 export type NearbyCity = { label: string; distanceMiles: number };
 
 /**
- * Places whose centre lies within `radiusMiles` of `center`, nearest first (so a run that
- * hits the source's page cap drops the farthest ones), with the distance to one decimal.
- * A distance tie goes to more housing units, then the name.
+ * Places whose centre lies within `radiusMiles` of `center`, most people first (so a run
+ * that hits the source's page cap has covered the biggest markets and drops the smallest),
+ * with the distance to one decimal. A population tie goes to the nearer place, then the name.
  */
 export function citiesWithin(
   center: LatLon,
@@ -43,8 +43,8 @@ export function citiesWithin(
   places: readonly Place[] = US_PLACES,
 ): NearbyCity[] {
   return places
-    .map(([label, lat, lon, units]) => ({ label, units, d: haversineMiles(center, { lat, lon }) }))
+    .map(([label, lat, lon, , population]) => ({ label, population, d: haversineMiles(center, { lat, lon }) }))
     .filter((p) => p.d <= radiusMiles)
-    .sort((a, b) => a.d - b.d || b.units - a.units || a.label.localeCompare(b.label))
+    .sort((a, b) => b.population - a.population || a.d - b.d || a.label.localeCompare(b.label))
     .map((p) => ({ label: p.label, distanceMiles: Math.round(p.d * 10) / 10 }));
 }

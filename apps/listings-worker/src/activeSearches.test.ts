@@ -15,7 +15,7 @@ describe("toScrapeSearches", () => {
       minBaths: null,
       coverage: { bounds: searchBounds(SEARCH.center, 25) },
     });
-    expect(s!.coverage.cities[0]).toEqual({ label: "Newark, CA", distanceMiles: 3.9 });
+    expect(s!.coverage.cities[0]).toEqual({ label: "San Jose, CA", distanceMiles: 19.7 });
   });
 
   it("keeps bed and bath minimums and rounds rent down to whole dollars", () => {
@@ -69,20 +69,16 @@ describe("whole-radius coverage (AGE-43)", () => {
   it("falls back to Zillow city searches for every coordinate-derived city", () => {
     expect(s!.sites.zillow.fallbackUrls.map((u) => u.label)).toEqual(cityLabels);
     expect(s!.sites.zillow.fallbackUrls[0]).toEqual({
-      label: "Newark, CA",
-      url: "https://www.zillow.com/newark-ca/rentals/",
+      label: "San Jose, CA",
+      url: "https://www.zillow.com/san-jose-ca/rentals/",
     });
   });
 
-  it("gives Apartments.com one city search per city in the radius, nearest first", () => {
+  it("gives Apartments.com one city search per city in the radius, most people first", () => {
     const { apartments_com } = s!.sites;
     expect(apartments_com.mode).toBe("cities");
     expect(apartments_com.urls.map((u) => u.label)).toEqual(cityLabels);
     expect(apartments_com.urls[0]).toEqual({
-      label: "Newark, CA",
-      url: "https://www.apartments.com/newark-ca/",
-    });
-    expect(apartments_com.urls).toContainEqual({
       label: "San Jose, CA",
       url: "https://www.apartments.com/san-jose-ca/",
     });

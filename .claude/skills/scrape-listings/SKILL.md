@@ -86,8 +86,8 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
    Never reuse the person's own tabs.
 
 3. For each source, for each active search, for each URL in that source's list, **in the
-   plan's order** (Apartments.com cities are nearest first, so the run cap cuts the
-   farthest ones):
+   plan's order** (Apartments.com cities are most people first, so the run cap cuts the
+   smallest ones):
    1. Navigate to the URL. Check for a block page right away (safety rules).
    2. Check the filters **in the site's own UI**: rentals only (Zillow: "For Rent"), max
       price = `maxRentDollars`, min beds = `minBeds` and min baths = `minBaths` when not
@@ -101,7 +101,7 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
       only some of the results for the area (for example "showing 500 of 1,234") or stops
       offering a next page before the count shown, read what it offers and finish with
       `stoppedBecause: "result_cap"`.
-      **Apartments.com** (`mode: "cities"`): one city search per URL, nearest first. Its
+      **Apartments.com** (`mode: "cities"`): one city search per URL, most people first. Its
       city pages overlap at the edges; de-duplicate by `sourceListingId`.
    4. Extract every card on the page (see "Extracting a card") and **save the inbox file
       right away** (step 4) before you do anything else, then go to the next results page
