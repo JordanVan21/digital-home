@@ -314,7 +314,9 @@
 }
 .deck-filters {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 8px;
 }
 .deck-filters .switch {
@@ -1202,6 +1204,108 @@
   }
   .short-photo .photo-arrow {
     opacity: 1;
+  }
+}
+
+/* Rule filters (AGE-52) */
+.filters-button {
+  height: 40px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 14px;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+.filters-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--contrast-fill);
+  color: var(--contrast-ink);
+}
+.filters-panel {
+  border-radius: 18px;
+  padding: 16px 18px;
+  margin-bottom: 16px;
+  display: grid;
+  gap: 14px;
+}
+.filters-group h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+.filters-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 148px;
+  overflow-y: auto;
+}
+.filters-chips p {
+  margin: 0;
+}
+.filters-chip {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  color: var(--ink);
+}
+.filters-chip[aria-pressed="true"] {
+  background: var(--contrast-fill);
+  color: var(--contrast-ink);
+  border-color: transparent;
+}
+.filters-mins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.filters-min {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.filters-min .filter-pill {
+  height: 36px;
+}
+.filters-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+.filters-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.filters-foot .switch {
+  margin-left: 0;
+}
+.filters-foot .pill-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.filters-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.filters-error p {
+  margin: 0;
+}
+@media (max-width: 760px) {
+  .filters-button {
+    height: 36px;
+  }
+  .filters-panel {
+    padding: 14px;
   }
 }
 

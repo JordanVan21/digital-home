@@ -1,10 +1,9 @@
 import { MiniMap } from "./MiniMap";
 import { cardPhotos, GooglePhotoCredit, GoogleRating, useGooglePlace, useSeenRef } from "./GooglePlace";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Heart, ImageOff, X } from "lucide-react";
-import { listUnits, type Cursor, type UnitCard } from "./data";
+import { listUnits, type Cursor, type UnitCard, type UnitFilters } from "./data";
 import { saveDecision, seedDecision, type SaveResult } from "./saveQueue";
-import { ANY_CITY, FIRST_CITY, OTHER_CITIES } from "./cities";
 import {
   centerName,
   flagChips,
@@ -16,8 +15,9 @@ import {
 } from "./format";
 import { BuildButton, Chips, EmptyPanel, IncludeRoomsSwitch, RoomBadge } from "./ui";
 
-export type Filters = { city: string; maxPriceCents?: number; maxMiles?: number };
-const NO_FILTERS: Filters = { city: "" };
+/** The shortlist's own filters; city, site and size live in the shared filter panel (AGE-52). */
+export type Filters = { maxPriceCents?: number; maxMiles?: number };
+const NO_FILTERS: Filters = {};
 const RENTS = [200000, 225000, 250000, 275000, 300000];
 const MILES = [5, 10, 15, 20, 25];
 
@@ -35,16 +35,17 @@ function useSection(
   filters: Filters,
   enabled: boolean,
   includeRooms: boolean,
+  ruleFilters: Partial<UnitFilters>,
 ) {
   const [s, setS] = useState<Section>({ units: [], total: 0, cursor: null, status: "loading" });
   const busy = useRef(false);
   const gen = useRef(0);
   const f = {
     decision,
-    ...(filters.city ? { city: filters.city } : {}),
     ...(filters.maxPriceCents ? { maxPriceCents: filters.maxPriceCents } : {}),
     ...(filters.maxMiles ? { maxMiles: filters.maxMiles } : {}),
     ...(includeRooms ? { includeRooms: true } : {}),
+    ...ruleFilters,
   };
   const key = JSON.stringify(f);
   const load = useCallback(async () => {
@@ -355,6 +356,10 @@ export function Shortlist({
   likedTotal,
   includeRooms,
   onIncludeRooms,
+  ruleFilters = {},
+  filtersButton,
+  filtersPanel,
+  onClearRuleFilters,
   onToast,
   onLikedDelta,
   onReviewAgain,
@@ -366,6 +371,12 @@ export function Shortlist({
   likedTotal: number | null;
   includeRooms: boolean;
   onIncludeRooms: (on: boolean) => void;
+  /** The shared rule filters (AGE-52), as listUnits takes them. */
+  ruleFilters?: Partial<UnitFilters>;
+  /** The shared Filters button (first in the filter row) and its panel (under the row). */
+  filtersButton?: ReactNode;
+  filtersPanel?: ReactNode;
+  onClearRuleFilters?: () => void;
   onToast: (msg: string) => void;
   onLikedDelta: (d: number) => void;
   onReviewAgain: (card: UnitCard) => void;
@@ -373,9 +384,15 @@ export function Shortlist({
 }) {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [showPassed, setShowPassed] = useState(false);
-  const liked = useSection(searchId, "like", filters, true, includeRooms);
-  const passed = useSection(searchId, "pass", filters, showPassed, includeRooms);
-  const filtered = Boolean(filters.city || filters.maxPriceCents || filters.maxMiles);
+  const liked = useSection(searchId, "like", filters, true, includeRooms, ruleFilters);
+  const passed = useSection(searchId, "pass", filters, showPassed, includeRooms, ruleFilters);
+  const filtered = Boolean(
+    filters.maxPriceCents || filters.maxMiles || Object.keys(ruleFilters).length,
+  );
+  const clearAll = () => {
+    setFilters(NO_FILTERS);
+    onClearRuleFilters?.();
+  };
   const change = useCallback(
     async (card: UnitCard, next: "like" | "pass", prev: "like" | "pass") => {
       // The header's liked count follows the flip; the sections update on reload.
@@ -405,23 +422,7 @@ export function Shortlist({
     <div className="shortlist">
       <div className="short-filters">
         <div className="filter-row">
-          <label className="filter-pill glass-inset">
-            <span className="visually-hidden">City</span>
-            <select
-              aria-label="City"
-              value={filters.city}
-              onChange={(e) => setFilters({ ...filters, city: e.target.value })}
-            >
-              <option value="">{ANY_CITY}</option>
-              <option value={FIRST_CITY}>{FIRST_CITY}</option>
-              <option disabled>──────────</option>
-              {OTHER_CITIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </label>
+          {filtersButton}
           <label className="filter-pill glass-inset">
             <select
               aria-label="Max rent"
@@ -475,11 +476,12 @@ export function Shortlist({
         <IncludeRoomsSwitch on={includeRooms} onChange={onIncludeRooms} />
         <span className="short-count muted">{countText}</span>
       </div>
+      {filtersPanel}
 
       {liked.status === "ready" && liked.units.length === 0 && !liked.cursor ? (
         filtered ? (
           <EmptyPanel title="No liked apartments match these filters.">
-            <button className="glass-button pill-button" onClick={() => setFilters(NO_FILTERS)}>
+            <button className="glass-button pill-button" onClick={clearAll}>
               Clear filters
             </button>
           </EmptyPanel>

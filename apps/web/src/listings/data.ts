@@ -1,4 +1,5 @@
 import {
+  LISTING_SOURCES,
   SearchCriteriaSchema,
   type ListingFlag,
   type ListingKind,
@@ -53,7 +54,19 @@ export type UnitFilters = {
   maxMiles?: number;
   /** Also list rooms in shared homes (off by default; AGE-27). Office, land and parking never appear. */
   includeRooms?: boolean;
+  /** Rule filters (AGE-52). An apartment passes `sources` if any of its ads is from one of them. */
+  sources?: ListingSource[];
+  /** Any of these cities (case-insensitive). */
+  cities?: string[];
+  /** Minimums: an apartment whose count or size is unknown still passes. */
+  minBeds?: number;
+  minBaths?: number;
+  minSqft?: number;
+  /** Only apartments with photos (their own, or a building's Google photos). */
+  hasPhotos?: boolean;
 };
+/** The sites and cities present in a search's deck, for the filter panel. */
+export type FilterOptions = { sources: ListingSource[]; cities: string[] };
 export type RunSummary = {
   source: ListingSource;
   status: string;
@@ -269,6 +282,40 @@ function toCard(r: UnitRow): UnitCard {
   };
 }
 
+/** The rule-filter RPC arguments; an empty filter is left out (the RPC defaults it to "no filter"). */
+function ruleArgs(f: UnitFilters): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (f.sources?.length) out.p_sources = f.sources;
+  const cities = (f.cities ?? []).map((c) => c.trim()).filter(Boolean);
+  if (cities.length) out.p_cities = cities;
+  if (f.minBeds != null) out.p_min_beds = f.minBeds;
+  if (f.minBaths != null) out.p_min_baths = f.minBaths;
+  if (f.minSqft != null) out.p_min_sqft = f.minSqft;
+  if (f.hasPhotos) out.p_has_photos = true;
+  return out;
+}
+
+/** Sites (in LISTING_SOURCES order) and cities (A to Z) present in the search's deck. */
+export async function listFilterOptions(
+  searchId: string,
+  includeRooms: boolean,
+): Promise<FilterOptions> {
+  const { data, error } = await supabase.rpc("my_listing_filter_options", {
+    p_search_id: searchId,
+    p_include_rooms: includeRooms,
+  });
+  if (error) throw new Error(error.message);
+  const rows = (data ?? []) as { facet: string; value: string }[];
+  const have = new Set(rows.filter((r) => r.facet === "source").map((r) => r.value));
+  return {
+    sources: LISTING_SOURCES.filter((s) => have.has(s)),
+    cities: rows
+      .filter((r) => r.facet === "city")
+      .map((r) => r.value)
+      .sort((a, b) => a.localeCompare(b)),
+  };
+}
+
 /** Units for a search, with the caller's decision. Unreviewed: newest first; like/pass: latest decision first. */
 export async function listUnits(
   searchId: string,
@@ -286,6 +333,7 @@ export async function listUnits(
     p_after_sort: page.cursor?.sort ?? null,
     p_after_id: page.cursor?.id ?? null,
     p_include_rooms: f.includeRooms ?? false,
+    ...ruleArgs(f),
   });
   if (error) throw new Error(error.message);
   const rows = (data ?? []) as UnitRow[];

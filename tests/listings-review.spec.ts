@@ -339,3 +339,52 @@ test("Google rating and photos on cards (places function mocked; AGE-47)", async
   expect(errors).toEqual([]);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+test("filters by site, city, size and photos, remembered across a reload (AGE-52)", async ({ page }) => {
+  fixture("reset-reviews");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("/?listings");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.getByLabel("Email").first().fill(EMAIL);
+  await page.getByLabel("Password").first().fill(PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).last().click();
+  const left = page.getByText(/\d+ left to review/);
+  await expect(left).toHaveText("6 left to review");
+
+  await page.getByRole("button", { name: "Filters" }).click();
+  const panel = page.getByRole("region", { name: "Filters" });
+  const sites = panel.getByRole("group", { name: "Sites" });
+  // Only the sites present in the deck: the fixture ads are all "Test data".
+  await expect(sites.getByRole("button", { name: "Test data" })).toBeVisible();
+  await expect(sites.getByRole("button")).toHaveCount(1);
+  const cities = panel.getByRole("group", { name: "Cities" });
+  for (const c of ["Fremont", "Milpitas", "Newark", "San Jose", "Santa Clara"])
+    await expect(cities.getByRole("button", { name: c })).toBeVisible();
+
+  await sites.getByRole("button", { name: "Test data" }).click();
+  await expect(left).toHaveText("6 left to review");
+  await panel.getByRole("switch", { name: "Has photos" }).click();
+  await expect(left).toHaveText("5 left to review"); // 505 Fixture Ct has no photos
+  await panel.getByLabel("Beds").selectOption("2");
+  await expect(left).toHaveText("2 left to review"); // 101 and 606
+  await cities.getByRole("button", { name: "Newark" }).click();
+  await expect(left).toHaveText("1 left to review");
+  await expect(page.getByText("606 Fixture Dr").first()).toBeVisible();
+
+  await page.reload();
+  await expect(left).toHaveText("1 left to review");
+  await expect(page.getByRole("button", { name: "Filters, 4 set" })).toBeVisible();
+
+  // The shortlist uses the same filters.
+  await page.keyboard.press("l");
+  await page.getByRole("tab", { name: /^Shortlist/ }).click();
+  await expect(page.getByText("1 of 1 liked")).toBeVisible();
+  await page.getByRole("button", { name: "Filters, 4 set" }).click();
+  await page.getByRole("region", { name: "Filters" }).getByRole("button", { name: "Clear filters" }).click();
+  await expect(page.getByText("1 liked", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: /^Review/ }).click();
+  await expect(left).toHaveText("5 left to review");
+  expect(errors).toEqual([]);
+});

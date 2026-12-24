@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { House } from "lucide-react";
 import { supabase } from "../state/cloud";
 import { usePanelTheme } from "../uiTheme";
@@ -11,6 +11,14 @@ import { SearchEditor, SearchForm } from "./SearchEditor";
 import { RunStatus, useRuns } from "./RunSummary";
 import { ErrorPanel, IncludeRoomsSwitch, Toast } from "./ui";
 import { useIncludeRooms } from "./useIncludeRooms";
+import {
+  FiltersButton,
+  FiltersPanel,
+  NO_RULE_FILTERS,
+  ruleUnitFilters,
+  useFilterOptions,
+  useRuleFilters,
+} from "./FiltersPanel";
 import "./listings.css";
 
 type Tab = "review" | "shortlist";
@@ -34,7 +42,7 @@ function Brand() {
 }
 
 /** Signed in: one search, its deck, shortlist, editor and daily-check status. */
-function SignedIn() {
+function SignedIn({ viewer }: { viewer: string }) {
   const [searches, setSearches] = useState<SavedSearch[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -105,6 +113,7 @@ function SignedIn() {
     );
   return (
     <Main
+      viewer={viewer}
       search={searches[0]}
       header={header}
       onSearchSaved={async () => {
@@ -127,6 +136,7 @@ function SignedIn() {
 }
 
 function Main({
+  viewer,
   search,
   header,
   onSearchSaved,
@@ -137,6 +147,7 @@ function Main({
   message,
   setMessage,
 }: {
+  viewer: string;
   search: SavedSearch;
   header: (extra?: React.ReactNode) => React.ReactNode;
   onSearchSaved: () => Promise<void>;
@@ -155,6 +166,31 @@ function Main({
   const [left, setLeft] = useState<number | null>(null);
   const [liked, setLiked] = useState<number | null>(null);
   const [includeRooms, setIncludeRooms] = useIncludeRooms();
+  // Rule filters (AGE-52): one value shared by Review and Shortlist, remembered per account.
+  const [ruleFilters, setRuleFilters] = useRuleFilters(viewer);
+  const rule = useMemo(() => ruleUnitFilters(ruleFilters), [ruleFilters]);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterOptions = useFilterOptions(search.id, includeRooms, filtersOpen, reloadKey);
+  const clearRuleFilters = useCallback(() => setRuleFilters(NO_RULE_FILTERS), [setRuleFilters]);
+  const filtersButton = (id: string) => (
+    <FiltersButton
+      filters={ruleFilters}
+      open={filtersOpen}
+      onToggle={() => setFiltersOpen((o) => !o)}
+      controls={id}
+    />
+  );
+  const filtersPanel = (id: string) =>
+    filtersOpen && (
+      <FiltersPanel
+        id={id}
+        filters={ruleFilters}
+        onChange={setRuleFilters}
+        options={filterOptions.options}
+        optionsError={filterOptions.failed}
+        onRetryOptions={filterOptions.retry}
+      />
+    );
   const deck = useRef<DeckHandle>(null);
   const { runs, failed, reload, refreshIfOld } = useRuns(search.id);
   useEffect(() => {
@@ -223,8 +259,10 @@ function Main({
       <main className="listings-content">
         <div hidden={tab !== "review"} role="tabpanel" aria-label="Review">
           <div className="deck-filters">
+            {filtersButton("filters-review")}
             <IncludeRoomsSwitch on={includeRooms} onChange={setIncludeRooms} />
           </div>
+          {filtersPanel("filters-review")}
           <ReviewDeck
             key={reloadKey}
             ref={deck}
@@ -234,6 +272,8 @@ function Main({
             active={tab === "review"}
             likedCount={liked}
             includeRooms={includeRooms}
+            filters={rule}
+            onClearFilters={clearRuleFilters}
             runs={runs}
             runsFailed={failed}
             reloadRuns={() => void reload()}
@@ -254,6 +294,10 @@ function Main({
               likedTotal={liked}
               includeRooms={includeRooms}
               onIncludeRooms={setIncludeRooms}
+              ruleFilters={rule}
+              filtersButton={filtersButton("filters-shortlist")}
+              filtersPanel={filtersPanel("filters-shortlist")}
+              onClearRuleFilters={clearRuleFilters}
               onToast={setToast}
               onLikedDelta={likedDelta}
               onReviewAgain={reviewAgain}
@@ -333,7 +377,7 @@ export default function ListingsView() {
           </main>
         </>
       ) : (
-        <SignedIn key={user} />
+        <SignedIn key={user} viewer={user} />
       )}
     </div>
   );
