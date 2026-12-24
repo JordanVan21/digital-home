@@ -4,7 +4,7 @@
  * `rate_limits`: `primary` (5-hour window) and `secondary` (weekly), each with
  * `used_percent` and `resets_at` (epoch seconds). Read-only; never throws.
  */
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Limits } from "@house/listings";
 import { z } from "zod";
@@ -96,9 +96,10 @@ function lastLimits(path: string, nowMs: number): Limits | null {
 }
 
 /**
- * The account's Codex usage from the newest rollout file written at or after `sinceMs`
- * (any session: the limits are the account's). A file with no reading is passed over for
- * the next newest. Null when there is none.
+ * The account's Codex usage from the newest rollout file written at or after `sinceMs`,
+ * whichever session wrote it. Only for the reading before a run starts (a stale reading
+ * errs toward stopping early); readings after a batch come from the run's own rollout
+ * (`takeCodexSession`). A file with no reading is passed over. Null when there is none.
  */
 export function readCodexRateLimits(sessionsDir: string, sinceMs: number, nowMs: number = Date.now()): Limits | null {
   for (const r of rolloutsSince(sessionsDir, sinceMs)) {
@@ -109,30 +110,52 @@ export function readCodexRateLimits(sessionsDir: string, sinceMs: number, nowMs:
 }
 
 /**
- * The model and total tokens of the run whose working directory was `cwd` (the batch's
- * fresh directory, as Codex records it: pass its realpath), among rollouts written at or
- * after `sinceMs`. Null when no such run is found.
+ * The run whose working directory was `cwd` (the batch's fresh directory, as Codex records
+ * it: pass its realpath): every rollout written at or after `sinceMs` whose session_meta
+ * has that cwd (the run's own, plus any helper agent it spawned). Returns the model, the
+ * tokens (summed) and the newest file's last usage reading, then deletes exactly those
+ * files: each holds a full copy of the batch's photos. No other file is touched.
  */
-export function readCodexSession(
+export function takeCodexSession(
   sessionsDir: string,
   cwd: string,
   sinceMs: number,
-): { model: string | null; tokens: number | null } | null {
-  for (const r of rolloutsSince(sessionsDir, sinceMs)) {
-    const lines = jsonLines(r.path);
-    const meta = lines.find((l) => l.type === "session_meta");
-    if (!meta || payloadOf(meta).cwd !== cwd) continue;
-    let model: string | null = null;
-    let tokens: number | null = null;
-    for (const l of lines) {
-      const p = payloadOf(l);
-      if (l.type === "turn_context" && typeof p.model === "string") model = p.model;
-      if (p.type === "token_count" && p.info && typeof p.info === "object") {
-        const usage = TokenUsage.safeParse((p.info as Record<string, unknown>).total_token_usage);
-        if (usage.success) tokens = usage.data.total_tokens;
+  nowMs: number = Date.now(),
+): { model: string | null; tokens: number | null; limits: Limits | null; deleted: string[] } {
+  const own = rolloutsSince(sessionsDir, sinceMs).filter((r) => {
+    const meta = jsonLines(r.path).find((l) => l.type === "session_meta");
+    return !!meta && payloadOf(meta).cwd === cwd;
+  });
+  let model: string | null = null;
+  let tokens: number | null = null;
+  let limits: Limits | null = null;
+  const deleted: string[] = [];
+  try {
+    // Newest first: its model and reading win.
+    for (const r of own) {
+      const lines = jsonLines(r.path);
+      let fileTokens: number | null = null;
+      let fileModel: string | null = null;
+      for (const l of lines) {
+        const p = payloadOf(l);
+        if (l.type === "turn_context" && typeof p.model === "string") fileModel = p.model;
+        if (p.type === "token_count" && p.info && typeof p.info === "object") {
+          const usage = TokenUsage.safeParse((p.info as Record<string, unknown>).total_token_usage);
+          if (usage.success) fileTokens = usage.data.total_tokens;
+        }
       }
+      model ??= fileModel;
+      if (fileTokens !== null) tokens = (tokens ?? 0) + fileTokens;
+      limits ??= lastLimits(r.path, nowMs);
     }
-    return { model, tokens };
+  } finally {
+    for (const r of own)
+      try {
+        unlinkSync(r.path);
+        deleted.push(r.path);
+      } catch {
+        // already gone
+      }
   }
-  return null;
+  return { model, tokens, limits, deleted };
 }

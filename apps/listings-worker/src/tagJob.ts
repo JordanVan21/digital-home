@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { capDecision, parseTagLines, tagPrompt, type CapDecision, type Limits, type PhotoTag } from "@house/listings";
 import type { FailureMemory } from "./embedJob";
-import { politeFetchBytes } from "./http";
+import { safeFetchImage } from "./http";
 import type { ListingRepository, PhotoTagRow, TagPhoto } from "./repository";
 
 /** One `codex exec` over `images` (absolute paths inside `dir`, numbered 1..n in order). */
@@ -19,9 +19,20 @@ export type CodexRunner = (
   dir: string,
   images: string[],
   prompt: string,
-) => Promise<{ exitCode: number; lastMessage: string; stderr: string; tokens: number | null; model?: string | null }>;
+) => Promise<{
+  exitCode: number;
+  lastMessage: string;
+  stderr: string;
+  tokens: number | null;
+  model?: string | null;
+  /** The usage reading from this run's own session log (null when it has none). */
+  limits?: Limits | null;
+}>;
 
 export type TagRepo = Pick<ListingRepository, "untaggedPhotos" | "upsertPhotoTags">;
+
+/** Prefix of each call's fresh temp directory (a stale one is swept by the next run). */
+export const TAG_DIR_PREFIX = "dh-codex-tag-";
 
 /** Photos per Codex call: each call carries about 20k tokens of fixed overhead. */
 export const TAG_BATCH_SIZE = 15;
@@ -69,9 +80,14 @@ export type TagOptions = {
   deadlineMinutes?: number;
   /** Tokens per run when no usage can be read. */
   budget: number;
-  /** Codex usage from the newest session log written at or after `sinceMs`. */
+  /**
+   * Codex usage before the first batch: the newest session log written at or after
+   * `sinceMs`, whichever session wrote it. Readings after a batch come from the batch's
+   * own session (`CodexRunner`'s `limits`), never from here.
+   */
   readLimits: (sinceMs: number) => Limits | null;
-  fetchPhoto?: (url: string) => Promise<{ status: number; body: Buffer; contentType?: string | null }>;
+  /** Default `safeFetchImage`: https, public addresses only, image/* of at most 10 MB. */
+  fetchPhoto?: (url: string) => Promise<{ status: number; body: Buffer; contentType?: string | null; refused?: string }>;
   /** Decode, orient and shrink a photo to a JPEG (about 768 px); throws when it is no image. */
   prepareImage: (body: Buffer) => Promise<Buffer>;
   failures?: FailureMemory;
@@ -82,14 +98,18 @@ export type TagOptions = {
 const gone = (status: number) => status === 404 || status === 410;
 const notAnImage = (contentType: string | null | undefined) => !!contentType && !/^image\//i.test(contentType.trim());
 
-/** A failed call, read from what Codex printed: why the job must stop. */
-function codexStop(r: { exitCode: number; stderr: string; lastMessage: string }): { stop: TagStop; why: string } | null {
-  const text = `${r.stderr}\n${r.lastMessage}`;
-  const last = r.stderr.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
+/**
+ * Why the job must stop after a failed call. Only a non-zero exit is a failure, and it is
+ * read from stderr only: the answer describes the photos, whose text ("Unauthorized
+ * vehicles", "unit 401") must never stop the job.
+ */
+function codexStop(r: { exitCode: number; stderr: string }): { stop: TagStop; why: string } | null {
+  if (r.exitCode === 0) return null;
+  const text = r.stderr;
+  const last = text.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
   if (/usage limit|rate limit|quota/i.test(text)) return { stop: "usage_limit", why: `Codex usage limit: ${last}` };
   if (/not logged in|log ?in required|codex login|unauthori[sz]ed|\b401\b/i.test(text))
     return { stop: "not_logged_in", why: `Codex not logged in: ${last}` };
-  if (r.exitCode === 0) return null;
   if (/timed out|timeout/i.test(text)) return { stop: "timeout", why: `Codex timed out: ${last}` };
   return { stop: "codex_error", why: `Codex exited ${r.exitCode}: ${last}` };
 }
@@ -97,9 +117,14 @@ function codexStop(r: { exitCode: number; stderr: string; lastMessage: string })
 /** A fresh, empty directory for one call; the images go in `<root>/batch`, the answer beside it. */
 async function batchDir(): Promise<{ root: string; dir: string }> {
   // realpath: Codex records its working root resolved (/private/var/... on macOS).
-  const root = await realpath(await mkdtemp(join(tmpdir(), "dh-codex-tag-")));
+  const root = await realpath(await mkdtemp(join(tmpdir(), TAG_DIR_PREFIX)));
   const dir = join(root, "batch");
-  await mkdir(dir);
+  try {
+    await mkdir(dir);
+  } catch (err) {
+    await rm(root, { recursive: true, force: true });
+    throw err;
+  }
   return { root, dir };
 }
 
@@ -109,7 +134,8 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
   const started = clock();
   const deadlineAt = opts.deadlineMinutes === undefined ? Infinity : started + opts.deadlineMinutes * 60_000;
   const maxBatches = opts.maxBatches ?? Infinity;
-  const fetchPhoto = opts.fetchPhoto ?? ((url: string) => politeFetchBytes(url));
+  // Collection links come from users: never let one reach the Mac's own network.
+  const fetchPhoto = opts.fetchPhoto ?? ((url: string) => safeFetchImage(url));
   const failures = opts.failures ?? { skip: () => false, record: () => {} };
   // The start reading may be days old: the weekly window is a week long.
   let start = opts.readLimits(started - 7 * 86_400_000);
@@ -136,6 +162,9 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
   let next = 0;
   let failuresInARow = 0;
   let lastFailure = "";
+  /** This batch's newest usage reading, from its own session logs (set inside `call`). */
+  const reading: { latest: Limits | null } = { latest: null };
+  const latestReading = (): Limits | null => reading.latest;
 
   /** Download and shrink photos from the queue until a batch is full; null if blocked. */
   const fillBatch = async (): Promise<{ photo: TagPhoto; jpeg: Buffer }[] | null> => {
@@ -148,6 +177,14 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
       }
       try {
         const res = await fetchPhoto(photo.fetchUrl);
+        if (res.refused) {
+          // A rule broken (private address, not https, not an image, too big): skip it for good.
+          log(`refused ${photo.photoUrl}: ${res.refused}`);
+          failures.record(photo.photoUrl);
+          failuresInARow = 0;
+          r.failed++;
+          continue;
+        }
         if (res.status === 200 && res.body.length > 0 && !notAnImage(res.contentType)) {
           try {
             batch.push({ photo, jpeg: await opts.prepareImage(res.body) });
@@ -178,7 +215,9 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
   /** One Codex call over `items`; the lines that parsed, or a stop. */
   const call = async (
     items: { photo: TagPhoto; jpeg: Buffer }[],
-  ): Promise<{ tags: PhotoTag[]; bad: number; model: string | null } | { stop: TagStop; why: string }> => {
+  ): Promise<
+    { tags: PhotoTag[]; bad: number; model: string | null; limits: Limits | null } | { stop: TagStop; why: string }
+  > => {
     const { root, dir } = await batchDir();
     try {
       const images: string[] = [];
@@ -189,10 +228,11 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
       }
       const res = await codex(dir, images, tagPrompt(items.length));
       r.tokens += res.tokens ?? 0;
+      if (res.limits) reading.latest = res.limits;
       const stop = codexStop(res);
       if (stop) return stop;
       const { ok, bad } = parseTagLines(res.lastMessage, items.length);
-      return { tags: ok, bad, model: res.model ?? null };
+      return { tags: ok, bad, model: res.model ?? null, limits: res.limits ?? null };
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -205,6 +245,7 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
       tags: t.tags,
       caption: t.caption,
       model: model ? `codex:${model}` : "codex",
+      ownerUserId: items[t.image - 1]!.photo.ownerUserId,
     }));
     await repo.upsertPhotoTags(rows);
     r.tagged += rows.length;
@@ -230,6 +271,7 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
       break;
     }
     r.batches++;
+    reading.latest = null;
     const first = await call(items);
     if ("stop" in first) {
       r.stoppedBecause = first.stop;
@@ -253,7 +295,8 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
       await store(missing, retry.tags, retry.model);
       r.unparsed += missing.length - retry.tags.length;
     }
-    const now = opts.readLimits(started);
+    // The batch's own reading (the retry's when there was one), never another session's.
+    const now = latestReading();
     // No reading from before the job: the first one after it is the baseline.
     start ??= now;
     r.limits = { start, end: now ?? r.limits.end };

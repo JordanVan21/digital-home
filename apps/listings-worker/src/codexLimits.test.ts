@@ -1,9 +1,10 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readCodexRateLimits, readCodexSession } from "./codexLimits";
+import { readCodexRateLimits, takeCodexSession } from "./codexLimits";
 
 // A real rollout's session_meta, turn_context and token_count lines, numbers only (no content).
 const FIXTURE = fileURLToPath(new URL("./__fixtures__/codex-rollout.jsonl", import.meta.url));
@@ -64,15 +65,46 @@ describe("readCodexRateLimits", () => {
   });
 });
 
-describe("readCodexSession", () => {
-  it("finds the run by its working directory: model and tokens", async () => {
+describe("takeCodexSession", () => {
+  const OWN = "/private/tmp/dh-codex-tag-FIXTURE/batch";
+
+  it("reads the run's own rollouts (found by cwd): model, tokens summed, its own limits; then deletes only those", async () => {
     const fixture = await readFile(FIXTURE, "utf8");
-    await rollout("2026-12-23", "other", fixture.replaceAll("dh-codex-tag-FIXTURE", "elsewhere"), NOW - 5_000);
-    await rollout("2026-12-23", "ours", fixture, NOW - 30_000);
-    expect(readCodexSession(dir, "/private/tmp/dh-codex-tag-FIXTURE/batch", NOW - 60_000)).toEqual({
+    const own = await rollout("2026-12-23", "own", withLimits(fixture, 50, 36), NOW - 30_000);
+    // A helper agent the run spawned writes its own rollout with the same cwd.
+    const helper = await rollout("2026-12-23", "own-helper", withLimits(fixture, 49, 36), NOW - 40_000);
+    // The executive's concurrent session: newer, lower numbers, another cwd. Never read, never touched.
+    const foreign = await rollout(
+      "2026-12-23",
+      "foreign",
+      withLimits(fixture, 12, 35).replaceAll("dh-codex-tag-FIXTURE", "elsewhere"),
+      NOW - 1_000,
+    );
+    expect(readCodexRateLimits(dir, NOW - 60_000, NOW)).toEqual({ primary: 12, secondary: 35 });
+    const got = takeCodexSession(dir, OWN, NOW - 60_000, NOW);
+    expect(got).toEqual({
       model: "gpt-6.2-sol",
-      tokens: 19744,
+      tokens: 2 * 19744,
+      limits: { primary: 50, secondary: 36 },
+      deleted: expect.arrayContaining([own, helper]),
     });
-    expect(readCodexSession(dir, "/nowhere", NOW - 60_000)).toBeNull();
+    expect(got.deleted).toHaveLength(2);
+    expect(existsSync(own)).toBe(false);
+    expect(existsSync(helper)).toBe(false);
+    expect(existsSync(foreign)).toBe(true);
+  });
+
+  it("finds nothing (and deletes nothing) for another cwd or older files", async () => {
+    const fixture = await readFile(FIXTURE, "utf8");
+    const old = await rollout("2026-12-23", "old", fixture, NOW - 3_600_000);
+    expect(takeCodexSession(dir, OWN, NOW - 60_000, NOW)).toEqual({ model: null, tokens: null, limits: null, deleted: [] });
+    expect(takeCodexSession(dir, "/nowhere", 0, NOW).deleted).toEqual([]);
+    expect(existsSync(old)).toBe(true);
+  });
+
+  it("deletes its own rollout even when it holds no usable line", async () => {
+    const f = await rollout("2026-12-23", "broken", `{"type":"session_meta","payload":{"cwd":"${OWN}"}}\n{oops\n`, NOW - 5_000);
+    expect(takeCodexSession(dir, OWN, NOW - 60_000, NOW)).toEqual({ model: null, tokens: null, limits: null, deleted: [f] });
+    expect(existsSync(f)).toBe(false);
   });
 });

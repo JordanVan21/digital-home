@@ -193,11 +193,21 @@ power only; a failure is logged and never changes the scrape's exit code.
 
 - **What, in order:** ready collection images first (an upload is fetched through a
   one-hour signed Storage URL and stored under `storage://style-references/<path>`; a
-  pasted link under its URL), then the photos of units in a collection, then of units in
+  pasted link under `collection-item://<item id>`; both rows carry `owner_user_id`, so
+  only the collection's owner can read them), then the photos of units in a collection, then of units in
   the scraped searches: unreviewed, liked, passed. Per unit, the same 8 photos the embed
   job picks (`selectUnitPhotos`), and only photos already embedded: ranking uses no other.
   Photos already tagged, or in the embed job's failure cache
   (`~/.cache/digital-home/embed-photo-failures.json`), are left out; gone ones are added.
+- **Downloads** go through `safeFetchImage` (`src/http.ts`): https only, no credentials in
+  the URL, every resolved address public (no private, loopback, link-local, CGNAT,
+  multicast or ULA) with the connection pinned to the checked address, at most 3
+  redirects each checked again, image/* of at most 10 MB. A refused URL is remembered in
+  the failure cache and never counts toward the 5-failures block stop.
+- **Codex logs:** each batch's own rollout files (found by `session_meta.cwd`, the
+  batch's mkdtemp dir) are read for tokens, model and usage, then deleted: they hold a
+  copy of every photo. No other session file is touched. (`--ephemeral` would skip
+  them, but then no usage numbers are reported anywhere.)
 - **How:** batches of 15, downloaded politely and shrunk to 768 px JPEG in a fresh
   `mkdtemp` directory, then (`execFile`, no shell; stdin closed; an env with no repo secrets)
   `codex exec --skip-git-repo-check --ignore-user-config -s read-only -C <dir> -m gpt-6.2-sol
@@ -211,15 +221,17 @@ power only; a failure is logged and never changes the scrape's exit code.
   the photos as data. Answers are validated (`parseTagLines`, `@house/listings`): the
   vocabulary plus up to 3 snake_case free tags of at most 40 characters, captions of at
   most 200. Images without a valid line are retried once, alone; then left for a later run.
-- **Cap:** after each batch it reads `rate_limits` from the newest
-  `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` and stops once the 5-hour window
+- **Cap:** after each batch it reads `rate_limits` from that batch's own rollout (before
+  deleting it), never from another session's, and stops once the 5-hour window
   (`primary`) is at 50% or the weekly one (`secondary`) rose 7 points since the start.
   With no reading it stops after `CODEX_TAG_TOKEN_BUDGET` tokens (default 400000).
-  It does not start when the 5-hour window is already at 50%.
+  It does not start when the 5-hour window is already at 50% (that one reading comes from
+  the newest rollout of any session, since this job deletes its own).
   Codex reports `used_percent` in whole points, so the cap is coarse: a reading of 49 may
   be 49.9, and the weekly rise can show 6 after nearly 7. Expect it to overshoot or stop
   short by up to one batch's worth.
-- **Stops:** Codex reporting a usage limit, not logged in (checked first with
+- **Stops:** read from a non-zero exit's stderr only, never from the answer (a photo of
+  an "Unauthorized vehicles" sign is just a caption). Codex reporting a usage limit, not logged in (checked first with
   `codex login status`), a 10-minute timeout or any other error stops the run with a
   `skipped:` line and exit 1; photo hosts failing 5 downloads in a row too. It never loops.
 - `CODEX_BIN` overrides the CLI path (default `~/.local/bin/codex`, else `codex` on PATH).

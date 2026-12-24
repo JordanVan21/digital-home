@@ -203,11 +203,24 @@ export type TextEmbeddingRow = {
   sourceHash: string;
 };
 
-/** A photo the Codex tag job should tag (AGE-51): its row key, and where to download it. */
-export type TagPhoto = { photoUrl: string; fetchUrl: string };
+/**
+ * A photo the Codex tag job should tag (AGE-51): its row key, where to download it, and
+ * who may read its tags (a collection image's owner; null for a public listing photo).
+ */
+export type TagPhoto = { photoUrl: string; fetchUrl: string; ownerUserId: string | null };
 
-/** One photo's Codex tags, keyed like the embeddings by photo URL. */
-export type PhotoTagRow = { photoUrl: string; room: string; tags: string[]; caption: string; model: string };
+/**
+ * One photo's Codex tags, keyed like the embeddings by photo URL. `ownerUserId` set: only
+ * that user can read the row (RLS); null: every signed-in user can.
+ */
+export type PhotoTagRow = {
+  photoUrl: string;
+  room: string;
+  tags: string[];
+  caption: string;
+  model: string;
+  ownerUserId: string | null;
+};
 
 /** Private bucket of uploaded style references (collection items with `image_path`). */
 export const STYLE_REFERENCES_BUCKET = "style-references";
@@ -218,8 +231,20 @@ export const STYLE_REFERENCES_BUCKET = "style-references";
  */
 export const storagePhotoKey = (imagePath: string): string => `storage://${STYLE_REFERENCES_BUCKET}/${imagePath}`;
 
-/** A collection image: `key` is its tag row key (an upload's Storage key, else the pasted URL). */
-export type TagImage = { key: string; imagePath?: string };
+/**
+ * The tag row key of a pasted-link collection image: its item, never the URL itself, so a
+ * pasted listing photo URL cannot take (and hide) that photo's public row.
+ */
+export const collectionItemKey = (itemId: string): string => `collection-item://${itemId}`;
+
+/** Where a tag job photo is downloaded from: a Storage path (signed later) or a URL. */
+export type TagSource = { imagePath: string } | { url: string };
+
+/** A collection image: its tag row key, where it comes from, and its collection's owner. */
+export type TagImage = { key: string; source: TagSource; ownerUserId: string };
+
+/** `orderTagPhotos`' answer: one photo to tag. */
+export type TagPick = { photoUrl: string; source: TagSource; ownerUserId: string | null };
 
 /** A search unit as the tag job orders it. */
 export type TagUnit = {
@@ -231,7 +256,8 @@ export type TagUnit = {
 
 /**
  * What the tag job works on, in order (AGE-51), at most `limit`, none already tagged:
- *   1. ready collection images (uploads, pasted links), oldest first;
+ *   1. ready collection images (uploads, pasted links), oldest first, owned by their
+ *      collection's owner;
  *   2. the photos (`selectUnitPhotos`: at most 8 per unit) of units in a collection, then
  *      of the active searches' units: unreviewed, then liked, then passed. Only embedded
  *      photos: ranking uses those, so tags on any other would never count.
@@ -244,15 +270,15 @@ export function orderTagPhotos(input: {
   embedded: ReadonlySet<string>;
   tagged: ReadonlySet<string>;
   limit: number;
-}): { photoUrl: string; imagePath?: string }[] {
-  const out: { photoUrl: string; imagePath?: string }[] = [];
+}): TagPick[] {
+  const out: TagPick[] = [];
   const seen = new Set<string>();
-  const add = (photoUrl: string, imagePath?: string) => {
-    if (out.length >= input.limit || seen.has(photoUrl) || input.tagged.has(photoUrl)) return;
-    seen.add(photoUrl);
-    out.push(imagePath === undefined ? { photoUrl } : { photoUrl, imagePath });
+  const add = (pick: TagPick) => {
+    if (out.length >= input.limit || seen.has(pick.photoUrl) || input.tagged.has(pick.photoUrl)) return;
+    seen.add(pick.photoUrl);
+    out.push(pick);
   };
-  for (const i of input.images) add(i.key, i.imagePath);
+  for (const i of input.images) add({ photoUrl: i.key, source: i.source, ownerUserId: i.ownerUserId });
   const rank = (u: TagUnit) => (u.review === null ? 0 : u.review === "like" ? 1 : 2);
   const units = [
     ...input.collectionUnits,
@@ -263,7 +289,8 @@ export function orderTagPhotos(input: {
     if (out.length >= input.limit) break;
     if (done.has(u.unitId)) continue;
     done.add(u.unitId);
-    for (const url of selectUnitPhotos(u.postings)) if (input.embedded.has(url)) add(url);
+    for (const url of selectUnitPhotos(u.postings))
+      if (input.embedded.has(url)) add({ photoUrl: url, source: { url }, ownerUserId: null });
   }
   return out;
 }
@@ -1069,12 +1096,19 @@ export function createSupabaseRepository(
     async untaggedPhotos({ limit, searches }) {
       if (limit <= 0) return [];
       type PostingRow = { unit_id: string; photos: string[] | null; photo_hash: string | null; last_seen_at: string };
-      const items = await allPages<{ unit_id: string | null; image_path: string | null; image_url: string | null }>(
+      type ItemRow = {
+        id: string;
+        unit_id: string | null;
+        image_path: string | null;
+        image_url: string | null;
+        listing_collections: { user_id: string } | { user_id: string }[] | null;
+      };
+      const items = await allPages<ItemRow>(
         "untaggedPhotos",
         (from, to) =>
           db
             .from("listing_collection_items")
-            .select("unit_id, image_path, image_url")
+            .select("id, unit_id, image_path, image_url, listing_collections!inner(user_id)")
             .eq("status", "ready")
             .order("added_at", { ascending: true })
             .order("id", { ascending: true })
@@ -1131,13 +1165,14 @@ export function createSupabaseRepository(
       const review = new Map(reviews.map((r) => [r.unit_id, r.decision]));
       const unit = (unitId: string): TagUnit => ({ unitId, review: review.get(unitId) ?? null, postings: byUnit.get(unitId) ?? [] });
       const picked = orderTagPhotos({
-        images: items.flatMap<TagImage>((i) =>
-          i.image_path
-            ? [{ key: storagePhotoKey(i.image_path), imagePath: i.image_path }]
-            : i.image_url
-              ? [{ key: i.image_url }]
-              : [],
-        ),
+        images: items.flatMap<TagImage>((i) => {
+          const c = Array.isArray(i.listing_collections) ? i.listing_collections[0] : i.listing_collections;
+          if (!c) return [];
+          if (i.image_path)
+            return [{ key: storagePhotoKey(i.image_path), source: { imagePath: i.image_path }, ownerUserId: c.user_id }];
+          if (i.image_url) return [{ key: collectionItemKey(i.id), source: { url: i.image_url }, ownerUserId: c.user_id }];
+          return [];
+        }),
         collectionUnits: items.flatMap((i) => (i.unit_id ? [unit(i.unit_id)] : [])),
         searchUnits: matches.map((m) => unit(m.unit_id)),
         embedded,
@@ -1146,17 +1181,18 @@ export function createSupabaseRepository(
       });
       const out: TagPhoto[] = [];
       for (const p of picked) {
-        if (p.imagePath === undefined) {
-          out.push({ photoUrl: p.photoUrl, fetchUrl: p.photoUrl });
+        if ("url" in p.source) {
+          out.push({ photoUrl: p.photoUrl, fetchUrl: p.source.url, ownerUserId: p.ownerUserId });
           continue;
         }
         // Short-lived: collection images are first, downloaded within minutes.
-        const { data, error } = await db.storage.from(STYLE_REFERENCES_BUCKET).createSignedUrl(p.imagePath, 3600);
+        const path = p.source.imagePath;
+        const { data, error } = await db.storage.from(STYLE_REFERENCES_BUCKET).createSignedUrl(path, 3600);
         if (error || !data?.signedUrl) {
-          console.error(`untaggedPhotos: no signed URL for ${p.imagePath}: ${error?.message ?? "none returned"}`);
+          console.error(`untaggedPhotos: no signed URL for ${path}: ${error?.message ?? "none returned"}`);
           continue;
         }
-        out.push({ photoUrl: p.photoUrl, fetchUrl: data.signedUrl });
+        out.push({ photoUrl: p.photoUrl, fetchUrl: data.signedUrl, ownerUserId: p.ownerUserId });
       }
       return out;
     },
@@ -1173,6 +1209,7 @@ export function createSupabaseRepository(
               tags: r.tags,
               caption: r.caption,
               model: r.model,
+              owner_user_id: r.ownerUserId,
               tagged_at: taggedAt,
             })),
             { onConflict: "photo_url" },
@@ -2108,6 +2145,9 @@ export type MemoryState = {
 
 /** A collection item as the memory repository keeps it (one source of the three). */
 export type MemCollectionItem = {
+  id?: string;
+  /** The collection's owner. */
+  ownerUserId?: string;
   unitId?: string;
   imagePath?: string;
   imageUrl?: string;
@@ -2584,13 +2624,12 @@ export function createMemoryRepository(
       };
       const ready = collectionItems.filter((i) => (i.status ?? "ready") === "ready");
       return orderTagPhotos({
-        images: ready.flatMap<TagImage>((i) =>
-          i.imagePath
-            ? [{ key: storagePhotoKey(i.imagePath), imagePath: i.imagePath }]
-            : i.imageUrl
-              ? [{ key: i.imageUrl }]
-              : [],
-        ),
+        images: ready.flatMap<TagImage>((i, n) => {
+          const ownerUserId = i.ownerUserId ?? "owner";
+          if (i.imagePath) return [{ key: storagePhotoKey(i.imagePath), source: { imagePath: i.imagePath }, ownerUserId }];
+          if (i.imageUrl) return [{ key: collectionItemKey(i.id ?? `item-${n}`), source: { url: i.imageUrl }, ownerUserId }];
+          return [];
+        }),
         collectionUnits: ready.flatMap((i) => (i.unitId ? [unit(i.unitId)] : [])),
         // Newest match first, as in Supabase (insertion order stands in for last_matched_at).
         searchUnits: [...matches.values()]
@@ -2602,7 +2641,8 @@ export function createMemoryRepository(
         limit,
       }).map((p) => ({
         photoUrl: p.photoUrl,
-        fetchUrl: p.imagePath === undefined ? p.photoUrl : `memory-signed://${STYLE_REFERENCES_BUCKET}/${p.imagePath}`,
+        fetchUrl: "url" in p.source ? p.source.url : `memory-signed://${STYLE_REFERENCES_BUCKET}/${p.source.imagePath}`,
+        ownerUserId: p.ownerUserId,
       }));
     },
 

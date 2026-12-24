@@ -105,6 +105,18 @@ try {
     const r = await a.from(t).select(key).limit(1)
     check(`authenticated reads ${t}`, !r.error && r.data.length >= 1, r.error?.message ?? `got ${r.data?.length}`)
   }
+  // Collection-image tags are their owner's alone (AGE-51); listing-photo tags (no owner) stay readable by all.
+  const ownedUrl = `https://example.invalid/__fixture__/${STAMP}/owned.jpg`
+  const og = await admin.from('listing_photo_tags').insert({ photo_url: ownedUrl, room: 'living', tags: ['modern'], caption: 'private', model: MODEL, owner_user_id: owner.id })
+  check('service role writes an owned (collection image) tag', !og.error, og.error?.message)
+  const aOwn = await a.from('listing_photo_tags').select('photo_url, owner_user_id').eq('photo_url', ownedUrl)
+  check("owner reads their collection image's tags", !aOwn.error && aOwn.data.length === 1 && aOwn.data[0].owner_user_id === owner.id, aOwn.error?.message ?? `got ${aOwn.data?.length}`)
+  const bOwn = await b.from('listing_photo_tags').select('photo_url').eq('photo_url', ownedUrl)
+  check("other user cannot read another user's collection image tags", !bOwn.error && bOwn.data.length === 0, bOwn.error?.message ?? `got ${bOwn.data?.length}`)
+  const bAll = await b.from('listing_photo_tags').select('photo_url').like('photo_url', `https://example.invalid/__fixture__/${STAMP}/%`)
+  check('other user still reads public listing-photo tags (owner null), and only those', !bAll.error && bAll.data.length === 1 && bAll.data[0].photo_url === photoUrl, bAll.error?.message ?? JSON.stringify(bAll.data))
+  const anonTags = await createClient(SUPABASE_URL, SUPABASE_ANON_KEY, opt).from('listing_photo_tags').select('photo_url').eq('photo_url', ownedUrl)
+  check('anon reads no tags', !!anonTags.error || anonTags.data.length === 0, anonTags.error?.message)
   // Fresh keys (no collision with the service-role rows), and the exact denial code: a
   // duplicate-key or FK error would not be 42501, so these fail if the denial is removed.
   const w1 = await a.from('listing_photo_embeddings').insert({ photo_url: photoUrl + '-client', posting_id: postingId, unit_id: unitId, embedding: vec(1), model: MODEL })

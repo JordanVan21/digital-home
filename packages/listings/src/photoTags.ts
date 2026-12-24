@@ -61,6 +61,8 @@ const rooms = new Set(TAG_ROOMS);
 const FREE_TAG = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
 
 const LONG_RUN = /\S{32,}/;
+/** A free tag no description needs: a 20+ character word or 8+ digits (a key, hash or number read off a photo). */
+const looksLikeToken = (t: string) => t.split("_").some((w) => w.length >= 20) || /\d{8,}/.test(t);
 
 const normTag = (t: string) =>
   t
@@ -88,7 +90,7 @@ function toTag(value: unknown, batchSize: number): PhotoTag | null {
     const t = normTag(raw);
     if (t === "" || t.length > MAX_TAG_CHARS || tags.includes(t)) continue;
     if (!vocabulary.has(t)) {
-      if (!FREE_TAG.test(t) || free >= MAX_FREE_TAGS) continue;
+      if (!FREE_TAG.test(t) || looksLikeToken(t) || free >= MAX_FREE_TAGS) continue;
       free++;
     }
     tags.push(t);

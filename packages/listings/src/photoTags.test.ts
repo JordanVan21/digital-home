@@ -112,6 +112,14 @@ describe("parseTagLines", () => {
     expect(ok[0]!.caption).toBe("");
   });
 
+  it("drops free tags that look like a token: a 20+ character segment or 8+ digits in a row", () => {
+    const { ok } = parseTagLines(
+      line({ image: 1, room: "other", tags: ["a1b2c3d4e5f6a7b8c9d0e1f2", "unit_12345678", "big_window_seat", "unit_401"], caption: "" }),
+      1,
+    );
+    expect(ok[0]!.tags).toEqual(["big_window_seat", "unit_401"]);
+  });
+
   it("reads a JSON array as well as lines", () => {
     const { ok } = parseTagLines(
       JSON.stringify([

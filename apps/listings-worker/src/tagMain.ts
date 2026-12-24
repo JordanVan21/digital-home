@@ -1,17 +1,17 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { readFile, readdir, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_TAG_TOKEN_BUDGET } from "@house/listings";
 import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
-import { readCodexRateLimits, readCodexSession } from "./codexLimits";
+import { readCodexRateLimits, takeCodexSession } from "./codexLimits";
 import { createFileFailureMemory } from "./embedJob";
 import { FAILURES_FILE } from "./embedMain";
 import { createSupabaseRepository } from "./repository";
 import { scrapeOwnerIdsFromEnv, selectScrapeSearches } from "./searchPolicy";
-import { formatTag, parseTagArgs, runTagJob, type CodexRunner, type TagResult, type TagStop } from "./tagJob";
+import { TAG_DIR_PREFIX, formatTag, parseTagArgs, runTagJob, type CodexRunner, type TagResult, type TagStop } from "./tagJob";
 
 /** One Codex call's wall-clock limit; a hung call is a timeout and stops the job. */
 const CODEX_TIMEOUT_MS = 10 * 60_000;
@@ -40,6 +40,43 @@ function codexEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 type Exec = { code: number | string | null; stdout: string; stderr: string; timedOut: boolean };
 
+/** Codex processes still running: killed if this process ends first (hard deadline, TERM). */
+const children = new Set<ChildProcess>();
+let reaperInstalled = false;
+function installReaper() {
+  if (reaperInstalled) return;
+  reaperInstalled = true;
+  const killAll = () => {
+    for (const c of children) c.kill("SIGTERM");
+  };
+  process.on("exit", killAll);
+  process.once("SIGTERM", () => {
+    killAll();
+    process.exit(143);
+  });
+}
+
+/**
+ * Remove `dh-codex-tag-*` batch directories in `dir` older than `maxAgeMs`: what a killed
+ * run left behind (its `finally` never ran). Returns the paths removed.
+ */
+export async function sweepStaleBatchDirs(dir: string, nowMs: number, maxAgeMs: number): Promise<string[]> {
+  const removed: string[] = [];
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    if (!name.startsWith(TAG_DIR_PREFIX)) continue;
+    const path = join(dir, name);
+    try {
+      const st = await stat(path);
+      if (!st.isDirectory() || nowMs - st.mtimeMs < maxAgeMs) continue;
+      await rm(path, { recursive: true, force: true });
+      removed.push(path);
+    } catch {
+      // gone meanwhile
+    }
+  }
+  return removed;
+}
+
 /** `execFile` (no shell), stdin closed at once: `codex exec` would otherwise wait to read it. */
 function run(bin: string, args: string[], opts: { cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number }): Promise<Exec> {
   return new Promise((resolve) => {
@@ -49,6 +86,7 @@ function run(bin: string, args: string[], opts: { cwd?: string; env: NodeJS.Proc
       { cwd: opts.cwd, env: opts.env, timeout: opts.timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" },
       (err, stdout, stderr) => {
         const e = err as (NodeJS.ErrnoException & { killed?: boolean; signal?: string | null }) | null;
+        children.delete(child);
         resolve({
           code: e ? (e.code ?? -1) : 0,
           stdout: String(stdout ?? ""),
@@ -57,6 +95,8 @@ function run(bin: string, args: string[], opts: { cwd?: string; env: NodeJS.Proc
         });
       },
     );
+    children.add(child);
+    installReaper();
     child.stdin?.end();
   });
 }
@@ -119,23 +159,32 @@ export function codexExecArgs(o: { dir: string; out: string; prompt: string; ima
 
 /**
  * The real runner: `codexExecArgs`, the answer written to a file beside the batch's
- * directory. Tokens and model come from the run's own session log.
+ * directory. Tokens, model and the usage reading come from the run's own session log
+ * (found by its cwd), which is then deleted: it holds a copy of every photo. Not
+ * `--ephemeral`: an ephemeral run reports no rate limits anywhere (checked 2026-12-24).
  */
 export function createCodexRunner(opts: { bin: string; sessionsDir: string; env: NodeJS.ProcessEnv }): CodexRunner {
   return async (dir, images, prompt) => {
     const out = join(dirname(dir), "last-message.txt");
     const since = Date.now() - 5_000;
     const args = codexExecArgs({ dir, out, prompt, images });
-    const res = await run(opts.bin, args, { cwd: dir, env: opts.env, timeoutMs: CODEX_TIMEOUT_MS });
+    let res: Exec;
+    let session: ReturnType<typeof takeCodexSession>;
+    try {
+      res = await run(opts.bin, args, { cwd: dir, env: opts.env, timeoutMs: CODEX_TIMEOUT_MS });
+    } finally {
+      // Read, then delete, the run's own rollout on every path (error and timeout too).
+      session = takeCodexSession(opts.sessionsDir, dir, since);
+    }
     const lastMessage = await readFile(out, "utf8").catch(() => "");
-    const session = readCodexSession(opts.sessionsDir, dir, since);
     const stderr = res.timedOut ? `${res.stderr}\ncodex timed out after ${CODEX_TIMEOUT_MS / 1000} s` : res.stderr;
     return {
       exitCode: typeof res.code === "number" ? res.code : -1,
       lastMessage,
       stderr: stderr.slice(-4000),
-      tokens: session?.tokens ?? null,
-      model: session?.model ?? null,
+      tokens: session.tokens,
+      model: session.model,
+      limits: session.limits,
     };
   };
 }
@@ -184,6 +233,8 @@ export async function runTagPhotos(
     console.log(formatTag(result));
     return { exitCode: SKIP_STOPS.has(result.stoppedBecause) ? 1 : 0, result };
   };
+  // Images a killed earlier run left in $TMPDIR (6 h: well past any run's deadline).
+  for (const d of await sweepStaleBatchDirs(tmpdir(), Date.now(), 6 * 3_600_000)) console.log(`removed stale ${d}`);
   // Signed in? A cheap check before any download.
   const status = await run(bin, ["login", "status"], { env: cenv, timeoutMs: 30_000 });
   if (!/logged in/i.test(`${status.stdout}\n${status.stderr}`) || /not logged in/i.test(`${status.stdout}\n${status.stderr}`))
