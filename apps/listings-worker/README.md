@@ -170,7 +170,9 @@ sudo pmset repeat wakeorpoweron MTWRFSU 07:55:00
 
 **Power.** The wake schedule only wakes the Mac; it does not keep it awake. Once
 running, `daily-scrape.sh` re-runs itself under `caffeinate -i -s`, which keeps the Mac
-awake until the script ends, but `-s` only holds while the Mac is **on AC power**. On
+awake until the script ends, but `-s` only holds while the Mac is **on AC power**.
+(`caffeinate` keeps the script in the job's own PID and holds the assertion from a
+helper process, so launchd's TERM still reaches the script.) On
 battery a closed lid still sleeps the Mac within a minute, and the Chrome run dies with
 "Your computer went to sleep mid-response" (this happened in the AGE-16 validation run,
 AGE-41). So keep the Mac plugged in for the 08:00 run. Without `caffeinate` (not macOS)
@@ -207,11 +209,11 @@ sets location/price/beds through the site's own UI, pages through results 3 to 8
 ID from the card URL, price text exactly as shown, beds/baths/sqft as shown, address,
 lat/lon only if shown, card photos). An Apartments.com property with several floorplan
 rows becomes one listing per priced row, ID `<property id>:<floorplan>`. After every
-results page it overwrites `inbox/<source>-<date>.json` (gitignored) with all cards so
-far, then `<file>.meta.json` (`{ "complete", "pages", "stoppedBecause" }`), so a crash,
-a sleeping Mac or the timeout keeps what was scraped. `complete` stays `false`
-(`"in_progress"`) until the final write, and is `true` only when every search reached
-its last page. On a CAPTCHA, "press and hold", sign-in wall or access-denied page it stops
+results page it overwrites `<file>.meta.json` (`{ "complete", "pages", "stoppedBecause" }`)
+with `complete: false` (`"in_progress"`) and then `inbox/<source>-<date>.json`
+(gitignored) with all cards so far, so a crash, a sleeping Mac or the timeout keeps what
+was scraped. Only after the final cards write does it write the final meta, `complete:
+true` only when every search reached its last page. On a CAPTCHA, "press and hold", sign-in wall or access-denied page it stops
 that source at once without touching the page, writes what it already had (marked
 incomplete) and `<source>-<date>.skipped.txt` with what it saw. It never logs in, never
 solves a challenge, submits no form other than the site's search filters, treats page
@@ -222,7 +224,12 @@ ingest with `apps/listings-worker/scripts/daily-scrape.sh --ingest-only`.
 
 **The daily flow** `scripts/daily-scrape.sh` (what launchd runs at 08:00):
 1. `pnpm listings:once` (Craigslist). A failure is logged and the script carries on.
-2. The script reads the scrape plan itself (the active-searches command), then runs
+2. Today's inbox files left by an earlier run (`<src>-<date>.json`, `.meta.json`,
+   `.skipped.txt`, `*.recorded`, e.g. from a manual `/scrape-listings` or a retry) are
+   moved, not deleted, to `inbox/previous/<name>.<UTC timestamp>`, so an old
+   `complete: true` meta can never be ingested beside this run's partial cards.
+   `--ingest-only` moves nothing.
+   The script reads the scrape plan itself (the active-searches command), then runs
    `claude -p --chrome` with the skill's text (from `SKILL.md`, frontmatter stripped, the
    sources filled in) plus that plan as the prompt. The nested run is sandboxed because
    listing pages are untrusted and could try to prompt-inject it:
@@ -247,8 +254,12 @@ ingest with `apps/listings-worker/scripts/daily-scrape.sh --ingest-only`.
 
    Claude runs in its own process group. After 90 min (`CLAUDE_TIMEOUT_SECS`) the group
    gets TERM; anything still in the group after 30 s (`CLAUDE_KILL_GRACE_SECS`) gets
-   KILL, even if the claude process itself already exited. With no active searches,
-   Chrome is not started.
+   KILL, even if the claude process itself already exited. A TERM or INT to the script
+   (`launchctl bootout`, Ctrl-C) never reaches that group, so a trap does the same TERM,
+   then KILL, and the script exits 143 (TERM) or 130 (INT) without ingesting. The plist
+   sets `ExitTimeOut` to 60 s, longer than the 30 s grace, so launchd does not KILL the
+   script while it is still stopping the group. With no active searches, Chrome is not
+   started.
 3. For each source:
    - an inbox file is ingested with `pnpm listings ingest <absolute path> --source <src>`,
      adding `--complete` only if its meta says `"complete": true` (so a capped or

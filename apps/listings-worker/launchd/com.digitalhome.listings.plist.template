@@ -23,6 +23,9 @@
     <key>PATH</key>
     <string>__NODE_BIN__:__PNPM_BIN__:__CLAUDE_BIN__:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
   </dict>
+  <!-- On TERM the script stops claude's process group: TERM, then KILL after 30 s. -->
+  <key>ExitTimeOut</key>
+  <integer>60</integer>
   <key>StandardOutPath</key>
   <string>__LOG__</string>
   <key>StandardErrorPath</key>

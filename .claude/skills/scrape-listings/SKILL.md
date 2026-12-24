@@ -95,17 +95,20 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
    5. Check for a block page after every navigation.
 
 4. **Save after every results page**, so a crash, a sleeping Mac or a timeout keeps
-   everything scraped so far. Each time, overwrite `<inbox>/<source>-<date>.json` with
-   one JSON array of all the source's cards so far (all searches together,
-   de-duplicated by `sourceListingId`), then overwrite
+   everything scraped so far. Each time, **first** overwrite
    `<inbox>/<source>-<date>.json.meta.json` with the pages read so far:
 
    ```json
    { "complete": false, "pages": 3, "stoppedBecause": "in_progress" }
    ```
 
-   Write the cards file first and the meta file second. When the source is finished,
-   write both one last time with the final `stoppedBecause`:
+   **then** overwrite `<inbox>/<source>-<date>.json` with one JSON array of all the
+   source's cards so far (all searches together, de-duplicated by `sourceListingId`).
+   The meta goes first so a `complete: true` left by an earlier run can never sit next
+   to this run's partial cards.
+
+   When the source is finished, write the cards file one last time, and only after that
+   the final meta with the final `stoppedBecause`:
 
    ```json
    { "complete": true, "pages": 7, "stoppedBecause": "end" }

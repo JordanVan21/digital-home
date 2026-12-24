@@ -74,12 +74,45 @@ stamp() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
 started=$(date +%s)
 failed=0
 claude_rc=0
+claude_pid=""
+watchdog=""
 out="$(mktemp -t daily-scrape-claude.XXXXXX)"
 settings="$(mktemp -t daily-scrape-settings.XXXXXX)"
 timed_out="$(mktemp -u -t daily-scrape-timeout.XXXXXX)"
 trap 'rm -f "$out" "$settings" "$timed_out"' EXIT
 no_searches=0
 guard_failed=0
+
+# TERM claude's process group, then KILL whatever is still in it after the grace period,
+# even if the claude process itself has already exited. Used by the timeout watchdog and
+# by the TERM/INT trap below.
+stop_claude_group() {
+  kill -TERM -- "-$claude_pid" 2>/dev/null || return 0
+  local i=0
+  while [ "$i" -lt "$CLAUDE_KILL_GRACE_SECS" ]; do
+    kill -0 -- "-$claude_pid" 2>/dev/null || return 0
+    sleep 1
+    i=$((i + 1))
+  done
+  stamp "process group still alive after ${CLAUDE_KILL_GRACE_SECS}s; sending KILL"
+  kill -KILL -- "-$claude_pid" 2>/dev/null || true
+}
+
+# claude leads its own process group, so a TERM or INT to this script (launchctl bootout,
+# Ctrl-C) never reaches it: stop the watchdog and the group here, then exit non-zero.
+on_signal() { # <signal name> <exit code>
+  trap '' TERM INT
+  stamp "daily-scrape got SIG$1; stopping"
+  if [ -n "$watchdog" ]; then
+    pkill -P "$watchdog" 2>/dev/null || true
+    kill "$watchdog" 2>/dev/null || true
+  fi
+  if [ -n "$claude_pid" ]; then stop_claude_group; fi
+  stamp "daily-scrape end exit=$2 (SIG$1) duration=$(( $(date +%s) - started ))s"
+  exit "$2"
+}
+trap 'on_signal TERM 143' TERM
+trap 'on_signal INT 130' INT
 
 stamp "daily-scrape start$([ "$INGEST_ONLY" = 1 ] && echo " --ingest-only" || true)"
 
@@ -92,6 +125,22 @@ if [ "$INGEST_ONLY" = 0 ]; then
 
   # 2. Zillow and Apartments.com through Chrome.
   mkdir -p "$INBOX"
+  # Today's files from an earlier run (a manual /scrape-listings, a retry) must not mix
+  # with this run's: an old complete:true meta beside this run's partial cards would be
+  # ingested --complete and mark unseen units stale. Move them aside, never delete them.
+  # (--ingest-only skips this: it ingests what is there.)
+  moved_at="$(date -u +%Y%m%dT%H%M%SZ)"
+  for src in "${SOURCES[@]}"; do
+    for f in "$INBOX/$src-$TODAY.json" "$INBOX/$src-$TODAY.json.meta.json" \
+             "$INBOX/$src-$TODAY.skipped.txt" "$INBOX/$src-$TODAY"*.recorded; do
+      [ -e "$f" ] || continue
+      mkdir -p "$INBOX/previous"
+      dest="$INBOX/previous/${f##*/}.$moved_at"
+      [ -e "$dest" ] && dest="$dest.$$"
+      mv "$f" "$dest"
+      stamp "$src: moved an earlier run's ${f##*/} to previous/${dest##*/}"
+    done
+  done
   plan_rc=0
   plan_err="$(mktemp -t daily-scrape-plan.XXXXXX)"
   plan="$(pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts 2>"$plan_err")" || plan_rc=$?
@@ -152,16 +201,7 @@ $plan"
         sleep "$CLAUDE_TIMEOUT_SECS"
         : >"$timed_out"
         stamp "claude timed out after ${CLAUDE_TIMEOUT_SECS}s; sending TERM to its process group"
-        kill -TERM -- "-$claude_pid" 2>/dev/null || exit 0
-        # Escalate while anything in the group is left, even after the leader has exited.
-        i=0
-        while [ "$i" -lt "$CLAUDE_KILL_GRACE_SECS" ]; do
-          kill -0 -- "-$claude_pid" 2>/dev/null || exit 0
-          sleep 1
-          i=$((i + 1))
-        done
-        stamp "process group still alive after ${CLAUDE_KILL_GRACE_SECS}s; sending KILL"
-        kill -KILL -- "-$claude_pid" 2>/dev/null || true
+        stop_claude_group
       ) </dev/null &
       watchdog=$!
       wait "$claude_pid" || claude_rc=$?

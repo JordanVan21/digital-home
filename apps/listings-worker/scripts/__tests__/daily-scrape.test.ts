@@ -1,11 +1,12 @@
 // Runs the real daily-scrape.sh against stub `claude` and `pnpm` binaries on PATH.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -57,30 +58,57 @@ ${pnpmBody}`,
 shift 2; exec "$@"`,
   );
   const log = join(root, "pnpm.log");
+  const script = join(scripts, "daily-scrape.sh");
+  const envFor = (env: Record<string, string>) => {
+    // An inherited DAILY_SCRAPE_AWAKE (tests run from inside a daily run) would skip the wrap.
+    const base: NodeJS.ProcessEnv = { ...process.env };
+    delete base.DAILY_SCRAPE_AWAKE;
+    return {
+      ...base,
+      PATH: `${bin}:${process.env.PATH}`,
+      STUB_LOG: log,
+      INBOX: inbox,
+      TODAY: today,
+      ...env,
+    };
+  };
+  const callsSoFar = () =>
+    existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
   const run = (env: Record<string, string> = {}, args: string[] = []) => {
     const started = Date.now();
-    const r = spawnSync(
-      "/bin/bash",
-      [join(scripts, "daily-scrape.sh"), ...args],
-      {
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          STUB_LOG: log,
-          INBOX: inbox,
-          TODAY: today,
-          ...env,
-        },
-        encoding: "utf8",
-        timeout: 30_000,
+    const r = spawnSync("/bin/bash", [script, ...args], {
+      env: envFor(env),
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    return { ...r, calls: callsSoFar(), ms: Date.now() - started };
+  };
+  /** Starts the script, sends `signal` once `ready()` holds, and resolves when it exits. */
+  const runAndSignal = (
+    env: Record<string, string>,
+    ready: () => boolean,
+    signal: NodeJS.Signals,
+  ) =>
+    new Promise<{ status: number | null; stdout: string; calls: string[] }>(
+      (resolve, reject) => {
+        const child = spawn("/bin/bash", [script], { env: envFor(env) });
+        let stdout = "";
+        child.stdout.on("data", (c: Buffer) => (stdout += c.toString()));
+        child.stderr.resume();
+        const poll = setInterval(() => {
+          if (ready()) {
+            clearInterval(poll);
+            child.kill(signal);
+          }
+        }, 50);
+        child.on("error", reject);
+        child.on("close", (status) => {
+          clearInterval(poll);
+          resolve({ status, stdout, calls: callsSoFar() });
+        });
       },
     );
-    const calls = existsSync(log)
-      ? readFileSync(log, "utf8").trim().split("\n")
-      : [];
-    return { ...r, calls, ms: Date.now() - started };
-  };
-  return { root, inbox, scripts, run };
+  return { root, inbox, scripts, run, runAndSignal };
 }
 
 // The two watchdog tests take timeout (1 s) + grace (2 s) + script start-up (the guard
@@ -88,6 +116,9 @@ shift 2; exec "$@"`,
 // so 3.3 to 6 s in all. vitest's 5 s default made them fail about half the time. Wall time
 // also counts host sleep, so run these on an awake machine.
 const WATCHDOG_TEST_MS = 20_000;
+
+const lines = (file: string) =>
+  existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean) : [];
 
 const dead = (pidsFile: string) => {
   for (const pid of readFileSync(pidsFile, "utf8").trim().split("\n"))
@@ -311,6 +342,81 @@ echo 'zillow: press-and-hold challenge on page 3' > "zillow-$TODAY.skipped.txt"`
     const r = run({ CAFFEINATE: "no-such-caffeinate" }, ["--ingest-only"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toMatch(/caffeinate not found; the Mac may sleep during this run/);
+    expect(r.stdout).toMatch(/zillow: no inbox file for .*; nothing to ingest/);
+  });
+
+  it("moves an earlier run's files for today aside, so a stale complete meta never marks a partial scrape complete", () => {
+    // claude dies after writing page-1 cards, before any meta: the earlier complete:true
+    // meta must not be what the ingest sees.
+    const { inbox, run } = sandbox(`echo '[]' > "zillow-$TODAY.json"; exit 1`);
+    mkdirSync(inbox, { recursive: true });
+    const earlier = {
+      [`zillow-${today}.json`]: '[{"earlier":true}]',
+      [`zillow-${today}.json.meta.json`]: '{"complete":true,"pages":7,"stoppedBecause":"end"}',
+      [`zillow-${today}.skipped.txt.recorded`]: "zillow: challenge on page 2",
+      [`apartments_com-${today}.skipped.txt`]: "apartments_com: access denied",
+    };
+    for (const [name, body] of Object.entries(earlier)) writeFileSync(join(inbox, name), body);
+
+    const r = run();
+    const z = join(inbox, `zillow-${today}.json`);
+    expect(r.status).toBe(1);
+    expect(r.calls).toEqual([
+      "listings:once",
+      PLAN_CALL,
+      `listings ingest ${z} --source zillow`,
+      expect.stringMatching(/^listings ingest --skip apartments_com --reason Chrome or Claude unavailable: claude exit 1, no inbox file/),
+    ]);
+    // Kept, not deleted: each earlier file is in previous/ with a timestamp suffix.
+    const previous = readdirSync(join(inbox, "previous")).sort();
+    expect(previous).toHaveLength(4);
+    for (const [name, body] of Object.entries(earlier)) {
+      const moved = previous.find((f) => f.startsWith(`${name}.`));
+      expect(moved, name).toMatch(new RegExp(`^${name.replace(/[.]/g, "\\.")}\\.\\d{8}T\\d{6}Z$`));
+      expect(readFileSync(join(inbox, "previous", moved!), "utf8")).toBe(body);
+    }
+    expect(r.stdout).toMatch(/zillow: moved an earlier run's zillow-.*\.json\.meta\.json to previous\//);
+
+    // --ingest-only moves nothing: it ingests what is there now.
+    const again = run({}, ["--ingest-only"]);
+    expect(again.status).toBe(0);
+    expect(again.calls.slice(r.calls.length)).toEqual([`listings ingest ${z} --source zillow`]);
+    expect(readdirSync(join(inbox, "previous"))).toHaveLength(4);
+  });
+
+  it.each([
+    ["TERM", 143],
+    ["INT", 130],
+  ] as const)("on SIG%s stops claude's whole process group, then exits %i", async (sig, code) => {
+    // Leader exits on TERM; a member ignores it. The 60 s timeout never fires: the signal does it.
+    const { root, runAndSignal } = sandbox(
+      `echo $$ > "$STUB_PIDS"
+(trap '' TERM; exec sleep 60) &
+echo $! >> "$STUB_PIDS"
+trap 'exit 143' TERM
+sleep 60 & wait`,
+    );
+    const pids = join(root, "pids");
+    const r = await runAndSignal(
+      { CLAUDE_TIMEOUT_SECS: "60", CLAUDE_KILL_GRACE_SECS: "2", STUB_PIDS: pids },
+      () => lines(pids).length === 2,
+      `SIG${sig}`,
+    );
+    expect(r.status).toBe(code);
+    expect(r.stdout).toMatch(new RegExp(`got SIG${sig}; stopping`));
+    expect(r.stdout).not.toMatch(/timed out/);
+    expect(r.stdout).toMatch(/still alive after 2s; sending KILL/);
+    dead(pids);
+    expect(r.calls).toEqual(["listings:once", PLAN_CALL]);
+  }, WATCHDOG_TEST_MS);
+
+  it("does not wrap again when DAILY_SCRAPE_AWAKE is already set", () => {
+    const { root, run } = sandbox("exit 0");
+    const caf = join(root, "caf.log");
+    const r = run({ STUB_CAF: caf, DAILY_SCRAPE_AWAKE: "1" }, ["--ingest-only"]);
+    expect(r.status).toBe(0);
+    expect(existsSync(caf)).toBe(false);
+    expect(r.stdout).not.toMatch(/caffeinate not found/);
     expect(r.stdout).toMatch(/zillow: no inbox file for .*; nothing to ingest/);
   });
 });
