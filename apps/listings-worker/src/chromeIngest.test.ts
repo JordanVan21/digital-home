@@ -76,7 +76,7 @@ function setup() {
       },
       deps,
     );
-  return { repo: ctx.repo, ingest };
+  return { repo: ctx.repo, ingest, files, ctx };
 }
 
 describe("Claude-in-Chrome inbox fixtures", () => {
@@ -148,5 +148,54 @@ describe("Claude-in-Chrome inbox fixtures", () => {
     await ingest("zillow");
     const { rows } = await ingest("zillow");
     expect(rows[0]!.counts).toMatchObject({ found: 3, new: 0, updated: 2 });
+  });
+
+  describe("card photos (AGE-44)", () => {
+    const zillowCard = (photos: string[]) => ({
+      ...(ZILLOW[0] as Record<string, unknown>),
+      photos,
+    });
+
+    it("keeps photo URLs on the site's own image host and hashes the first one", async () => {
+      const { repo, ingest, files, ctx } = setup();
+      const photo = "https://photos.zillowstatic.com/fp/abc123-p_e.jpg";
+      files["zillow.json"] = [zillowCard([photo, "https://photos.zillowstatic.com/fp/def-p_e.jpg"])];
+      await ingest("zillow");
+      const z = repo.inspect().postings.find((p) => p.source === "zillow")!;
+      expect(z.photos).toEqual([photo, "https://photos.zillowstatic.com/fp/def-p_e.jpg"]);
+      expect(ctx.hashPhoto).toHaveBeenCalledWith(photo);
+    });
+
+    it("never fetches or stores a photo URL off the site's image host; keeps it in raw", async () => {
+      const { repo, ingest, files, ctx } = setup();
+      const bad = [
+        "http://photos.zillowstatic.com/fp/plain-http.jpg",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://localhost:5432/x.jpg",
+        "https://evil.example/zillowstatic.com.jpg",
+        "https://photos.zillowstatic.com.evil.example/x.jpg",
+        "https://user:pw@photos.zillowstatic.com/x.jpg",
+        "file:///etc/passwd",
+        "/fp/relative.jpg",
+      ];
+      const good = "https://photos.zillowstatic.com/fp/ok-p_e.jpg";
+      files["zillow.json"] = [zillowCard([...bad, good])];
+      await ingest("zillow");
+      const z = repo.inspect().postings.find((p) => p.source === "zillow")!;
+      expect(z.photos).toEqual([good]);
+      expect(ctx.hashPhoto.mock.calls.map(([u]) => u)).toEqual([good]);
+      expect(z.raw).toMatchObject({ rejectedPhotos: bad });
+    });
+
+    it("accepts Apartments.com's numbered image hosts", async () => {
+      const { repo, ingest, files } = setup();
+      const photo = "https://images1.apartments.com/i2/AbC/111/beacon-fremont-ca-primary-photo.jpg";
+      files["apartments_com.json"] = [
+        { ...(APARTMENTS[0] as Record<string, unknown>), photos: [photo, "https://www.zillow.com/x.jpg"] },
+      ];
+      await ingest("apartments_com");
+      const a = repo.inspect().postings.find((p) => p.source === "apartments_com")!;
+      expect(a.photos).toEqual([photo]);
+    });
   });
 });

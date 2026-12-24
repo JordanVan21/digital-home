@@ -17,6 +17,7 @@ import { fillCities, type FillCitiesResult } from "./fillCities";
 import { emptySplitCounts, spaced, splitUnits, type SplitResult } from "./split";
 import { SourceBusyError, type SourceLock } from "./lock";
 import { selectScrapeSearches } from "./searchPolicy";
+import { guardPhotos } from "./photoUrls";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
 import {
   emptyRunCounts,
@@ -409,7 +410,7 @@ export function fileAdapter(
             detail: `element ${i}: source ${parsed.data.source} is not ${source}`,
             count: 1,
           });
-        } else yield parsed.data as RawListing;
+        } else yield guardPhotos(parsed.data as RawListing);
       }
     },
   };

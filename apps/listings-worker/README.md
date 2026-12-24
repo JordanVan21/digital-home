@@ -215,7 +215,17 @@ through results 3 to 8 s apart
 (at most 25 result pages per site per run), and turns each card into a `RawListing` (site
 ID from the card URL, price text exactly as shown, beds/baths/sqft as shown, address,
 lat/lon only if shown, card photos). An Apartments.com property with several floorplan
-rows becomes one listing per priced row, ID `<property id>:<floorplan>`. After every
+rows becomes one listing per priced row, ID `<property id>:<floorplan>`; a single-unit
+card inside a building gets `<property id>:<unit label>` (e.g. `lrp75ng:Unit 102`).
+**Photos (AGE-44):** the skill copies a card's photo URL only when `read_page` or `find`
+shows it verbatim on the site's image host; it has no JavaScript tool and opens no photo.
+The AGE-16 validation run got none (`photos: []` on every row), so whether these tools
+expose image URLs at all is still to be seen in a live run (the `RESULT` line says how many
+cards got one). At ingest (`src/photoUrls.ts`) a Zillow photo must be
+`https://photos.zillowstatic.com/...` and an Apartments.com one
+`https://images<N>.apartments.com/...` (no credentials or port); any other URL is never
+fetched for hashing, stored as a photo or shown, and is kept in the posting's
+`raw.rejectedPhotos`. After every
 results page it overwrites `<file>.meta.json` (`{ "complete", "pages", "stoppedBecause" }`)
 with `complete: false` (`"in_progress"`) and then `inbox/<source>-<date>.json`
 (gitignored) with all cards so far, so a crash, a sleeping Mac or the timeout keeps what

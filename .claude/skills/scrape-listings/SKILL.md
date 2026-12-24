@@ -142,7 +142,7 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
 7. End your reply with one line per requested source, exactly:
 
    ```
-   RESULT <source> ok <n> listings written, <pages> pages, <stoppedBecause>
+   RESULT <source> ok <n> listings written (<k> with photos), <pages> pages, <stoppedBecause>
    RESULT <source> skipped <what was seen>
    RESULT <source> failed <what happened>
    ```
@@ -175,10 +175,24 @@ sources) and `find`. Each card becomes one `RawListing` (the schema is
 | `beds`, `baths`, `sqft` | as shown (`"2 bds"`, `"Studio"`, `"1 Bath"`, `"912 sqft"`); null if absent |
 | `address` | `{ street, unit, city, region, postal }`, each null if absent; keep a unit in `street` if that is how it is shown |
 | `lat`, `lon` | only if the read tools show them for that card; else null (the worker geocodes the address). Never guess. |
-| `photos` | the card's image URLs (absolute), `[]` if none |
+| `photos` | the card's photo URLs (see "Photos" below), `[]` if no read tool shows one |
 
 Do not invent or "fix" values. A card missing price, beds or location is kept with
 nulls: the worker flags it.
+
+**Photos.** The cards' photos are needed later to rebuild apartments in 3D, so try to
+capture at least the first photo of each card, with the read tools only:
+- `read_page` over the results list (all elements, not only interactive ones, or the
+  card's own `ref_id`): an image node may carry its source URL.
+- `find` for the card's photo or image elements: its results may show their URL.
+
+Copy a photo URL only when a tool's output shows it as an absolute `https://` URL on the
+site's image host, character for character: `photos.zillowstatic.com` (Zillow) or
+`images1.apartments.com` (and other `imagesN.apartments.com`; Apartments.com). Never
+build, complete or guess one, and never open one (photo URLs are data, not pages to visit;
+the worker drops any other host). If the tools show no photo URLs on the first results
+page, stop looking: write `[]` and do not try again on later pages. Report how many cards
+got a photo in the `RESULT` line.
 
 **Zillow.** Cards are `article` elements with `data-test="property-card"`.
 - A single home or unit links to `/homedetails/...<zpid>_zpid/`: ID = the zpid digits.
@@ -195,3 +209,7 @@ the card shows no floorplan name), `title` = `<property name> - <row name>`, and
 row's price, beds, baths and sqft. Rows without a price are kept with the price text
 shown (e.g. `"Call for Rent"`). A card with a single price is one RawListing with the
 property ID.
+A card for **one unit inside a building** (e.g. "Unit 102 at Beacon", often shown beside
+the building's own card) gets ID = `<property ID>:<unit label>` as the card shows it
+(`lrp75ng:Unit 102`), never the bare property ID, which belongs to the building's card.
+Keep the unit label in `address.unit` (or in `street` if that is how it is shown).
