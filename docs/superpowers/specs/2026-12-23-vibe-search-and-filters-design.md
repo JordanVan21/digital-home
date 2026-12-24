@@ -35,7 +35,7 @@ From that example, three ideas carry the design:
 - Photo embeddings (local CLIP).
 - Ad-text capture and embedding.
 - Codex photo tagging.
-- A style profile: description, references and Likes.
+- Collections (named sets of reference places, including outside ones like Miro). Any collection can serve as a style for ranking. Likes are separate and never feed style.
 - A top-K vibe deck with match explanations.
 
 **Not in scope:**
@@ -90,7 +90,7 @@ Options rejected:
 
 Runs nightly after the scrape, inside the same caffeinated `daily-scrape.sh` flow (or its own launchd job at a later time; the builder decides).
 
-1. Select untagged listing photos: the first 8 per unit, with units in the executive's active search and unreviewed or liked units first.
+1. Select untagged listing photos: the first 8 per unit, with collection items first, then units in the executive's active search (unreviewed first).
 2. Download each batch of 15 into a fresh empty directory, resized to about 768 px.
 3. Run:
 
@@ -130,69 +130,76 @@ Tag vocabulary (starting set; the builder may extend it):
 - `in_unit_laundry`, `pool`, `gym`, `doorman_lobby`
 - `exterior`, `kitchen`, `bathroom`, `bedroom`, `living`, `floor_plan`
 
-### 4.4 Style profile
+### 4.4 Collections and styles (executive decision 2026-12-23)
 
-- One profile per search: the `listing_style_profiles` table (search_id pk, description text, updated_at).
-- `listing_style_references` holds the references: either a unit_id, or an uploaded/linked image stored in a private Supabase Storage bucket with its own embedding.
-- Liked units feed the profile automatically.
-- **Profile vector:** a weighted mean of normalized vectors. The text description gets weight 1.0; references and Likes get weight 1.0 split across them; Passes are not used in v1.
-- Recomputed in the browser at query time from stored vectors, or by a small RPC. The builder decides; it must be fast (under 1 s for 1,300 units).
-- **References from outside the listings** (Miro): paste an image URL (fetched once by the worker, not the browser) or upload photos. The image is embedded and tagged like listing photos.
+**Likes and style are separate.** A place can be Liked for many reasons that have nothing to do with style (price, commute, size). Likes therefore **never** feed vibe ranking. Only places deliberately saved to a collection do.
+
+- **Collections.** The executive can create named collections, for example "High-rise, big windows", "Cozy older buildings" or "Miro and similar". A collection holds:
+  - listing apartments, added from any card (deck, shortlist or vibe results) with "Save to collection…". Liking and saving are independent actions.
+  - outside places, by uploading photos or pasting image links. Example: Miro, which is probably over budget for most units but is the right look.
+  - an optional description in words ("high rise, floor-to-ceiling windows, city view").
+- **Storage.**
+  - Collections are per user (owner = auth user). They are not tied to one search, so they survive search edits.
+  - Table `listing_collections` holds id, user_id, name, description, created_at.
+  - Table `listing_collection_items` holds id, collection_id, unit_id or an outside image, note, added_at.
+  - Outside images live in a private Storage bucket, `style-references`, at path `<user_id>/<collection_id>/…`, with per-user RLS. Each has its own embedding.
+- **A collection is a style.** In Vibe mode the executive picks "Rank by: <collection>". The style vector is the collection's description vector plus its items' photo vectors, with one bucket each, weighted 1.0 and averaged within the bucket.
+  - An empty bucket is dropped.
+  - A collection with nothing in it can't be used to rank.
+  - The vector is recomputed at query time in the browser from stored vectors, or by a small RPC. The builder decides; it must take under 1 s for about 2,200 units.
+- **Outside references.**
+  - Uploaded photos are embedded in the browser, so they take effect immediately. Codex tags them the next night.
+  - Pasted links go through `style_reference_jobs`, which the worker fetches and embeds, either nightly or on demand with `pnpm listings style-refs`. The UI shows "processing" until the job is done.
+- **Collections view.** A third tab next to Review and Shortlist lists collections. Inside one: its items as cards (with minimap, price and photos for listings), the description, add/remove, rename, delete, and "Rank deck by this".
 
 ### 4.5 Ranking and the top-K deck
 
 - **Query vector:**
-  - "My style" uses the profile vector.
+  - "Rank by collection" uses that collection's style vector (§4.4).
   - A typed one-off vibe embeds the text in the browser with the CLIP text encoder via transformers.js. The model is about 90 MB, downloaded once and cached. No key is needed.
 - **Unit score:**
   - the max cosine similarity over the unit's photo vectors
   - blended with the unit's text-vector similarity
   - plus a small boost per query-relevant tag present
-  - Weights are tunable constants, starting at 0.6 image / 0.25 text / 0.15 tags. Tags count as relevant when the query text or profile tags mention them, using a synonym map.
+  - Weights are tunable constants, starting at 0.6 image / 0.25 text / 0.15 tags. Tags count as relevant when the query text or the chosen collection's tags mention them, using a synonym map.
   - Units without photos use text + tags only and are marked "ranked on ad text".
 - **Ranking query:** a SECURITY INVOKER RPC applies the rule filters, ranks by score, and returns the **top K** (default 50, adjustable to 20/50/100). Each result includes the best-matching photo URL and the matched tags.
 - **Deck:**
   - A "Vibe" mode toggle next to Review/Shortlist holds the text box and the "My style" button.
   - Cards lead with the best-matching photo and show a line such as "Matched: floor-to-ceiling windows, city view".
-  - Like/Pass works as usual, and Likes refine the style.
+  - Like/Pass works as usual and does not affect ranking. "Save to collection…" is on every card.
 
 ### 4.6 Resolved during the builder check (orchestrator's calls)
 
-1. **Profile weights use three separate buckets:** description, references and Likes, each weighted 1.0 and averaged within the bucket.
-   - An empty bucket is dropped, and the remaining weights are renormalized.
-   - One Miro reference therefore counts as much as all Likes together, which satisfies the §7 reference test.
-   - With no description, the profile is references plus Likes.
-   - With nothing at all, "My style" is disabled and shows "Describe your style or Like a few places first".
+1. **Superseded by §4.4.** Likes never feed style. A style is a collection: its description plus its items, two buckets weighted 1.0 each.
 2. **The ranking unit is `listing_units`.**
    - Embeddings and tags are keyed by `photo_url` and posting, and aggregated per unit.
    - A unit's photos are the distinct photos across all its postings, deduped by URL and then by photo hash (dHash ≤ 10), in posting-recency order.
    - At most 8 per unit are embedded and tagged.
    - Text uses the newest posting's title plus description, plus distinct titles from the others, capped at 4,000 characters.
-3. **"My style" and a typed vibe can be blended.**
-   - Vibe mode has a text box and a "Blend with my style" switch, which is on when a profile exists.
-   - The query vector is the normalized sum of the text vector and the profile vector.
-   - A typed phrase is not saved unless the executive presses "Save to my style", which appends it to the description.
+3. **A typed vibe and a collection can be blended.**
+   - Vibe mode has a text box and an optional "Rank by collection" picker.
+   - When both are set, the query vector is the normalized sum of the text vector and the collection's style vector.
+   - A typed phrase is not saved unless the executive presses "Save as collection description".
    - The RPC takes one query vector plus a relevant-tag array.
 4. **The vibe deck is a separate RPC, `vibe_rank`.**
    - It applies the same rule filters and returns the top K by score, with no cursor.
-   - It **excludes Passed** units, and **excludes Liked** units by default, since they are already on the Shortlist. That also prevents the Likes feedback loop. A "show liked" toggle brings them back.
+   - It **excludes Passed** units, and **excludes Liked** units by default, since they are already on the Shortlist. A "show liked" toggle brings them back.
+   - Units already in the chosen collection are excluded, since they are the examples.
    - "Has photos" is not forced. Photo-less units rank on text and tags, and are labelled as such.
    - Review and Shortlist keep `my_listing_units` unchanged, apart from the rule-filter parameters.
 5. **Relevant tags** are computed in the browser and passed to `vibe_rank`:
    - (a) vocabulary tags whose synonym list matches the typed text or the description
-   - (b) tags present on at least 30% of reference and Like photos
+   - (b) tags present on at least 30% of the chosen collection's photos
    - At most 12 tags are passed.
 6. **Codex cap:** see §4.3 step 5 (verified).
 7. **The model is chosen first** (first plan task, a 30-phrase sanity set). The migration then fixes `vector(<dim>)` for that model, and the model name is stored per row. A model change means a new column or table plus a re-embed.
-8. **References are per search.**
-   - Uploads go to a private Storage bucket, `style-references`, with per-user RLS (path `<user_id>/<search_id>/…`).
-   - Uploaded images are **embedded in the browser** with the same CLIP vision model, so the effect is immediate. The vector is written to `listing_style_references` and tagged by Codex the next night.
-   - Pasted URLs go into a `style_reference_jobs` table. The worker fetches the image, embeds it and records the result, either in the nightly run or on demand with `pnpm listings style-refs`. The UI shows "processing" until the job is done.
+8. **Superseded by §4.4.** References live in per-user collections, not per search.
 
 ## 5. Constraints
 
 - **Additive migrations only.** pgvector is an extension and new tables are additive. RPC changes are replace or drop-and-recreate in one transaction, with the same grants.
-- **Service role only in the worker.** `apps/web` uses the anon key plus RLS. New tables get RLS so users read only their own profiles and references. Listing-derived tables are readable by authenticated users, the same as postings.
+- **Service role only in the worker.** `apps/web` uses the anon key plus RLS. New tables get RLS so users read only their own collections and uploaded references. Listing-derived tables are readable by authenticated users, the same as postings.
 - **Sandboxes:** the Codex job is read-only, sees only its batch directory, and has no web search. The Chrome sandbox is unchanged.
 - **Google ToS:** never embed, tag or store Google Places photos or ratings.
 - **Mac on AC power** for nightly jobs. The existing caffeinate wrapper covers this.
@@ -201,7 +208,7 @@ Tag vocabulary (starting set; the builder may extend it):
 ## 6. Left to the builder
 
 - Whether Codex tagging runs in `daily-scrape.sh` or as a separate launchd job.
-- Whether the profile vector is computed in the browser or in SQL.
+- Whether the collection style vector is computed in the browser or in SQL.
 - The exact CLIP or SigLIP model, chosen by measuring a 30-query sanity set from the executive's phrases.
 - The synonym map for tag relevance.
 - UI layout details, per `apps/web/src/listings/DESIGN.md` (to be updated).
@@ -213,5 +220,8 @@ Tag vocabulary (starting set; the builder may extend it):
   - Embeddings are backfilled for all photos (first 8 per unit).
   - Codex tags are flowing nightly, with the cap observed and the 50% stop logged.
 - **Ranking quality:** a manual audit of the top 20 for "high rise, large windows" and two other phrases from the executive, where most cards visibly fit. Screenshots are attached.
-- **Style references:** adding Miro photos as a reference changes the top-K order toward similar buildings.
+- **Collections:**
+  - A collection containing Miro photos ranks the deck toward similar buildings.
+  - Liking a place never changes vibe rankings. A test pins this.
+  - Collections can be created, renamed, filled from cards and from uploads, and used to rank.
 - Typecheck, lint and tests pass; the phone layout works.
