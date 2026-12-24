@@ -55,9 +55,49 @@ const failedReason = (error: string | null) => {
   return "something went wrong";
 };
 
-/** True when the source's latest run is before today and it's past 9 AM Pacific. */
+/**
+ * Pacific weekdays (0 = Sunday) a source runs on; a source not listed runs every day.
+ * Mirrors the default CHROME_SCRAPE_DAYS (Mon,Thu) in daily-scrape.sh (AGE-42).
+ */
+export const SOURCE_DAYS: Partial<Record<string, number[]>> = {
+  zillow: [1, 4],
+  apartments_com: [1, 4],
+};
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const weekdayOf = (day: string) => {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+};
+
+/** A twice-weekly source's latest scheduled day that is over (its day after 9 AM, or earlier). */
+function lastDueDay(days: number[], now: Date): string {
+  let day = pacificDay(now);
+  if (pacificHour(now) < 9) day = dayBefore(day);
+  while (!days.includes(weekdayOf(day))) day = dayBefore(day);
+  return day;
+}
+
+/**
+ * True when the source missed its latest scheduled run: a daily source whose latest run
+ * is before today, past 9 AM Pacific; a twice-weekly one that has not run since its last
+ * scheduled day.
+ */
 export function missedToday(run: Run, now: Date): boolean {
+  const days = SOURCE_DAYS[run.source];
+  if (days) return run.runDate < lastDueDay(days, now);
   return run.runDate < pacificDay(now) && pacificHour(now) >= 9;
+}
+
+/** A twice-weekly source that is not due today counts as current with an older run. */
+const notDueToday = (run: Run, now: Date) => {
+  const days = SOURCE_DAYS[run.source];
+  return !!days && !days.includes(weekdayOf(pacificDay(now)));
+};
+
+function staleText(run: Run, now: Date): string {
+  const days = SOURCE_DAYS[run.source];
+  if (!days) return STALE_TEXT;
+  return `Missed its ${WEEKDAY_NAMES[weekdayOf(lastDueDay(days, now))]} check. The Mac may have been asleep or off.`;
 }
 
 /** Plain-words description of one source's latest run. */
@@ -117,7 +157,7 @@ export function describeRun(run: Run, now: Date): RunLine {
     name: sourceLabel(run.source),
     tone,
     line,
-    stale: run.status !== "running" && missedToday(run, now) ? STALE_TEXT : null,
+    stale: run.status !== "running" && missedToday(run, now) ? staleText(run, now) : null,
     countLine,
     problems,
     details,
@@ -149,7 +189,7 @@ export function headerStatus(
     return { tone: "caution", text: "Not updated today" };
   if (runs.some((r) => r.status === "skipped" && r.runDate === today))
     return { tone: "caution", text: "Partly updated this morning" };
-  if (runs.every((r) => r.status === "ok" && r.runDate === today))
+  if (runs.every((r) => r.status === "ok" && (r.runDate === today || notDueToday(r, now))))
     return { tone: "neutral", text: "Updated this morning" };
   // Before 9 AM, yesterday's run is still the latest one expected.
   const latest = runs.map((r) => r.runDate).sort().at(-1)!;

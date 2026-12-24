@@ -29,6 +29,9 @@ export const emptyRunCounts = (): RunCounts => ({
   gaps: {},
 });
 
+/** Per posting source, the time since which a posting of that source counts as recent. */
+export type StaleCutoffs = Partial<Record<ListingSource, Date>>;
+
 export type SearchWithId = SearchCriteria & { id: string };
 /** An active saved search with who owns it and when it was made, for the scrape policy (AGE-32). */
 export type ActiveSearch = SearchWithId & { ownerId?: string; createdAt?: string };
@@ -272,8 +275,16 @@ export interface ListingRepository {
   failStaleRuns(source: ListingSource, olderThan: Date): Promise<number>;
   /** Whether an attempt with today's local run date (America/Los_Angeles) finished ok. */
   ranOkToday(searchId: string, source: ListingSource): Promise<boolean>;
-  /** Units of `source` that no source has shown since `notSeenSince` become possibly_gone. */
-  markStale(source: ListingSource, notSeenSince: Date): Promise<number>;
+  /**
+   * Units of `source` that no source has shown recently become possibly_gone. A posting is
+   * recent if seen since `bySource[its source]`, else since `notSeenSince` (a source
+   * scraped twice a week stays current for longer; AGE-42).
+   */
+  markStale(
+    source: ListingSource,
+    notSeenSince: Date,
+    bySource?: StaleCutoffs,
+  ): Promise<number>;
   /** Every non-fixture unit, newest (first seen) first. */
   realUnitsNewestFirst(): Promise<DedupeUnit[]>;
   unitById(id: string): Promise<DedupeUnit | null>;
@@ -512,6 +523,11 @@ function isPkeyConflict(
     err?.code === "23505" &&
     /_pkey\b/.test(`${err.message} ${err.details ?? ""}`)
   );
+}
+
+/** PostgREST could not find the RPC (a migration that is not pushed yet). */
+function isMissingFunction(err: { message: string; code?: string } | null): boolean {
+  return err?.code === "PGRST202";
 }
 
 /** Like `ok`, for queries that must return a row (insert/upsert ... single). */
@@ -1260,7 +1276,24 @@ export function createSupabaseRepository(
       return (rows ?? []).length > 0;
     },
 
-    async markStale(source, notSeenSince) {
+    async markStale(source, notSeenSince, bySource = {}) {
+      const cutoffs = Object.entries(bySource).filter(([, d]) => d !== undefined) as [string, Date][];
+      if (cutoffs.length > 0) {
+        const res = await retry("markStale", () =>
+          db.rpc("mark_stale_units_by_source", {
+            p_source: source,
+            p_cutoff: notSeenSince.toISOString(),
+            p_source_cutoffs: Object.fromEntries(cutoffs.map(([k, d]) => [k, d.toISOString()])),
+          }),
+        );
+        if (!isMissingFunction(res.error)) return Number(ok(res));
+        // Migration 20261224130000 not pushed yet: sweep with the oldest cutoff, which
+        // can only under-mark (never retires a unit the per-source rule would keep).
+        console.error(
+          "mark_stale_units_by_source is missing (push supabase migrations); using the longest stale window",
+        );
+        notSeenSince = new Date(Math.min(notSeenSince.getTime(), ...cutoffs.map(([, d]) => d.getTime())));
+      }
       const n = ok(
         await retry("markStale", () =>
           db.rpc("mark_stale_units", {
@@ -1651,7 +1684,7 @@ export type MemoryState = {
     decision: "like" | "pass";
     decidedAt: Date;
   }[];
-  staleCalls: { source: ListingSource; notSeenSince: Date }[];
+  staleCalls: { source: ListingSource; notSeenSince: Date; bySource?: StaleCutoffs }[];
 };
 
 export type MemoryRepository = ListingRepository & {
@@ -1798,6 +1831,7 @@ export function createMemoryRepository(
         staleCalls: staleCalls.map((c) => ({
           source: c.source,
           notSeenSince: new Date(c.notSeenSince),
+          ...(c.bySource ? { bySource: { ...c.bySource } } : {}),
         })),
       };
     },
@@ -2193,15 +2227,19 @@ export function createMemoryRepository(
       return false;
     },
 
-    async markStale(source, notSeenSince) {
-      staleCalls.push({ source, notSeenSince: new Date(notSeenSince) });
-      const cutoff = notSeenSince.getTime();
+    async markStale(source, notSeenSince, bySource) {
+      staleCalls.push({
+        source,
+        notSeenSince: new Date(notSeenSince),
+        ...(bySource ? { bySource: { ...bySource } } : {}),
+      });
+      const cutoff = (s: ListingSource) => (bySource?.[s] ?? notSeenSince).getTime();
       let count = 0;
       for (const u of units.values()) {
         if (u.status !== "active") continue;
         const own = [...postings.values()].filter((p) => p.unitId === u.id);
         if (!own.some((p) => p.source === source)) continue;
-        if (own.some((p) => p.lastSeenAt >= cutoff)) continue;
+        if (own.some((p) => p.lastSeenAt >= cutoff(p.source))) continue;
         u.status = "possibly_gone";
         count++;
       }

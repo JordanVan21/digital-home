@@ -460,6 +460,7 @@ The raw `error` text goes in a `<details>` "Details" under the line, in 11px mut
 **Hasn't run today.** No row exists for a day the Mac was asleep or off; only `skipped` runs carry a reason. If the latest `runDate` for a source is before today and it's after 9 AM Pacific, show this line above the source's last line, with a caution dot:
 "Hasn't run today. The Mac may have been asleep or off."
 This is how "Skipped: Mac was asleep" is shown. The data can't tell the reason for sure, so the copy says "may have been".
+Zillow and Apartments.com run only on Mondays and Thursdays (AGE-42): between those days their older run is current and gets no line. If one has not run since its latest scheduled day (that day after 9 AM, or an earlier one), show instead: "Missed its {Monday|Thursday} check. The Mac may have been asleep or off."
 
 **Count line** (under `ok` and `failed`, when `counts` is present). Join with " · " and leave out zero parts:
 - "{found} ads checked"
@@ -483,7 +484,7 @@ Use the singular for 1: "1 ad couldn't be read". Numbers use thousands separator
 | any `failed` | caution | Last check had a problem |
 | any source hasn't run today (rule above) | caution | Not updated today |
 | any `skipped` today | caution | Partly updated this morning |
-| all `ok` today | neutral | Updated this morning |
+| all `ok` today (a twice-weekly source not due today counts with its last run) | neutral | Updated this morning |
 | no runs | none | Not run yet |
 | load error | none | Status unavailable |
 

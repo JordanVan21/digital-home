@@ -94,6 +94,44 @@ describe("headerStatus", () => {
   });
 });
 
+describe("twice-weekly sources (AGE-42)", () => {
+  // Zillow and Apartments.com run Mondays and Thursdays. now = Tue Dec 22, 10:00 Pacific.
+  const zillow = (runDate: string) =>
+    makeRun({ source: "zillow", runDate, startedAt: `${runDate}T16:20:00Z` });
+  const mon10 = new Date("2026-12-21T18:00:00Z");
+  const mon7 = new Date("2026-12-21T15:00:00Z");
+
+  it("shows the source's own last run, and is not out of date between runs", () => {
+    const d = describeRun(zillow("2026-12-21"), now);
+    expect(d.line).toBe("Ran yesterday: 42 new");
+    expect(d.stale).toBeNull();
+    expect(describeRun(zillow("2026-12-17"), new Date("2026-12-20T18:00:00Z")).stale).toBeNull();
+    expect(headerStatus([makeRun(), zillow("2026-12-21")], now)).toEqual({
+      tone: "neutral",
+      text: "Updated this morning",
+    });
+  });
+
+  it("calls out a missed scheduled day, after 9 AM on the day itself", () => {
+    expect(describeRun(zillow("2026-12-17"), now).stale).toBe(
+      "Missed its Monday check. The Mac may have been asleep or off.",
+    );
+    expect(describeRun(zillow("2026-12-17"), mon10).stale).toBe(
+      "Missed its Monday check. The Mac may have been asleep or off.",
+    );
+    expect(describeRun(zillow("2026-12-17"), mon7).stale).toBeNull();
+    expect(headerStatus([makeRun(), zillow("2026-12-17")], now).text).toBe("Not updated today");
+  });
+
+  it("applies to Apartments.com too; Craigslist stays daily", () => {
+    const apts = makeRun({ source: "apartments_com", runDate: "2026-12-21" });
+    expect(describeRun(apts, now).stale).toBeNull();
+    expect(describeRun(makeRun({ runDate: "2026-12-21" }), now).stale).toBe(
+      "Hasn't run today. The Mac may have been asleep or off.",
+    );
+  });
+});
+
 describe("scheduleNote (AGE-39)", () => {
   // now = Dec 22, 10:00 Pacific
   const ended = (iso: string, over = {}) => makeRun({ finishedAt: iso, ...over });

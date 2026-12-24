@@ -465,6 +465,19 @@ export function runRepositoryContract(
       ).toBeGreaterThanOrEqual(1);
     });
 
+    it("markStale judges each posting by its own source's cutoff when one is given (AGE-42)", async () => {
+      await setup();
+      const p = posting({ location: { lat: BASE.lat + 4.5, lon: BASE.lon } });
+      const id = await h.repo.createUnit(p, fp("stale-by-source"), null);
+      await h.repo.upsertPosting(id, p);
+      const future = new Date(Date.now() + 60_000);
+      const past = new Date(Date.now() - 3_600_000);
+      // The fixture posting's own cutoff (past) keeps it recent despite the default (future).
+      expect(await h.repo.markStale("fixture", future, { fixture: past })).toBe(0);
+      // Another source's cutoff does not apply to it.
+      expect(await h.repo.markStale("fixture", past, { zillow: future })).toBe(0);
+    });
+
     it("realUnitsNewestFirst leaves out fixtures; unitById reads one unit", async () => {
       await setup();
       const p = posting({ location: { lat: BASE.lat + 5, lon: BASE.lon } });

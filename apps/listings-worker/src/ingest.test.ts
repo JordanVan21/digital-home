@@ -311,15 +311,21 @@ describe("runSource", () => {
       rawListing({ address: { street: `${i + 1} Oak St`, city: "Fremont" }, lat: HOME.lat + 0.01 * (i + 1) }),
     );
 
-  it("a successful run finishes ok and calls markStale once with now - 3 days", async () => {
+  it("a successful run finishes ok and calls markStale once with now - 3 days (8 for Chrome sources)", async () => {
     const ctx = makeCtx();
     const counts = await runSource(fakeAdapter(listings(3)), SEARCH, ctx);
     expect(counts).toMatchObject({ found: 3, new: 3 });
     const s = ctx.repo.inspect();
     expect(s.runs).toHaveLength(1);
     expect(s.runs[0]).toMatchObject({ status: "ok", counts, error: null });
+    const daysAgo = (d: number) => new Date(NOW.getTime() - d * 24 * 3600 * 1000);
+    // Postings from the twice-weekly Chrome sources stay current for 8 days (AGE-42).
     expect(s.staleCalls).toEqual([
-      { source: "craigslist", notSeenSince: new Date(NOW.getTime() - 3 * 24 * 3600 * 1000) },
+      {
+        source: "craigslist",
+        notSeenSince: daysAgo(3),
+        bySource: { zillow: daysAgo(8), apartments_com: daysAgo(8) },
+      },
     ]);
   });
 

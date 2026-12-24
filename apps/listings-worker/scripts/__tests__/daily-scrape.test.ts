@@ -23,6 +23,13 @@ const SKILL = join(HERE, "../../../../.claude/skills/scrape-listings/SKILL.md");
 const today = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Los_Angeles",
 }).format(new Date());
+/** Today's weekday in Pacific time, as `date +%a` prints it in the C locale ("Mon"). */
+const weekday = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles",
+  weekday: "short",
+}).format(new Date());
+const otherDay = weekday === "Sun" ? "Mon" : "Sun";
+const ALL_DAYS = "Mon,Tue,Wed,Thu,Fri,Sat,Sun";
 const PLAN_CALL =
   "--filter @house/listings-worker exec tsx scripts/active-searches.ts";
 const plan = (n: number) =>
@@ -63,12 +70,15 @@ shift 2; exec "$@"`,
     // An inherited DAILY_SCRAPE_AWAKE (tests run from inside a daily run) would skip the wrap.
     const base: NodeJS.ProcessEnv = { ...process.env };
     delete base.DAILY_SCRAPE_AWAKE;
+    delete base.CHROME_SCRAPE_DAYS;
     return {
       ...base,
       PATH: `${bin}:${process.env.PATH}`,
       STUB_LOG: log,
       INBOX: inbox,
       TODAY: today,
+      // Most tests are about the Chrome step, whatever day they run on (AGE-42).
+      CHROME_SCRAPE_DAYS: ALL_DAYS,
       ...env,
     };
   };
@@ -418,5 +428,76 @@ sleep 60 & wait`,
     expect(existsSync(caf)).toBe(false);
     expect(r.stdout).not.toMatch(/caffeinate not found/);
     expect(r.stdout).toMatch(/zillow: no inbox file for .*; nothing to ingest/);
+  });
+
+  describe("Chrome step schedule (AGE-42)", () => {
+    it("runs only Craigslist on a day not in CHROME_SCRAPE_DAYS, and records nothing for Chrome sources", () => {
+      const { root, inbox, run } = sandbox(`touch "$STUB_RAN"`);
+      mkdirSync(inbox, { recursive: true });
+      writeFileSync(join(inbox, `zillow-${today}.json`), "[]"); // e.g. from a manual run
+      const r = run({ STUB_RAN: join(root, "ran"), CHROME_SCRAPE_DAYS: otherDay });
+      expect(r.status).toBe(0);
+      expect(existsSync(join(root, "ran"))).toBe(false);
+      expect(r.calls).toEqual(["listings:once"]);
+      expect(r.stdout).toContain(
+        `chrome step not scheduled today (${weekday}; CHROME_SCRAPE_DAYS=${otherDay})`,
+      );
+      expect(r.stdout).not.toMatch(/skip/);
+      // Nothing moved aside either: --ingest-only can still pick the file up.
+      expect(existsSync(join(inbox, `zillow-${today}.json`))).toBe(true);
+    });
+
+    it("--chrome-now forces the Chrome step on an unscheduled day", () => {
+      const { root, run } = sandbox(`touch "$STUB_RAN"`);
+      const r = run({ STUB_RAN: join(root, "ran"), CHROME_SCRAPE_DAYS: otherDay }, ["--chrome-now"]);
+      expect(existsSync(join(root, "ran"))).toBe(true);
+      expect(r.calls.slice(0, 2)).toEqual(["listings:once", PLAN_CALL]);
+      expect(r.stdout).toMatch(/daily-scrape start --chrome-now/);
+      expect(r.stdout).not.toMatch(/not scheduled/);
+    });
+
+    it("defaults to Mon,Thu", () => {
+      const { root, run } = sandbox(`touch "$STUB_RAN"`);
+      const r = run({ STUB_RAN: join(root, "ran"), CHROME_SCRAPE_DAYS: "" });
+      const scheduled = weekday === "Mon" || weekday === "Thu";
+      expect(existsSync(join(root, "ran"))).toBe(scheduled);
+      if (!scheduled)
+        expect(r.stdout).toContain(`not scheduled today (${weekday}; CHROME_SCRAPE_DAYS=Mon,Thu)`);
+    });
+
+    it("matches day names case-insensitively, by their first three letters, with spaces", () => {
+      const { root, run } = sandbox(`touch "$STUB_RAN"`);
+      const long = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Los_Angeles",
+        weekday: "long",
+      }).format(new Date());
+      run({ STUB_RAN: join(root, "ran"), CHROME_SCRAPE_DAYS: `${otherDay}, ${long.toLowerCase()}` });
+      expect(existsSync(join(root, "ran"))).toBe(true);
+    });
+
+    it("logs an unknown day name and ignores it", () => {
+      const { root, run } = sandbox(`touch "$STUB_RAN"`);
+      const r = run({ STUB_RAN: join(root, "ran"), CHROME_SCRAPE_DAYS: `Funday,${otherDay}` });
+      expect(existsSync(join(root, "ran"))).toBe(false);
+      expect(r.stdout).toMatch(/CHROME_SCRAPE_DAYS: ignoring unknown day "Funday"/);
+    });
+
+    it("--ingest-only ingests today's files whatever the day", () => {
+      const { inbox, run } = sandbox("exit 0");
+      mkdirSync(inbox, { recursive: true });
+      const z = join(inbox, `zillow-${today}.json`);
+      writeFileSync(z, "[]");
+      const r = run({ CHROME_SCRAPE_DAYS: otherDay }, ["--ingest-only"]);
+      expect(r.status).toBe(0);
+      expect(r.calls).toEqual([`listings ingest ${z} --source zillow`]);
+    });
+
+    it("rejects an unknown argument", () => {
+      const { run } = sandbox("exit 0");
+      const r = run({}, ["--chrome-later"]);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toMatch(/usage: daily-scrape\.sh \[--ingest-only\] \[--chrome-now\]/);
+      expect(r.calls).toEqual([]);
+    });
   });
 });

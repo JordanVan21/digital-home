@@ -1,14 +1,17 @@
 #!/bin/bash
 # The daily 08:00 scrape (launchd runs this, see install.sh):
-#   1. pnpm listings:once            Craigslist (traditional adapter)
-#   2. claude -p --chrome with the scrape-listings skill as the prompt: Zillow and
+#   1. pnpm listings:once            Craigslist (traditional adapter), every day
+#   2. Only on CHROME_SCRAPE_DAYS (Pacific weekdays, default Mon,Thu; AGE-42), or with
+#      --chrome-now: claude -p --chrome with the scrape-listings skill as the prompt: Zillow and
 #      Apartments.com through the executive's own Chrome (Claude in Chrome), sandboxed
 #      (see below). The skill only writes inbox files; it cannot run the worker.
 #   3. This script ingests each inbox file (--complete only if its .meta.json says so)
 #      and records a `skipped` run for any source with no file, a failed ingest, or a
 #      challenge. A source is never silent.
+#      On other days steps 2 and 3 are left out: nothing is recorded for those sources.
 #   daily-scrape.sh --ingest-only    step 3 alone (after an interactive /scrape-listings)
-# Exit code is non-zero if anything failed.
+#   daily-scrape.sh --chrome-now     every step, whatever the day (a manual run)
+# Exit code is non-zero if anything failed (2 for an unknown argument).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -25,11 +28,18 @@ if [ -z "${DAILY_SCRAPE_AWAKE:-}" ]; then
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] caffeinate not found; the Mac may sleep during this run"
 fi
 
+INGEST_ONLY=0
+CHROME_NOW=0
+for arg in "$@"; do
+  case "$arg" in
+    --ingest-only) INGEST_ONLY=1 ;;
+    --chrome-now) CHROME_NOW=1 ;;
+    *) echo "usage: daily-scrape.sh [--ingest-only] [--chrome-now]" >&2; exit 2 ;;
+  esac
+done
+
 REPO="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || (cd "$HERE/../../.." && pwd))"
 cd "$REPO"
-
-INGEST_ONLY=0
-[ "${1:-}" = "--ingest-only" ] && INGEST_ONLY=1
 
 SOURCES=(zillow apartments_com)
 CLAUDE_TIMEOUT_SECS="${CLAUDE_TIMEOUT_SECS:-5400}" # 90 min
@@ -71,6 +81,25 @@ DISALLOWED_TOOLS=(
 URL_GUARD_TOOLS="mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__claude-in-chrome__browser_batch"
 
 stamp() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
+
+# Zillow and Apartments.com cost Claude subscription usage, so they run only on these
+# Pacific weekdays (comma or space separated, matched by their first three letters).
+CHROME_SCRAPE_DAYS="${CHROME_SCRAPE_DAYS:-Mon,Thu}"
+WEEKDAY="$(LC_ALL=C TZ=America/Los_Angeles date +%a)"
+chrome_scheduled_today() {
+  local day key want days=()
+  want="$(printf '%s' "$WEEKDAY" | tr '[:upper:]' '[:lower:]')"
+  IFS=', ' read -r -a days <<<"$CHROME_SCRAPE_DAYS"
+  for day in ${days[@]+"${days[@]}"}; do
+    [ -n "$day" ] || continue
+    key="$(printf '%s' "${day:0:3}" | tr '[:upper:]' '[:lower:]')"
+    case "$key" in
+      mon | tue | wed | thu | fri | sat | sun) [ "$key" = "$want" ] && return 0 ;;
+      *) stamp "CHROME_SCRAPE_DAYS: ignoring unknown day \"$day\"" ;;
+    esac
+  done
+  return 1
+}
 started=$(date +%s)
 failed=0
 claude_rc=0
@@ -114,7 +143,12 @@ on_signal() { # <signal name> <exit code>
 trap 'on_signal TERM 143' TERM
 trap 'on_signal INT 130' INT
 
-stamp "daily-scrape start$([ "$INGEST_ONLY" = 1 ] && echo " --ingest-only" || true)"
+stamp "daily-scrape start$([ "$INGEST_ONLY" = 1 ] && echo " --ingest-only" || true)$([ "$CHROME_NOW" = 1 ] && echo " --chrome-now" || true)"
+
+chrome_step=1
+if [ "$INGEST_ONLY" = 0 ] && [ "$CHROME_NOW" = 0 ] && ! chrome_scheduled_today; then
+  chrome_step=0
+fi
 
 if [ "$INGEST_ONLY" = 0 ]; then
   # 1. Craigslist. A failure is recorded by the worker itself; carry on to Chrome.
@@ -122,7 +156,13 @@ if [ "$INGEST_ONLY" = 0 ]; then
     stamp "listings:once failed (exit $?); continuing with Chrome sources"
     failed=1
   fi
+fi
 
+if [ "$chrome_step" = 0 ]; then
+  # No skip rows on other days, so the run summary shows no daily "skipped" noise.
+  stamp "chrome step not scheduled today ($WEEKDAY; CHROME_SCRAPE_DAYS=$CHROME_SCRAPE_DAYS); run with --chrome-now to force it"
+  SOURCES=()
+elif [ "$INGEST_ONLY" = 0 ]; then
   # 2. Zillow and Apartments.com through Chrome.
   mkdir -p "$INBOX"
   # Today's files from an earlier run (a manual /scrape-listings, a retry) must not mix

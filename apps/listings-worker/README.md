@@ -157,7 +157,7 @@ apps/listings-worker/scripts/uninstall.sh
 `~/Library/LaunchAgents/com.digitalhome.listings.plist` with absolute paths, unloads any
 existing copy (`launchctl bootout`), and loads it (`launchctl bootstrap gui/$UID`). It
 runs `scripts/daily-scrape.sh` (Craigslist via `pnpm listings:once`, then Zillow and
-Apartments.com through Claude in Chrome, see below) at 08:00 every day from the given checkout, so point it at the
+Apartments.com through Claude in Chrome, see below) at 08:00 every day (the Chrome step only on Mondays and Thursdays) from the given checkout, so point it at the
 checkout that stays on the branch you want to run. `install.sh --render-only` renders
 without loading (set `PLIST_OUT_DIR` to render elsewhere).
 
@@ -184,8 +184,13 @@ Logs: `~/Library/Logs/digital-home/listings.log` (stdout: ISO-timestamped start 
 
 ## Safety notes
 
-- **Staleness guard.** After an `ok` run, units no source has shown for 3 days become
-  `possibly_gone`. A run that finds nothing, or fewer than half of the last ok run's
+- **Staleness guard.** After an `ok` run, units no source has shown recently become
+  `possibly_gone`: a Craigslist posting counts as recent for 3 days, a Zillow or
+  Apartments.com posting for 8 (they run twice a week, at most 4 days apart, so neither
+  that gap nor one missed run retires a unit they still show; AGE-42). This needs the
+  `mark_stale_units_by_source` function (migration `20261224130000`); until it is pushed
+  the worker logs that and sweeps with the 8-day window for every posting, which can only
+  mark fewer units, never more. A run that finds nothing, or fewer than half of the last ok run's
   listings, is recorded as `failed` and changes no unit, so a blocked or broken scrape
   never mass-retires listings.
 - **`markStale` is per source across all searches.** It looks at when any search last saw
@@ -247,9 +252,20 @@ radius (`src/activeSearches.ts`, `src/places.ts`); the model never writes one:
 A source is `complete` only if every one of its URLs reached its last page, so a run that
 hits the page cap does not mark that source's unseen units stale.
 
+**Twice a week (AGE-42).** Steps 2 and 3 (Zillow and Apartments.com) run only on the
+Pacific weekdays in `CHROME_SCRAPE_DAYS` (default `Mon,Thu`; comma or space separated,
+matched by their first three letters, case-insensitive; an unknown name is logged and
+ignored). Set it in the plist's `EnvironmentVariables` to change the days. On other days
+the script logs `chrome step not scheduled today (<day>; CHROME_SCRAPE_DAYS=...)` and records
+nothing for those sources (no skip rows, so the app's run summary shows no daily
+"skipped" noise; each source there shows its own last run, and a twice-weekly source is
+called out only when it missed a scheduled day). `daily-scrape.sh --chrome-now` forces the
+Chrome step on any day; `--ingest-only` ingests today's files on any day. Any other
+argument exits 2.
+
 **The daily flow** `scripts/daily-scrape.sh` (what launchd runs at 08:00):
-1. `pnpm listings:once` (Craigslist). A failure is logged and the script carries on.
-2. Today's inbox files left by an earlier run (`<src>-<date>.json`, `.meta.json`,
+1. `pnpm listings:once` (Craigslist), every day. A failure is logged and the script carries on.
+2. Only on a scheduled day (above) or with `--chrome-now`. Today's inbox files left by an earlier run (`<src>-<date>.json`, `.meta.json`,
    `.skipped.txt`, `*.recorded`, e.g. from a manual `/scrape-listings` or a retry) are
    moved, not deleted, to `inbox/previous/<name>.<UTC timestamp>`, so an old
    `complete: true` meta can never be ingested beside this run's partial cards.

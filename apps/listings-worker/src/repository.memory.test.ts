@@ -115,3 +115,58 @@ describe("memory repository inspect()", () => {
     expect(repo.inspect().units[0]!.status).toBe("active");
   });
 });
+
+describe("markStale per-source windows (AGE-42)", () => {
+  const DAY = 24 * 3600 * 1000;
+  const posting = (source: NormalizedPosting["source"], id: string): NormalizedPosting => ({
+    source,
+    sourceListingId: id,
+    url: `https://example.test/${id}`,
+    title: "t",
+    priceCents: 250000,
+    beds: 1,
+    baths: 1,
+    sqft: null,
+    street: "1 A St",
+    unit: null,
+    city: "Fremont",
+    region: "CA",
+    postal: null,
+    location: null,
+    photos: [],
+    postedAt: null,
+    flags: [],
+    raw: null,
+  });
+
+  it("a posting from a twice-weekly source counts as current for its own longer window", async () => {
+    let t = new Date("2026-12-17T16:30:00Z"); // Thursday: Zillow and Craigslist see it
+    const repo = createMemoryRepository({ now: () => t });
+    const u = await repo.createUnit(posting("craigslist", "cl1"), "fp", null);
+    await repo.upsertPosting(u, posting("craigslist", "cl1"));
+    await repo.upsertPosting(u, posting("zillow", "z1"));
+
+    // Monday 08:00, Craigslist's complete run (before the Chrome step): its ad is gone,
+    // Zillow last showed it 4 days ago.
+    t = new Date(t.getTime() + 4 * DAY);
+    const cut = (days: number) => new Date(t.getTime() - days * DAY);
+    expect(await repo.markStale("craigslist", cut(3), { zillow: cut(8) })).toBe(0);
+    expect(repo.inspect().units[0]!.status).toBe("active");
+    // The single-window sweep would have retired it.
+    expect(await repo.markStale("craigslist", cut(3))).toBe(1);
+  });
+
+  it("still retires the unit once the longer window has passed too", async () => {
+    let t = new Date("2026-12-17T16:30:00Z");
+    const repo = createMemoryRepository({ now: () => t });
+    const u = await repo.createUnit(posting("craigslist", "cl1"), "fp", null);
+    await repo.upsertPosting(u, posting("craigslist", "cl1"));
+    await repo.upsertPosting(u, posting("zillow", "z1"));
+    t = new Date(t.getTime() + 9 * DAY);
+    const cut = (days: number) => new Date(t.getTime() - days * DAY);
+    expect(await repo.markStale("craigslist", cut(3), { zillow: cut(8) })).toBe(1);
+    expect(repo.inspect().staleCalls).toEqual([
+      { source: "craigslist", notSeenSince: cut(3), bySource: { zillow: cut(8) } },
+    ]);
+  });
+});

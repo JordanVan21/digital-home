@@ -261,3 +261,49 @@ describe("supabase repository retry", () => {
     expect(history.size).toBe(1);
   });
 });
+
+describe("supabase markStale per-source cutoffs (AGE-42)", () => {
+  const cut = new Date("2026-12-18T16:00:00Z");
+  const slow = new Date("2026-12-13T16:00:00Z");
+
+  it("sends the per-source cutoffs to mark_stale_units_by_source", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: 2, error: null, status: 200 });
+    const repo = createSupabaseRepository({ rpc } as unknown as SupabaseClient, opts().o);
+    expect(await repo.markStale("craigslist", cut, { zillow: slow })).toBe(2);
+    expect(rpc.mock.calls).toEqual([
+      [
+        "mark_stale_units_by_source",
+        {
+          p_source: "craigslist",
+          p_cutoff: cut.toISOString(),
+          p_source_cutoffs: { zillow: slow.toISOString() },
+        },
+      ],
+    ]);
+  });
+
+  it("falls back to mark_stale_units with the oldest cutoff while the migration is not pushed", async () => {
+    const rpc = vi
+      .fn()
+      .mockResolvedValueOnce({ data: null, error: { message: "no function", code: "PGRST202" }, status: 404 })
+      .mockResolvedValueOnce({ data: 0, error: null, status: 200 });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const repo = createSupabaseRepository({ rpc } as unknown as SupabaseClient, opts().o);
+    expect(await repo.markStale("craigslist", cut, { zillow: slow })).toBe(0);
+    expect(rpc.mock.calls[1]).toEqual([
+      "mark_stale_units",
+      { p_source: "craigslist", p_cutoff: slow.toISOString() },
+    ]);
+    expect(err).toHaveBeenCalledWith(expect.stringMatching(/push supabase migrations/));
+    err.mockRestore();
+  });
+
+  it("without per-source cutoffs calls mark_stale_units as before", async () => {
+    const rpc = vi.fn().mockResolvedValue({ data: 1, error: null, status: 200 });
+    const repo = createSupabaseRepository({ rpc } as unknown as SupabaseClient, opts().o);
+    expect(await repo.markStale("zillow", cut)).toBe(1);
+    expect(rpc.mock.calls).toEqual([
+      ["mark_stale_units", { p_source: "zillow", p_cutoff: cut.toISOString() }],
+    ]);
+  });
+});

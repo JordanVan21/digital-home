@@ -1,4 +1,4 @@
-import type { NormalizedPosting, RawListing } from "@house/contracts";
+import type { ListingSource, NormalizedPosting, RawListing } from "@house/contracts";
 import {
   bestMatch,
   classifyListing,
@@ -39,8 +39,18 @@ export type IngestOutcome =
   | { filtered: FilterReason }
   | "parse_failure";
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** A unit not shown by any source for this long becomes possibly_gone (after a healthy run). */
-const STALE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
+const STALE_AFTER_MS = 3 * DAY_MS;
+/**
+ * Sources scraped only twice a week (Mon + Thu, AGE-42; runs at most 4 days apart): their
+ * postings stay current for two such gaps, so neither the gap nor one missed run retires a
+ * unit they still show.
+ */
+const STALE_AFTER_MS_BY_SOURCE: Partial<Record<ListingSource, number>> = {
+  zillow: 8 * DAY_MS,
+  apartments_com: 8 * DAY_MS,
+};
 /** A run that finds less than this share of the last ok run's listings is treated as broken. */
 const MIN_SHARE_OF_LAST_RUN = 0.5;
 
@@ -303,10 +313,15 @@ export async function runSource(
 
   await repo.finishRun(runId, "ok", counts);
   // A partial scrape (page cap, challenge mid-way) must never retire what it did not see.
-  if (opts.markStale ?? true)
+  if (opts.markStale ?? true) {
+    const ago = (ms: number) => new Date(now().getTime() - ms);
     await repo.markStale(
       adapter.source,
-      new Date(now().getTime() - STALE_AFTER_MS),
+      ago(STALE_AFTER_MS),
+      Object.fromEntries(
+        Object.entries(STALE_AFTER_MS_BY_SOURCE).map(([s, ms]) => [s, ago(ms)]),
+      ),
     );
+  }
   return counts;
 }
