@@ -101,6 +101,9 @@ export function SearchForm({
     // Only when the form first opens.
   }, []);
   const text0 = v.label.trim();
+  const bias = (search ?? DEFAULT_SEARCH).center;
+  const biasLat = bias.lat;
+  const biasLon = bias.lon;
   useEffect(() => {
     const mine = ++token.current;
     if (text0 === resolvedRef.current || text0.length < 2) {
@@ -111,7 +114,7 @@ export function SearchForm({
     const timer = setTimeout(() => {
       if (token.current !== mine) return;
       setLookup({ state: "searching" });
-      geocodePlace(text0).then(
+      geocodePlace(text0, { lat: biasLat, lon: biasLon }).then(
         (matches) => {
           if (token.current !== mine) return;
           const top = matches[0];
@@ -126,7 +129,7 @@ export function SearchForm({
       );
     }, GEOCODE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [text0, retry]);
+  }, [text0, retry, biasLat, biasLon]);
 
   const pick = (i: number) => {
     if (lookup.state !== "found") return;

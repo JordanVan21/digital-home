@@ -418,7 +418,3 @@ enabled = true
 # (the function also checks the user with Supabase Auth).
 [functions.places]
 verify_jwt = true
-
-# Search editor: turns "San Jose" into coordinates (OpenStreetMap Nominatim). Signed-in users only.
-[functions.geocode]
-verify_jwt = true

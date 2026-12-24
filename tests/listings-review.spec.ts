@@ -174,26 +174,24 @@ test("each card shows a minimap, or 'Location not listed' without coordinates (A
   expect(errors).toEqual([]);
 });
 
-test("typing a new centre looks it up, saves its coordinates and changes the distances (geocode mocked)", async ({ page }) => {
+test("typing a new centre looks it up, saves its coordinates and changes the distances (Photon mocked)", async ({ page }) => {
   fixture("reset-reviews");
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  const cors = {
-    "access-control-allow-origin": "*",
-    "access-control-allow-headers": "authorization, apikey, content-type, x-client-info",
-    "access-control-allow-methods": "GET, OPTIONS",
-  };
   const asked: string[] = [];
-  await page.route("**/functions/v1/geocode*", async (route) => {
-    const req = route.request();
-    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    asked.push(new URL(req.url()).searchParams.get("q") ?? "");
+  const feature = (name: string, county: string, state: string, cc: string, lon: number, lat: number) => ({
+    properties: { name, type: "city", county, state, countrycode: cc },
+    geometry: { coordinates: [lon, lat] },
+  });
+  await page.route("https://photon.komoot.io/**", async (route) => {
+    asked.push(new URL(route.request().url()).searchParams.get("q") ?? "");
     await route.fulfill({
-      headers: cors,
-      json: [
-        { label: "San Jose, Santa Clara County, CA", lat: 37.3382, lon: -121.8863, kind: "city" },
-        { label: "San Jose, Costa Rica", lat: 9.93, lon: -84.08, kind: "city" },
-      ],
+      json: {
+        features: [
+          feature("San Jose", "Santa Clara", "California", "US", -121.8863, 37.3382),
+          feature("San Jose", "", "Costa Rica", "CR", -84.08, 9.93),
+        ],
+      },
     });
   });
   await page.goto("/?listings");
@@ -214,6 +212,7 @@ test("typing a new centre looks it up, saves its coordinates and changes the dis
     await expect(page.getByText("Found: San Jose, Santa Clara County, CA · 37.34, −121.89")).toBeVisible();
     await expect(save).toBeEnabled();
     expect(asked).toEqual(["san jose"]);
+    await expect(page.getByRole("button", { name: /Costa Rica/ })).toHaveCount(0); // US results only
     const patch = page.waitForRequest(
       (r) => r.method() === "PATCH" && r.url().includes("/rest/v1/listing_searches"),
     );
