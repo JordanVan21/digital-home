@@ -13,7 +13,7 @@ import {
 const line = (o: unknown) => JSON.stringify(o);
 
 describe("TAG_VOCABULARY", () => {
-  it("is the plan's starting set", () => {
+  it("is the plan's starting set plus the three tags Codex kept adding", () => {
     expect(TAG_VOCABULARY).toEqual([
       "high_rise",
       "low_rise",
@@ -24,17 +24,20 @@ describe("TAG_VOCABULARY", () => {
       "hill_view",
       "water_view",
       "balcony",
+      "courtyard",
       "natural_light",
       "dark",
       "modern",
       "updated",
       "dated",
       "hardwood",
+      "wood_look_flooring",
       "carpet",
       "tile",
       "high_ceilings",
       "open_plan",
       "in_unit_laundry",
+      "stainless_steel_appliances",
       "pool",
       "gym",
       "doorman_lobby",
@@ -118,6 +121,20 @@ describe("parseTagLines", () => {
       2,
     );
     expect(ok.map((t) => t.room)).toEqual(["other", "floor_plan"]);
+  });
+
+  it("keeps the added vocabulary tags without counting them as free tags", () => {
+    const { ok } = parseTagLines(
+      line({
+        image: 1,
+        room: "kitchen",
+        tags: ["wood_look_flooring", "stainless_steel_appliances", "courtyard", "f1", "f2", "f3", "f4"],
+        caption: "Kitchen.",
+      }),
+      1,
+    );
+    expect(ok[0]!.tags).toEqual(["wood_look_flooring", "stainless_steel_appliances", "courtyard", "f1", "f2", "f3"]);
+    expect(tagPrompt(15)).toContain("wood_look_flooring");
   });
 
   it("rooms are the vocabulary's room tags plus other", () => {

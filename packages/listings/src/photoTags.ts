@@ -5,7 +5,11 @@
  */
 import { z } from "zod";
 
-/** The starting vocabulary (plan, Global Constraints). Order is the prompt's order. */
+/**
+ * The plan's starting vocabulary (Global Constraints), plus wood_look_flooring,
+ * stainless_steel_appliances and courtyard, which Codex kept adding as free tags in the
+ * first live run (orchestrator ruling, AGE-51). Order is the prompt's order.
+ */
 export const TAG_VOCABULARY: readonly string[] = [
   "high_rise",
   "low_rise",
@@ -16,17 +20,20 @@ export const TAG_VOCABULARY: readonly string[] = [
   "hill_view",
   "water_view",
   "balcony",
+  "courtyard",
   "natural_light",
   "dark",
   "modern",
   "updated",
   "dated",
   "hardwood",
+  "wood_look_flooring",
   "carpet",
   "tile",
   "high_ceilings",
   "open_plan",
   "in_unit_laundry",
+  "stainless_steel_appliances",
   "pool",
   "gym",
   "doorman_lobby",

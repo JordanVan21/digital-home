@@ -61,30 +61,71 @@ function run(bin: string, args: string[], opts: { cwd?: string; env: NodeJS.Proc
   });
 }
 
+/** The model the tags were judged with (2026-12-24); pinned so the user's config cannot change it. */
+export const CODEX_TAG_MODEL = "gpt-6.2-sol";
+
 /**
- * The real runner: `codex exec` read-only in the batch's fresh directory, web search off,
- * the prompt before `-i` (which takes many values), the answer written to a file beside
- * the directory. Tokens and model come from the run's own session log.
+ * Codex features turned off for tagging: every tool that could run a command, execute
+ * code or reach files or apps (shell, unified exec, code mode, plugins, apps, browser,
+ * computer use, sub-agents, image generation, local image viewing). The photos arrive
+ * attached; the model only needs to look at them.
+ */
+export const CODEX_DISABLED_FEATURES = [
+  "shell_tool",
+  "unified_exec",
+  "code_mode_host",
+  "plugins",
+  "apps",
+  "browser_use",
+  "browser_use_external",
+  "in_app_browser",
+  "computer_use",
+  "multi_agent",
+  "image_generation",
+  "view_image",
+] as const;
+
+/**
+ * `codex exec` for one batch: read-only in the batch's fresh directory, web search off,
+ * the user's config.toml ignored (no MCP servers, plugins or hooks; auth still works),
+ * the tool features above off, the model and a low effort pinned, no notify hook. The
+ * prompt goes before `-i`, which takes many values.
+ */
+export function codexExecArgs(o: { dir: string; out: string; prompt: string; images: string[] }): string[] {
+  return [
+    "exec",
+    "--skip-git-repo-check",
+    "--ignore-user-config",
+    "-s",
+    "read-only",
+    "-C",
+    o.dir,
+    "-m",
+    CODEX_TAG_MODEL,
+    "-c",
+    'model_reasoning_effort="low"',
+    "-c",
+    "notify=[]",
+    "-c",
+    "tools.web_search=false",
+    ...CODEX_DISABLED_FEATURES.flatMap((f) => ["--disable", f]),
+    "--output-last-message",
+    o.out,
+    o.prompt,
+    "-i",
+    ...o.images,
+  ];
+}
+
+/**
+ * The real runner: `codexExecArgs`, the answer written to a file beside the batch's
+ * directory. Tokens and model come from the run's own session log.
  */
 export function createCodexRunner(opts: { bin: string; sessionsDir: string; env: NodeJS.ProcessEnv }): CodexRunner {
   return async (dir, images, prompt) => {
     const out = join(dirname(dir), "last-message.txt");
     const since = Date.now() - 5_000;
-    const args = [
-      "exec",
-      "--skip-git-repo-check",
-      "-s",
-      "read-only",
-      "-C",
-      dir,
-      "-c",
-      "tools.web_search=false",
-      "--output-last-message",
-      out,
-      prompt,
-      "-i",
-      ...images,
-    ];
+    const args = codexExecArgs({ dir, out, prompt, images });
     const res = await run(opts.bin, args, { cwd: dir, env: opts.env, timeoutMs: CODEX_TIMEOUT_MS });
     const lastMessage = await readFile(out, "utf8").catch(() => "");
     const session = readCodexSession(opts.sessionsDir, dir, since);

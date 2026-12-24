@@ -200,8 +200,14 @@ power only; a failure is logged and never changes the scrape's exit code.
   (`~/.cache/digital-home/embed-photo-failures.json`), are left out; gone ones are added.
 - **How:** batches of 15, downloaded politely and shrunk to 768 px JPEG in a fresh
   `mkdtemp` directory, then (`execFile`, no shell; stdin closed; an env with no repo secrets)
-  `codex exec --skip-git-repo-check -s read-only -C <dir> -c tools.web_search=false
-  --output-last-message <file> "<prompt>" -i 1.jpg … 15.jpg`. The prompt treats text in
+  `codex exec --skip-git-repo-check --ignore-user-config -s read-only -C <dir> -m gpt-6.2-sol
+  -c model_reasoning_effort="low" -c notify=[] -c tools.web_search=false --disable shell_tool
+  --disable unified_exec --disable code_mode_host … --output-last-message <file> "<prompt>"
+  -i 1.jpg … 15.jpg` (the full list is `codexExecArgs` in `src/tagMain.ts`).
+  `--ignore-user-config` drops the user's MCP servers, plugins and notify hook (login still
+  works); the disabled features remove every tool that can run a command or read a file.
+  Checked 2026-12-24 with a canary file beside the batch directory: Codex could not read
+  it, directly or through a spawned helper agent. The prompt treats text in
   the photos as data. Answers are validated (`parseTagLines`, `@house/listings`): the
   vocabulary plus up to 3 snake_case free tags of at most 40 characters, captions of at
   most 200. Images without a valid line are retried once, alone; then left for a later run.
@@ -210,6 +216,9 @@ power only; a failure is logged and never changes the scrape's exit code.
   (`primary`) is at 50% or the weekly one (`secondary`) rose 7 points since the start.
   With no reading it stops after `CODEX_TAG_TOKEN_BUDGET` tokens (default 400000).
   It does not start when the 5-hour window is already at 50%.
+  Codex reports `used_percent` in whole points, so the cap is coarse: a reading of 49 may
+  be 49.9, and the weekly rise can show 6 after nearly 7. Expect it to overshoot or stop
+  short by up to one batch's worth.
 - **Stops:** Codex reporting a usage limit, not logged in (checked first with
   `codex login status`), a 10-minute timeout or any other error stops the run with a
   `skipped:` line and exit 1; photo hosts failing 5 downloads in a row too. It never loops.
