@@ -37,6 +37,8 @@ import {
 } from "./format";
 import { RunList, schedulePromised } from "./RunSummary";
 import { MiniMap } from "./MiniMap";
+import { cardPhotos, GooglePhotoCredit, GoogleRating, useGooglePlace } from "./GooglePlace";
+import type { PlaceInfo, PlacePhoto } from "./places";
 import { BuildButton, Chips, EmptyPanel, ErrorPanel, RoomBadge } from "./ui";
 
 export const PAGE = 50;
@@ -82,6 +84,8 @@ export function isTyping(target: EventTarget | null): boolean {
 
 function PhotoPanel({
   card,
+  srcs,
+  google,
   index,
   setIndex,
   upcoming,
@@ -90,6 +94,9 @@ function PhotoPanel({
 }: {
   className?: string;
   card: UnitCard;
+  /** What the carousel shows: the apartment's photos, or Google's when it has none. */
+  srcs: string[];
+  google: PlacePhoto[] | null;
   index: number;
   setIndex: (i: number) => void;
   upcoming: UnitCard[];
@@ -97,7 +104,7 @@ function PhotoPanel({
 }) {
   const [failed, setFailed] = useState<Set<string>>(new Set());
   const swipe = useRef<number | null>(null);
-  const photos = card.photos;
+  const photos = srcs;
   const n = photos.length;
   // Preload the next photo here and the first photo of the next two apartments.
   useEffect(() => {
@@ -197,6 +204,7 @@ function PhotoPanel({
           )}
         </div>
       </div>
+      {google && <GooglePhotoCredit photo={google[index]} />}
       {n >= 2 && (
         <div
           className="thumb-strip"
@@ -241,11 +249,13 @@ function Facts({
   centerLabel,
   center,
   newSince,
+  place,
 }: {
   card: UnitCard;
   centerLabel: string;
   center?: { lat: number; lon: number } | null;
   newSince: string | null;
+  place: PlaceInfo | null;
 }) {
   const price = formatPrice(card);
   const ads = sortedAds(card);
@@ -258,6 +268,7 @@ function Facts({
       <p className="deck-size">{formatFacts(card)}</p>
       <h2 className="deck-heading">{heading(card)}</h2>
       {card.city && <p className="deck-city">{card.city}</p>}
+      <GoogleRating place={place} className="deck-rating" />
       <p className="deck-distance">
         <MapPin size={14} />
         {formatDistance(card, centerLabel)}
@@ -685,7 +696,10 @@ export function ReviewDeck({
   );
 
   const current = queue[0];
-  const photos = current?.photos.length ?? 0;
+  // The deck shows one apartment at a time, so only the current one is looked up on Google.
+  const place = useGooglePlace(current, true);
+  const shownPhotos = current ? cardPhotos(current, place) : { srcs: [], google: null };
+  const photos = shownPhotos.srcs.length;
   useEffect(() => {
     if (!active || status !== "ready") return;
     const onKey = (e: KeyboardEvent) => {
@@ -789,6 +803,8 @@ export function ReviewDeck({
           key={`${current.id}-${enter}`}
           className={`enter-${enter}`}
           card={current}
+          srcs={shownPhotos.srcs}
+          google={shownPhotos.google}
           index={Math.min(photo, Math.max(photos - 1, 0))}
           setIndex={setPhoto}
           upcoming={queue.slice(1, 3)}
@@ -796,7 +812,7 @@ export function ReviewDeck({
         />
         <div className="deck-facts glass">
           <div className={`deck-facts-scroll enter-${enter}`} key={`${current.id}-${enter}`}>
-            <Facts card={current} centerLabel={centerLabel} center={center} newSince={newSinceOf(runs)} />
+            <Facts card={current} centerLabel={centerLabel} center={center} newSince={newSinceOf(runs)} place={place} />
           </div>
           <div className="deck-actions">
             {phone && undoButton}

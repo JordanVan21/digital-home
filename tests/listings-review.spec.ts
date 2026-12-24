@@ -228,3 +228,114 @@ test("typing a new centre looks it up, saves its coordinates and changes the dis
     fixture("seed"); // put the shared fixture search back at Fremont
   }
 });
+
+test("Google rating and photos on cards (places function mocked; AGE-47)", async ({ page }) => {
+  fixture("reset-reviews");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text());
+  });
+  // 101: a building with listing photos (rating only). 202: a building with no listing photos
+  // (Google photos fill in). 303: a bare address match (nothing from Google).
+  await page.route("**/rest/v1/rpc/my_listing_units*", async (route) => {
+    const res = await route.fetch();
+    const rows = (await res.json()) as {
+      street: string; place_id: string | null; place_kind: string | null;
+      primary_photo: string | null; postings: { photos: string[] }[];
+    }[];
+    for (const r of rows) {
+      if (r.street === "101 Fixture Ave") Object.assign(r, { place_id: "e2e-place-101", place_kind: "building" });
+      if (r.street === "202 Fixture St") {
+        Object.assign(r, { place_id: "e2e-place-202", place_kind: "building", primary_photo: null });
+        for (const p of r.postings) p.photos = [];
+      }
+      if (r.street === "303 Fixture Blvd") Object.assign(r, { place_id: "e2e-place-303", place_kind: "address" });
+    }
+    await route.fulfill({ response: res, json: rows });
+  });
+  const asked: { path: string; auth: string | null; url: string }[] = [];
+  const details = (id: string) => ({
+    placeId: id,
+    rating: id.endsWith("101") ? 3.6 : 4,
+    userRatingCount: id.endsWith("101") ? 168 : 127,
+    googleMapsUri: `https://maps.google.com/?q=${id}`,
+    photos: [1, 2].map((i) => ({
+      name: `places/${id}/photos/ref${i}`,
+      widthPx: 800,
+      heightPx: 600,
+      authorAttributions: [{ displayName: `Author ${i}`, uri: `https://maps.google.com/contrib/${i}` }],
+    })),
+  });
+  const placesRoute = async (route: import("@playwright/test").Route) => {
+    const u = new URL(route.request().url());
+    const path = u.pathname.split("/").pop()!;
+    asked.push({ path, auth: await route.request().headerValue("authorization"), url: u.toString() });
+    if (path === "details") return route.fulfill({ json: details(u.searchParams.get("place_id")!) });
+    const ref = u.searchParams.get("name")!.split("/").pop();
+    return route.fulfill({ json: { photoUri: `https://lh3.googleusercontent.com/e2e-${ref}` } });
+  };
+  await page.route("**/places-fn/**", placesRoute);
+  await page.route("**/functions/v1/places/**", placesRoute);
+  // A tiny PNG for the "Google" photos, so nothing reaches Google.
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  await page.route("https://lh3.googleusercontent.com/**", (route) =>
+    route.fulfill({ body: png, contentType: "image/png" }),
+  );
+
+  await page.goto("/?listings");
+  await page.getByLabel("Email").first().fill(EMAIL);
+  await page.getByLabel("Password").first().fill(PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).last().click();
+
+  // 101: rating linked to Google Maps; its own photos stay; no Google photos asked for.
+  await expect(page.getByText("101 Fixture Ave").first()).toBeVisible();
+  const rating = page.locator(".deck-rating a");
+  await expect(rating).toHaveText("3.6 ★ (168) on Google");
+  await expect(rating).toHaveAttribute("href", "https://maps.google.com/?q=e2e-place-101");
+  await expect(page.getByAltText(/^Photo 1 of 101 Fixture Ave/)).toHaveAttribute("src", /placehold\.co/);
+  await expect(page.getByTestId("google-credit")).toHaveCount(0);
+  expect(asked.filter((a) => a.path === "photo")).toHaveLength(0);
+
+  // 202: no listing photos, so Google's fill the carousel with the credit line.
+  await page.keyboard.press("x");
+  await expect(page.getByText("202 Fixture St").first()).toBeVisible();
+  await expect(page.locator(".deck-rating a")).toHaveText("4.0 ★ (127) on Google");
+  const photo = page.getByAltText(/^Photo 1 of 202 Fixture St/);
+  await expect(photo).toHaveAttribute("src", "https://lh3.googleusercontent.com/e2e-ref1");
+  const credit = page.getByTestId("google-credit");
+  await expect(credit).toContainText("Photos from Google");
+  await expect(credit).toContainText("Google Maps");
+  await expect(credit.getByRole("link", { name: "Author 1" })).toHaveAttribute("href", "https://maps.google.com/contrib/1");
+  await expect(page.locator(".photo-counter")).toHaveText("1 / 2");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByAltText(/^Photo 2 of 202 Fixture St/)).toHaveAttribute("src", "https://lh3.googleusercontent.com/e2e-ref2");
+  await expect(credit.getByRole("link", { name: "Author 2" })).toBeVisible();
+  expect(asked.filter((a) => a.path === "photo").every((a) => a.url.includes("format=json"))).toBe(true);
+
+  // 303: a bare address match shows nothing from Google.
+  await page.keyboard.press("l");
+  await expect(page.getByText("303 Fixture Blvd").first()).toBeVisible();
+  await expect(page.locator(".deck-rating")).toHaveCount(0);
+  await expect(page.getByTestId("google-credit")).toHaveCount(0);
+  expect(asked.some((a) => a.url.includes("e2e-place-303"))).toBe(false);
+  expect(asked.every((a) => /^Bearer \S+/.test(a.auth ?? ""))).toBe(true);
+
+  // Shortlist: the liked 202 card shows the rating and the Google photo, from the session cache.
+  const before = asked.length;
+  await page.getByRole("tab", { name: /^Shortlist/ }).click();
+  const card = page.getByRole("article", { name: "202 Fixture St" });
+  await expect(card.locator(".short-rating a")).toHaveText("4.0 ★ (127) on Google");
+  await expect(card.getByAltText(/^Photo 1 of 202 Fixture St/)).toHaveAttribute("src", "https://lh3.googleusercontent.com/e2e-ref1");
+  await expect(card.getByTestId("google-credit")).toContainText("Photos from Google");
+  expect(asked.length).toBe(before);
+  // Nothing from Google is kept in the browser's storage.
+  const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }));
+  expect(stored).not.toContain("googleusercontent");
+  expect(stored).not.toContain("on Google");
+  expect(errors).toEqual([]);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

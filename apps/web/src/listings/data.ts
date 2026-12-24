@@ -25,6 +25,10 @@ export type UnitCard = {
   lat: number | null;
   lon: number | null;
   photos: string[];
+  /** Google place matched to this apartment (AGE-47); only the id is ours to keep. */
+  placeId: string | null;
+  /** building: an apartment complex (Google may have a rating and photos); address: a bare address. */
+  placeKind: "building" | "address" | null;
   status: "active" | "possibly_gone";
   postings: {
     source: ListingSource;
@@ -183,6 +187,8 @@ type UnitRow = {
   kind?: ListingKind | null;
   lat?: number | string | null;
   lon?: number | string | null;
+  place_id?: string | null;
+  place_kind?: string | null;
 };
 
 /** "Not listed" flags each say a fact is unknown; the card shows the unit's facts. */
@@ -247,6 +253,8 @@ function toCard(r: UnitRow): UnitCard {
     lat: num(r.lat),
     lon: num(r.lon),
     photos,
+    placeId: r.place_id ?? null,
+    placeKind: r.place_id && (r.place_kind === "building" || r.place_kind === "address") ? r.place_kind : null,
     status: r.status,
     postings: postings.map((p) => ({
       source: p.source,
