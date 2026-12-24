@@ -173,3 +173,169 @@ test("each card shows a minimap, or 'Location not listed' without coordinates (A
   await expect(card.getByText("Location not listed · San Jose")).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("typing a new centre looks it up, saves its coordinates and changes the distances (Photon mocked)", async ({ page }) => {
+  fixture("reset-reviews");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const asked: string[] = [];
+  const feature = (name: string, county: string, state: string, cc: string, lon: number, lat: number) => ({
+    properties: { name, type: "city", county, state, countrycode: cc },
+    geometry: { coordinates: [lon, lat] },
+  });
+  await page.route("https://photon.komoot.io/**", async (route) => {
+    asked.push(new URL(route.request().url()).searchParams.get("q") ?? "");
+    await route.fulfill({
+      json: {
+        features: [
+          feature("San Jose", "Santa Clara", "California", "US", -121.8863, 37.3382),
+          feature("San Jose", "", "Costa Rica", "CR", -84.08, 9.93),
+        ],
+      },
+    });
+  });
+  await page.goto("/?listings");
+  await page.getByLabel("Email").first().fill(EMAIL);
+  await page.getByLabel("Password").first().fill(PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).last().click();
+
+  const distance = page.locator(".deck-distance");
+  await expect(page.getByText("101 Fixture Ave").first()).toBeVisible();
+  await expect(distance).toContainText("mi from Fremont");
+  const before = await distance.innerText();
+
+  try {
+    await page.getByRole("button", { name: /^Edit search/ }).click();
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await page.getByLabel("Center").fill("san jose");
+    await expect(save).toBeDisabled();
+    await expect(page.getByText("Found: San Jose, Santa Clara County, CA · 37.34, −121.89")).toBeVisible();
+    await expect(save).toBeEnabled();
+    expect(asked).toEqual(["san jose"]);
+    await expect(page.getByRole("button", { name: /Costa Rica/ })).toHaveCount(0); // US results only
+    const patch = page.waitForRequest(
+      (r) => r.method() === "PATCH" && r.url().includes("/rest/v1/listing_searches"),
+    );
+    await save.click();
+    const body = (await patch).postDataJSON() as Record<string, unknown>;
+    expect(body).toMatchObject({ center_label: "San Jose, Santa Clara County, CA", center_lat: 37.3382, center_lon: -121.8863 });
+    await expect(page.getByText(/Search saved\. Your apartments are updated/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Edit search: San Jose/ })).toBeVisible();
+    await expect(distance).toContainText("mi from San Jose");
+    expect(await distance.innerText()).not.toBe(before);
+    expect(errors).toEqual([]);
+  } finally {
+    fixture("seed"); // put the shared fixture search back at Fremont
+  }
+});
+
+test("Google rating and photos on cards (places function mocked; AGE-47)", async ({ page }) => {
+  fixture("reset-reviews");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text());
+  });
+  // 101: a building with listing photos (rating only). 202: a building with no listing photos
+  // (Google photos fill in). 303: a bare address match (nothing from Google).
+  await page.route("**/rest/v1/rpc/my_listing_units*", async (route) => {
+    const res = await route.fetch();
+    const rows = (await res.json()) as {
+      street: string; place_id: string | null; place_kind: string | null;
+      primary_photo: string | null; postings: { photos: string[] }[];
+    }[];
+    for (const r of rows) {
+      if (r.street === "101 Fixture Ave") Object.assign(r, { place_id: "e2e-place-101", place_kind: "building" });
+      if (r.street === "202 Fixture St") {
+        Object.assign(r, { place_id: "e2e-place-202", place_kind: "building", primary_photo: null });
+        for (const p of r.postings) p.photos = [];
+      }
+      if (r.street === "303 Fixture Blvd") Object.assign(r, { place_id: "e2e-place-303", place_kind: "address" });
+    }
+    await route.fulfill({ response: res, json: rows });
+  });
+  const asked: { path: string; auth: string | null; url: string }[] = [];
+  const details = (id: string) => ({
+    placeId: id,
+    rating: id.endsWith("101") ? 3.6 : 4,
+    userRatingCount: id.endsWith("101") ? 168 : 127,
+    googleMapsUri: `https://maps.google.com/?q=${id}`,
+    photos: [1, 2].map((i) => ({
+      name: `places/${id}/photos/ref${i}`,
+      widthPx: 800,
+      heightPx: 600,
+      authorAttributions: [{ displayName: `Author ${i}`, uri: `https://maps.google.com/contrib/${i}` }],
+    })),
+  });
+  const placesRoute = async (route: import("@playwright/test").Route) => {
+    const u = new URL(route.request().url());
+    const path = u.pathname.split("/").pop()!;
+    asked.push({ path, auth: await route.request().headerValue("authorization"), url: u.toString() });
+    if (path === "details") return route.fulfill({ json: details(u.searchParams.get("place_id")!) });
+    const ref = u.searchParams.get("name")!.split("/").pop();
+    return route.fulfill({ json: { photoUri: `https://lh3.googleusercontent.com/e2e-${ref}` } });
+  };
+  await page.route("**/places-fn/**", placesRoute);
+  await page.route("**/functions/v1/places/**", placesRoute);
+  // A tiny PNG for the "Google" photos, so nothing reaches Google.
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  await page.route("https://lh3.googleusercontent.com/**", (route) =>
+    route.fulfill({ body: png, contentType: "image/png" }),
+  );
+
+  await page.goto("/?listings");
+  await page.getByLabel("Email").first().fill(EMAIL);
+  await page.getByLabel("Password").first().fill(PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).last().click();
+
+  // 101: rating linked to Google Maps; its own photos stay; no Google photos asked for.
+  await expect(page.getByText("101 Fixture Ave").first()).toBeVisible();
+  const rating = page.locator(".deck-rating a");
+  await expect(rating).toHaveText("3.6 ★ (168) on Google");
+  await expect(rating).toHaveAttribute("href", "https://maps.google.com/?q=e2e-place-101");
+  await expect(page.getByAltText(/^Photo 1 of 101 Fixture Ave/)).toHaveAttribute("src", /placehold\.co/);
+  await expect(page.getByTestId("google-credit")).toHaveCount(0);
+  expect(asked.filter((a) => a.path === "photo")).toHaveLength(0);
+
+  // 202: no listing photos, so Google's fill the carousel with the credit line.
+  await page.keyboard.press("x");
+  await expect(page.getByText("202 Fixture St").first()).toBeVisible();
+  await expect(page.locator(".deck-rating a")).toHaveText("4.0 ★ (127) on Google");
+  const photo = page.getByAltText(/^Photo 1 of 202 Fixture St/);
+  await expect(photo).toHaveAttribute("src", "https://lh3.googleusercontent.com/e2e-ref1");
+  const credit = page.getByTestId("google-credit");
+  await expect(credit).toContainText("Photos from Google");
+  await expect(credit).toContainText("Google Maps");
+  await expect(credit.getByRole("link", { name: "Author 1" })).toHaveAttribute("href", "https://maps.google.com/contrib/1");
+  await expect(page.locator(".photo-counter")).toHaveText("1 / 2");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByAltText(/^Photo 2 of 202 Fixture St/)).toHaveAttribute("src", "https://lh3.googleusercontent.com/e2e-ref2");
+  await expect(credit.getByRole("link", { name: "Author 2" })).toBeVisible();
+  expect(asked.filter((a) => a.path === "photo").every((a) => a.url.includes("format=json"))).toBe(true);
+
+  // 303: a bare address match shows nothing from Google.
+  await page.keyboard.press("l");
+  await expect(page.getByText("303 Fixture Blvd").first()).toBeVisible();
+  await expect(page.locator(".deck-rating")).toHaveCount(0);
+  await expect(page.getByTestId("google-credit")).toHaveCount(0);
+  expect(asked.some((a) => a.url.includes("e2e-place-303"))).toBe(false);
+  expect(asked.every((a) => /^Bearer \S+/.test(a.auth ?? ""))).toBe(true);
+
+  // Shortlist: the liked 202 card shows the rating and the Google photo, from the session cache.
+  const before = asked.length;
+  await page.getByRole("tab", { name: /^Shortlist/ }).click();
+  const card = page.getByRole("article", { name: "202 Fixture St" });
+  await expect(card.locator(".short-rating a")).toHaveText("4.0 ★ (127) on Google");
+  await expect(card.getByAltText(/^Photo 1 of 202 Fixture St/)).toHaveAttribute("src", "https://lh3.googleusercontent.com/e2e-ref1");
+  await expect(card.getByTestId("google-credit")).toContainText("Photos from Google");
+  expect(asked.length).toBe(before);
+  // Nothing from Google is kept in the browser's storage.
+  const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }));
+  expect(stored).not.toContain("googleusercontent");
+  expect(stored).not.toContain("on Google");
+  expect(errors).toEqual([]);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

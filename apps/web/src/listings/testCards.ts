@@ -17,6 +17,8 @@ export function makeCard(over: Partial<UnitCard> = {}): UnitCard {
     lat: 37.3382,
     lon: -121.8863,
     photos: ["https://img/1.jpg", "https://img/2.jpg", "https://img/3.jpg"],
+    placeId: null,
+    placeKind: null,
     status: "active",
     postings: [
       {

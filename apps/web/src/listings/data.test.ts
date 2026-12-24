@@ -154,6 +154,25 @@ describe("listUnits", () => {
     expect(units[2]).toMatchObject({ lat: null, lon: null });
   });
 
+  it("maps the Google place id and kind; no match is null (AGE-47)", async () => {
+    h.rpc.mockResolvedValue({
+      data: [
+        row({ id: "b", place_id: "ChIJb", place_kind: "building" }),
+        row({ id: "a", place_id: "ChIJa", place_kind: "address" }),
+        row({ id: "n", place_id: null, place_kind: null }),
+        row({ id: "o" }),
+      ],
+      error: null,
+    });
+    const { units } = await listUnits("s1", { decision: "all" });
+    expect(units.map((u) => [u.placeId, u.placeKind])).toEqual([
+      ["ChIJb", "building"],
+      ["ChIJa", "address"],
+      [null, null],
+      [null, null],
+    ]);
+  });
+
   it("maps rows: price range, deduped photos, flag union, total", async () => {
     h.rpc.mockResolvedValue({ data: [row()], error: null });
     const { units, total } = await listUnits("s1", { decision: "all" });

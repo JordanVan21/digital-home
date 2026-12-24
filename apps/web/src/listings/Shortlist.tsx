@@ -1,4 +1,5 @@
 import { MiniMap } from "./MiniMap";
+import { cardPhotos, GooglePhotoCredit, GoogleRating, useGooglePlace, useSeenRef } from "./GooglePlace";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Heart, ImageOff, X } from "lucide-react";
 import { listUnits, type Cursor, type UnitCard } from "./data";
@@ -127,6 +128,10 @@ function Card({
   const [photo, setPhoto] = useState(0);
   const [failed, setFailed] = useState(false);
   const [fading, setFading] = useState(false);
+  // Google data is fetched only once the card scrolls into view.
+  const [cardRef, seen] = useSeenRef<HTMLElement>();
+  const place = useGooglePlace(card, seen);
+  const { srcs, google } = cardPhotos(card, place);
   useEffect(() => {
     if (!note) return;
     const t = setTimeout(() => setNote(null), 1500);
@@ -148,7 +153,7 @@ function Card({
   };
   const price = formatPrice(card);
   const ads = sortedAds(card);
-  const n = card.photos.length;
+  const n = srcs.length;
   const city = [
     card.city,
     card.distanceMiles === null
@@ -159,6 +164,7 @@ function Card({
     .join(" · ");
   return (
     <article
+      ref={cardRef}
       className={`short-card glass${decision === "pass" ? " passed" : ""}${fading ? " fading" : ""}`}
       aria-label={heading(card)}
     >
@@ -170,7 +176,7 @@ function Card({
           </div>
         ) : (
           <img
-            src={card.photos[photo]}
+            src={srcs[photo]}
             alt={`Photo ${photo + 1} of ${heading(card)}`}
             loading="lazy"
             onClick={() => setPhoto((photo + 1) % n)}
@@ -206,6 +212,7 @@ function Card({
           </>
         )}
       </div>
+      {google && !failed && <GooglePhotoCredit photo={google[photo]} />}
       <div className="short-body">
         <p className={`short-price${price.known ? "" : " unknown"}`}>
           {price.text}
@@ -216,6 +223,7 @@ function Card({
           {heading(card)}
         </p>
         {city && <p className="short-city muted">{city}</p>}
+        <GoogleRating place={place} className="short-rating" />
         <MiniMap
           point={card.lat !== null && card.lon !== null ? { lat: card.lat, lon: card.lon } : null}
           center={center}
