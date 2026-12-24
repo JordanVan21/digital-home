@@ -22,6 +22,7 @@ pnpm listings dedupe [--dry-run] [--limit 50] [--exclude <unitId,unitId>]
 pnpm listings backfill-facts [--limit N]   # fill postings' own facts from stored data, no network
 pnpm listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]
 pnpm listings places-match [--limit N] [--dry-run] [--refresh-days 30] [--audit]   # Google place id per apartment unit (AGE-47)
+pnpm listings tag-photos [--max-batches N] [--deadline-minutes 120]   # Codex photo tags for vibe search (AGE-51)
 pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 ```
 
@@ -182,6 +183,62 @@ the script logs "caffeinate not found; the Mac may sleep during this run" and ca
 Logs: `~/Library/Logs/digital-home/listings.log` (stdout: ISO-timestamped start and end lines with exit code and duration, plus the count table) and `listings.err.log` (stderr). Each is trimmed to its last 5,000 lines whenever the worker starts.
 
 **Deadline.** `once` and `ingest` accept `--deadline-minutes <n>` (default 360). If the run is still going then, the in-flight run is recorded `failed` with `deadline exceeded after <n> min`, no further runs start, and the exit code is 1. This keeps a hung run from blocking every later daily run.
+
+## Vibe search: Codex photo tags (AGE-51)
+
+`pnpm listings tag-photos` tags photos with a room, tags and a one-line caption through
+the Codex CLI on the executive's ChatGPT plan (no API key), and stores them in
+`listing_photo_tags` keyed by photo URL. `daily-scrape.sh` runs it after `embed`, on AC
+power only; a failure is logged and never changes the scrape's exit code.
+
+- **What, in order:** ready collection images first (an upload is fetched through a
+  one-hour signed Storage URL and stored under `storage://style-references/<path>`; a
+  pasted link under `collection-item://<item id>`; both rows carry `owner_user_id`, so
+  only the collection's owner can read them; an upload whose path is not under
+  `<owner id>/<collection id>/` is never signed and is marked `failed`, `error` = "path
+  not owned"; the items RLS refuses such paths too), then the photos of units in a collection, then of units in
+  the scraped searches: unreviewed, liked, passed. Per unit, the same 8 photos the embed
+  job picks (`selectUnitPhotos`), and only photos already embedded: ranking uses no other.
+  Photos already tagged, or in the embed job's failure cache
+  (`~/.cache/digital-home/embed-photo-failures.json`), are left out; gone ones are added.
+- **Downloads** go through `safeFetchImage` (`src/http.ts`): https only, no credentials in
+  the URL, every resolved address public (no private, loopback, link-local, CGNAT,
+  multicast or ULA) with the connection pinned to the checked address, at most 3
+  redirects each checked again, image/* of at most 10 MB. A refused URL is remembered in
+  the failure cache and never counts toward the 5-failures block stop.
+- **Codex logs:** each batch's own rollout files (found by `session_meta.cwd`, the
+  batch's mkdtemp dir) are read for tokens, model and usage, then deleted: they hold a
+  copy of every photo. No other session file is touched. (`--ephemeral` would skip
+  them, but then no usage numbers are reported anywhere.)
+- **How:** batches of 15, downloaded politely and shrunk to 768 px JPEG in a fresh
+  `mkdtemp` directory, then (`execFile`, no shell; stdin closed; an env with no repo secrets)
+  `codex exec --skip-git-repo-check --ignore-user-config -s read-only -C <dir> -m gpt-6.2-sol
+  -c model_reasoning_effort="low" -c notify=[] -c tools.web_search=false --disable shell_tool
+  --disable unified_exec --disable code_mode_host … --output-last-message <file> "<prompt>"
+  -i 1.jpg … 15.jpg` (the full list is `codexExecArgs` in `src/tagMain.ts`).
+  `--ignore-user-config` drops the user's MCP servers, plugins and notify hook (login still
+  works); the disabled features remove every tool that can run a command or read a file.
+  Checked 2026-12-24 with a canary file beside the batch directory: Codex could not read
+  it, directly or through a spawned helper agent. The prompt treats text in
+  the photos as data. Answers are validated (`parseTagLines`, `@house/listings`): the
+  vocabulary plus up to 3 snake_case free tags of at most 40 characters, captions of at
+  most 200. Images without a valid line are retried once, alone; then left for a later run.
+- **Cap:** after each batch it reads `rate_limits` from that batch's own rollout (before
+  deleting it), never from another session's, and stops once the 5-hour window
+  (`primary`) is at 50% or the weekly one (`secondary`) rose 7 points since the run's own
+  first batch (the baseline: the most either cap can overshoot is that first batch).
+  With no reading it stops after `CODEX_TAG_TOKEN_BUDGET` tokens (default 400000).
+  Before the first batch it checks only the 5-hour window, from the newest rollout of any
+  session written in the last 6 hours, and does not start if that reads 50% or more; an
+  older reading (another session's, days old) is ignored.
+  Codex reports `used_percent` in whole points, so the cap is coarse: a reading of 49 may
+  be 49.9, and the weekly rise can show 6 after nearly 7. Expect it to overshoot or stop
+  short by up to one batch's worth.
+- **Stops:** read from a non-zero exit's stderr only, never from the answer (a photo of
+  an "Unauthorized vehicles" sign is just a caption). Codex reporting a usage limit, not logged in (checked first with
+  `codex login status`), a 10-minute timeout or any other error stops the run with a
+  `skipped:` line and exit 1; photo hosts failing 5 downloads in a row too. It never loops.
+- `CODEX_BIN` overrides the CLI path (default `~/.local/bin/codex`, else `codex` on PATH).
 
 ## Google Places: ratings and photos (AGE-47)
 

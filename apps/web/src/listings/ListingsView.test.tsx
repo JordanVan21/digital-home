@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   setDecision: vi.fn(),
   latestRuns: vi.fn(),
   saveSearch: vi.fn(),
+  listFilterOptions: vi.fn(),
   authListeners: [] as ((event: string, session: unknown) => void)[],
 }));
 vi.mock("../state/cloud", () => ({
@@ -32,6 +33,7 @@ vi.mock("./data", () => ({
   setDecision: h.setDecision,
   latestRuns: h.latestRuns,
   saveSearch: h.saveSearch,
+  listFilterOptions: h.listFilterOptions,
 }));
 
 import ListingsView from "./ListingsView";
@@ -66,6 +68,7 @@ beforeEach(() => {
   h.listMySearches.mockResolvedValue([search]);
   h.latestRuns.mockResolvedValue([makeRun()]);
   h.setDecision.mockResolvedValue(undefined);
+  h.listFilterOptions.mockResolvedValue({ sources: ["craigslist", "zillow"], cities: ["Fremont", "San Jose"] });
   h.listUnits.mockImplementation(async (_s: string, f: { decision: string }) =>
     f.decision === "unreviewed"
       ? { units: [makeCard()], total: 37, nextCursor: null }
@@ -282,5 +285,44 @@ describe("ListingsView", () => {
     expect(sw.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(sw);
     expect(sw.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("Filters (AGE-52): sites from the deck, applied to the deck and shortlist, remembered per account", async () => {
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    expect(h.listFilterOptions).not.toHaveBeenCalled(); // loaded when the panel first opens
+    fireEvent.click(screen.getAllByRole("button", { name: "Filters" })[0]);
+    await waitFor(() => expect(h.listFilterOptions).toHaveBeenCalledWith("s1", false));
+    const sites = await screen.findByRole("group", { name: "Sites" });
+    expect(sites.textContent).toContain("Zillow");
+    expect(sites.textContent).not.toContain("Apartments.com");
+    h.listUnits.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Zillow" }));
+    await waitFor(() =>
+      expect(h.listUnits).toHaveBeenCalledWith("s1", { decision: "unreviewed", sources: ["zillow"] }, { limit: 50 }),
+    );
+    expect(JSON.parse(window.localStorage.getItem("listings.filters.me")!).sources).toEqual(["zillow"]);
+    // The liked count in the tab stays unfiltered; the shortlist itself is filtered.
+    expect(h.listUnits).not.toHaveBeenCalledWith("s1", { decision: "like", sources: ["zillow"] }, { limit: 1 });
+    fireEvent.click(screen.getByRole("tab", { name: /Shortlist/ }));
+    await waitFor(() =>
+      expect(h.listUnits).toHaveBeenCalledWith("s1", { decision: "like", sources: ["zillow"] }, { limit: 50 }),
+    );
+    expect(screen.getByRole("button", { name: "Filters, 1 set" })).toBeTruthy();
+    cleanup();
+    render(<ListingsView />);
+    await screen.findByText("1234 N 1st St");
+    expect(screen.getByRole("button", { name: "Filters, 1 set" })).toBeTruthy();
+  });
+  it("Review with filters that match nothing offers Clear filters", async () => {
+    window.localStorage.setItem("listings.filters.me", JSON.stringify({ sources: ["zillow"], cities: [], hasPhotos: false }));
+    h.listUnits.mockImplementation(async (_s: string, f: { decision: string; sources?: string[] }) =>
+      f.sources ? { units: [], total: 0, nextCursor: null } : { units: [makeCard()], total: 37, nextCursor: null },
+    );
+    render(<ListingsView />);
+    expect(await screen.findByText("No apartments match these filters.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByText("1234 N 1st St")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Filters" }).length).toBeGreaterThan(0);
   });
 });

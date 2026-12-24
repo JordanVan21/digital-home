@@ -9,6 +9,7 @@ import {
   factRank,
   fingerprint,
   haversineMiles,
+  selectUnitPhotos,
   structuredFacts,
   type PostingFacts,
   type UnitCandidate,
@@ -136,6 +137,8 @@ export type StoredPosting = StoredFacts & {
   photos: string[];
   flags: string[];
   raw: unknown;
+  /** The ad's text (AGE-50); null until a detail page or card supplied it. */
+  description: string | null;
   firstSeenAt: Date;
   checks: PostingChecks;
   /** What the posting was classified as (AGE-27). */
@@ -159,6 +162,154 @@ export type UnitToSplit = {
   unit: DedupeUnit & { region: string | null; primaryPhoto: string | null };
   postings: StoredPosting[];
 };
+
+/** A unit as the embedding job sees it (vibe search, AGE-50). */
+export type EmbedUnit = {
+  unitId: string;
+  postings: {
+    id: string;
+    title: string;
+    description: string | null;
+    photos: string[];
+    /** The dHash of the posting's first photo, as decimal text. */
+    photoHash: string | null;
+    lastSeenAt: string;
+  }[];
+  /**
+   * Photo URLs of this unit's postings already embedded with the given model, by this or
+   * another unit: a row is keyed by photo URL, so a photo two units share is stored once.
+   */
+  embeddedPhotos: string[];
+  /** Photo URLs whose row (with the given model) belongs to this unit. */
+  ownPhotos: string[];
+  /** `source_hash` of the unit's text embedding with the given text model; null when it has none. */
+  textHash: string | null;
+};
+
+/** One photo vector to store (L2-normalized, EMBED_DIM long). */
+export type PhotoEmbeddingRow = {
+  photoUrl: string;
+  postingId: string;
+  unitId: string;
+  embedding: Float32Array;
+  model: string;
+};
+
+/** A unit's text vector, with the hash of the text it was made from. */
+export type TextEmbeddingRow = {
+  unitId: string;
+  embedding: Float32Array;
+  model: string;
+  sourceHash: string;
+};
+
+/**
+ * A photo the Codex tag job should tag (AGE-51): its row key, where to download it, and
+ * who may read its tags (a collection image's owner; null for a public listing photo).
+ */
+export type TagPhoto = { photoUrl: string; fetchUrl: string; ownerUserId: string | null };
+
+/**
+ * One photo's Codex tags, keyed like the embeddings by photo URL. `ownerUserId` set: only
+ * that user can read the row (RLS); null: every signed-in user can.
+ */
+export type PhotoTagRow = {
+  photoUrl: string;
+  room: string;
+  tags: string[];
+  caption: string;
+  model: string;
+  ownerUserId: string | null;
+};
+
+/** Private bucket of uploaded style references (collection items with `image_path`). */
+export const STYLE_REFERENCES_BUCKET = "style-references";
+
+/**
+ * The tag row key of an uploaded collection image: its Storage path, never the signed URL
+ * it is downloaded from (that changes every run).
+ */
+export const storagePhotoKey = (imagePath: string): string => `storage://${STYLE_REFERENCES_BUCKET}/${imagePath}`;
+
+/**
+ * The tag row key of a pasted-link collection image: its item, never the URL itself, so a
+ * pasted listing photo URL cannot take (and hide) that photo's public row.
+ */
+export const collectionItemKey = (itemId: string): string => `collection-item://${itemId}`;
+
+/**
+ * Whether an upload's Storage path lies in its collection's own folder,
+ * `<owner id>/<collection id>/…` (with no `..` segment). The worker signs paths with the
+ * service role, so an item pointing at another user's upload must never be signed.
+ */
+export function uploadPathOwned(imagePath: string, userId: string, collectionId: string): boolean {
+  const prefix = `${userId}/${collectionId}/`;
+  return imagePath.startsWith(prefix) && imagePath.length > prefix.length && !imagePath.split("/").includes("..");
+}
+
+/** Why an upload item was marked failed by the tag job. */
+export const PATH_NOT_OWNED = "path not owned";
+
+/** Where a tag job photo is downloaded from: a Storage path (signed later) or a URL. */
+export type TagSource = { imagePath: string } | { url: string };
+
+/** A collection image: its tag row key, where it comes from, and its collection's owner. */
+export type TagImage = { key: string; source: TagSource; ownerUserId: string };
+
+/** `orderTagPhotos`' answer: one photo to tag. */
+export type TagPick = { photoUrl: string; source: TagSource; ownerUserId: string | null };
+
+/** A search unit as the tag job orders it. */
+export type TagUnit = {
+  unitId: string;
+  /** The search owner's decision on it, if any. */
+  review: "like" | "pass" | null;
+  postings: { photos: string[]; photoHash: string | null; lastSeenAt: string }[];
+};
+
+/**
+ * What the tag job works on, in order (AGE-51), at most `limit`, none already tagged:
+ *   1. ready collection images (uploads, pasted links), oldest first, owned by their
+ *      collection's owner;
+ *   2. the photos (`selectUnitPhotos`: at most 8 per unit) of units in a collection, then
+ *      of the active searches' units: unreviewed, then liked, then passed. Only embedded
+ *      photos: ranking uses those, so tags on any other would never count.
+ * `images` and `units` come in their own order (oldest item, newest match first).
+ */
+export function orderTagPhotos(input: {
+  images: TagImage[];
+  collectionUnits: TagUnit[];
+  searchUnits: TagUnit[];
+  embedded: ReadonlySet<string>;
+  tagged: ReadonlySet<string>;
+  limit: number;
+}): TagPick[] {
+  const out: TagPick[] = [];
+  const seen = new Set<string>();
+  const add = (pick: TagPick) => {
+    if (out.length >= input.limit || seen.has(pick.photoUrl) || input.tagged.has(pick.photoUrl)) return;
+    seen.add(pick.photoUrl);
+    out.push(pick);
+  };
+  for (const i of input.images) add({ photoUrl: i.key, source: i.source, ownerUserId: i.ownerUserId });
+  const rank = (u: TagUnit) => (u.review === null ? 0 : u.review === "like" ? 1 : 2);
+  const units = [
+    ...input.collectionUnits,
+    ...input.searchUnits.map((u, i) => ({ u, i })).sort((a, b) => rank(a.u) - rank(b.u) || a.i - b.i).map((x) => x.u),
+  ];
+  const done = new Set<string>();
+  for (const u of units) {
+    if (out.length >= input.limit) break;
+    if (done.has(u.unitId)) continue;
+    done.add(u.unitId);
+    for (const url of selectUnitPhotos(u.postings))
+      if (input.embedded.has(url)) add({ photoUrl: url, source: { url }, ownerUserId: null });
+  }
+  return out;
+}
+
+/** pgvector's text form, as PostgREST takes it: "[0.1,0.2,...]". */
+export const toVectorText = (v: Float32Array): string => `[${Array.from(v).join(",")}]`;
 
 /** Rows `mergeUnits` moved from the dropped unit onto the kept one. */
 export type MergeCounts = { postings: number; matches: number; reviews: number };
@@ -197,7 +348,8 @@ export interface ListingRepository {
    * null price never replaces a stored one (nor flags it unknown). The ad's own facts
    * (beds, baths, size, street, unit, pin, and the first photo's hash when given) are
    * stored as well, and a null never replaces a known value (AGE-24). Only structured
-   * facts are kept: beds/baths read from the title (`p.titleDerived`) are not.
+   * facts are kept: beds/baths read from the title (`p.titleDerived`) are not. The ad's
+   * text is stored when the sighting has one; a sighting without keeps the stored text.
    */
   upsertPosting(
     unitId: string,
@@ -223,7 +375,14 @@ export interface ListingRepository {
     source?: ListingSource;
     /** Only postings on units first seen at or after this time. */
     unitsSince?: Date;
+    /**
+     * Instead (AGE-50): real postings whose ad text was never read (`description` null),
+     * photos or not.
+     */
+    descriptions?: boolean;
   }): Promise<PostingWithoutPhotos[]>;
+  /** Store the ad text a detail page showed; "" records a page without any (AGE-50). */
+  setPostingDescription(postingId: string, description: string): Promise<void>;
   /** Store the photos a detail page showed (a non-empty list). */
   setPostingPhotos(postingId: string, photos: string[]): Promise<void>;
   /**
@@ -352,6 +511,31 @@ export interface ListingRepository {
     unitId: string,
     lead: { primaryPhoto: string | null; photoHash: bigint | null; priceCents: number | null },
   ): Promise<void>;
+  /**
+   * Every unit that can be ranked (not `not_housing`), real ones only or with `fixtures`
+   * only test fixtures, with its postings and what is already embedded with `model`. The
+   * embedding job decides what is missing (AGE-50).
+   */
+  unitsNeedingEmbeddings(opts: {
+    model: string;
+    /** The `model` text rows must carry to count (default `model`). */
+    textModel?: string;
+    fixtures?: boolean;
+  }): Promise<EmbedUnit[]>;
+  /** Insert or replace photo vectors, keyed by photo URL. */
+  upsertPhotoEmbeddings(rows: PhotoEmbeddingRow[]): Promise<void>;
+  /** Insert or replace the unit's text vector. */
+  upsertTextEmbedding(row: TextEmbeddingRow): Promise<void>;
+  /** Delete the unit's photo vectors whose URL is not in `keep` (photos no longer among its 8); returns how many. */
+  prunePhotoEmbeddings(unitId: string, keep: string[]): Promise<number>;
+  /**
+   * Photos the Codex tag job should tag next, at most `limit`, in `orderTagPhotos` order
+   * for these searches (their owners' reviews decide unreviewed first). An uploaded
+   * collection image comes with a short-lived signed URL to download it from (AGE-51).
+   */
+  untaggedPhotos(opts: { limit: number; searches: { id: string; ownerId?: string }[] }): Promise<TagPhoto[]>;
+  /** Insert or replace photo tags, keyed by photo URL. */
+  upsertPhotoTags(rows: PhotoTagRow[]): Promise<void>;
   geocodeCache: GeocodeCache;
 }
 
@@ -446,7 +630,7 @@ const toFacts = (r: PostingFactRow): StoredFacts => ({
   photoHash: hashFromWire(r.photo_hash),
 });
 
-const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at, details_checked_at, facts_checked_at, counts_checked_at, gone_at, kind, ${POSTING_FACT_COLS}`;
+const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, description, first_seen_at, details_checked_at, facts_checked_at, counts_checked_at, gone_at, kind, ${POSTING_FACT_COLS}`;
 type StoredPostingRow = PostingFactRow & {
   id: string;
   unit_id: string;
@@ -458,6 +642,7 @@ type StoredPostingRow = PostingFactRow & {
   photos: string[] | null;
   flags: string[] | null;
   raw: unknown;
+  description: string | null;
   first_seen_at: string;
   details_checked_at: string | null;
   facts_checked_at: string | null;
@@ -477,6 +662,7 @@ const toStoredPosting = (r: StoredPostingRow): StoredPosting => ({
   photos: r.photos ?? [],
   flags: r.flags ?? [],
   raw: r.raw,
+  description: r.description,
   firstSeenAt: new Date(r.first_seen_at),
   factsSource: r.facts_source ?? {},
   kind: r.kind ?? "apartment",
@@ -774,10 +960,291 @@ export function createSupabaseRepository(
     return out;
   }
 
+  /** Every row of a query, read in PostgREST's 1,000-row pages (the query must be ordered). */
+  async function allPages<T>(
+    label: string,
+    page: (from: number, to: number) => PromiseLike<SupabaseResult & { data: unknown }>,
+  ): Promise<T[]> {
+    const PAGE = 1000;
+    const out: T[] = [];
+    for (;;) {
+      const from = out.length;
+      const batch = ok(await retry(label, () => page(from, from + PAGE - 1))) as unknown as T[];
+      out.push(...batch);
+      if (batch.length < PAGE) return out;
+    }
+  }
+
   return {
     geocodeCache,
 
     fingerprintConflicts: () => [...conflicts],
+
+    async unitsNeedingEmbeddings({ model, textModel = model, fixtures = false }) {
+      type UnitRow = { id: string };
+      type PostingRow = {
+        id: string;
+        unit_id: string;
+        title: string | null;
+        description: string | null;
+        photos: string[] | null;
+        photo_hash: string | null;
+        last_seen_at: string;
+      };
+      const units = await allPages<UnitRow>("unitsNeedingEmbeddings", (from, to) =>
+        db
+          .from("listing_units")
+          .select("id")
+          .eq("is_fixture", fixtures)
+          .neq("kind", "not_housing")
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
+      const postings = await allPages<PostingRow>("unitsNeedingEmbeddings", (from, to) =>
+        db
+          .from("listing_postings")
+          .select(
+            "id, unit_id, title, description, photos, photo_hash::text, last_seen_at, listing_units!inner(is_fixture, kind)",
+          )
+          .eq("listing_units.is_fixture", fixtures)
+          .neq("listing_units.kind", "not_housing")
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
+      const photos = await allPages<{ photo_url: string; unit_id: string; model: string }>(
+        "unitsNeedingEmbeddings",
+        (from, to) =>
+          db
+            .from("listing_photo_embeddings")
+            .select("photo_url, unit_id, model")
+            .order("photo_url", { ascending: true })
+            .range(from, to),
+      );
+      const texts = await allPages<{ unit_id: string; model: string; source_hash: string }>(
+        "unitsNeedingEmbeddings",
+        (from, to) =>
+          db
+            .from("listing_text_embeddings")
+            .select("unit_id, model, source_hash")
+            .order("unit_id", { ascending: true })
+            .range(from, to),
+      );
+      const out = new Map<string, EmbedUnit>(
+        units.map((u) => [u.id, { unitId: u.id, postings: [], embeddedPhotos: [], ownPhotos: [], textHash: null }]),
+      );
+      const byUrl = new Map(photos.filter((r) => r.model === model).map((r) => [r.photo_url, r.unit_id]));
+      for (const p of postings)
+        out.get(p.unit_id)?.postings.push({
+          id: p.id,
+          title: p.title ?? "",
+          description: p.description,
+          photos: p.photos ?? [],
+          photoHash: p.photo_hash,
+          lastSeenAt: p.last_seen_at,
+        });
+      for (const u of out.values())
+        u.embeddedPhotos = [...new Set(u.postings.flatMap((p) => p.photos))].filter((url) => byUrl.has(url));
+      for (const [url, unitId] of byUrl) out.get(unitId)?.ownPhotos.push(url);
+      for (const r of texts) {
+        const u = out.get(r.unit_id);
+        if (u && r.model === textModel) u.textHash = r.source_hash;
+      }
+      return [...out.values()];
+    },
+
+    async upsertPhotoEmbeddings(rows) {
+      if (rows.length === 0) return;
+      const createdAt = new Date().toISOString();
+      ok(
+        await retry("upsertPhotoEmbeddings", () =>
+          db.from("listing_photo_embeddings").upsert(
+            rows.map((r) => ({
+              photo_url: r.photoUrl,
+              posting_id: r.postingId,
+              unit_id: r.unitId,
+              embedding: toVectorText(r.embedding),
+              model: r.model,
+              created_at: createdAt,
+            })),
+            { onConflict: "photo_url" },
+          ),
+        ),
+      );
+    },
+
+    async upsertTextEmbedding(row) {
+      ok(
+        await retry("upsertTextEmbedding", () =>
+          db.from("listing_text_embeddings").upsert(
+            {
+              unit_id: row.unitId,
+              embedding: toVectorText(row.embedding),
+              model: row.model,
+              source_hash: row.sourceHash,
+              created_at: new Date().toISOString(),
+            },
+            { onConflict: "unit_id" },
+          ),
+        ),
+      );
+    },
+
+    async prunePhotoEmbeddings(unitId, keep) {
+      const have = ok(
+        await retry("prunePhotoEmbeddings", () =>
+          db.from("listing_photo_embeddings").select("photo_url").eq("unit_id", unitId),
+        ),
+      ) as { photo_url: string }[];
+      const kept = new Set(keep);
+      const drop = have.map((r) => r.photo_url).filter((u) => !kept.has(u));
+      if (drop.length === 0) return 0;
+      ok(
+        await retry("prunePhotoEmbeddings", () =>
+          db.from("listing_photo_embeddings").delete().eq("unit_id", unitId).in("photo_url", drop),
+        ),
+      );
+      return drop.length;
+    },
+
+    async untaggedPhotos({ limit, searches }) {
+      if (limit <= 0) return [];
+      type PostingRow = { unit_id: string; photos: string[] | null; photo_hash: string | null; last_seen_at: string };
+      type ItemRow = {
+        id: string;
+        collection_id: string;
+        unit_id: string | null;
+        image_path: string | null;
+        image_url: string | null;
+        listing_collections: { user_id: string } | { user_id: string }[] | null;
+      };
+      const items = await allPages<ItemRow>(
+        "untaggedPhotos",
+        (from, to) =>
+          db
+            .from("listing_collection_items")
+            .select("id, collection_id, unit_id, image_path, image_url, listing_collections!inner(user_id)")
+            .eq("status", "ready")
+            .order("added_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(from, to),
+      );
+      const searchIds = searches.map((x) => x.id);
+      const owners = [...new Set(searches.map((x) => x.ownerId).filter((o): o is string => !!o))];
+      const matches =
+        searchIds.length === 0
+          ? []
+          : await allPages<{ unit_id: string }>("untaggedPhotos", (from, to) =>
+              db
+                .from("search_matches")
+                .select("unit_id")
+                .in("search_id", searchIds)
+                .order("last_matched_at", { ascending: false })
+                .order("unit_id", { ascending: true })
+                .range(from, to),
+            );
+      const reviews =
+        owners.length === 0
+          ? []
+          : await allPages<{ unit_id: string; decision: "like" | "pass"; decided_at: string }>("untaggedPhotos", (from, to) =>
+              db
+                .from("listing_reviews")
+                .select("unit_id, decision, decided_at")
+                .in("user_id", owners)
+                .order("decided_at", { ascending: true })
+                .order("unit_id", { ascending: true })
+                .range(from, to),
+            );
+      const urlsOf = (table: string) =>
+        allPages<{ photo_url: string }>("untaggedPhotos", (from, to) =>
+          db.from(table).select("photo_url").order("photo_url", { ascending: true }).range(from, to),
+        ).then((rows) => new Set(rows.map((r) => r.photo_url)));
+      const [embedded, tagged] = await Promise.all([urlsOf("listing_photo_embeddings"), urlsOf("listing_photo_tags")]);
+      // A unit's photos need its postings; read them all (as the embed job does) and keep ours.
+      const wanted = new Set([...items.flatMap((i) => (i.unit_id ? [i.unit_id] : [])), ...matches.map((m) => m.unit_id)]);
+      const byUnit = new Map<string, TagUnit["postings"]>();
+      if (wanted.size > 0)
+        for (const p of await allPages<PostingRow>("untaggedPhotos", (from, to) =>
+          db
+            .from("listing_postings")
+            .select("unit_id, photos, photo_hash::text, last_seen_at")
+            .order("id", { ascending: true })
+            .range(from, to),
+        ))
+          if (wanted.has(p.unit_id))
+            byUnit.set(p.unit_id, [
+              ...(byUnit.get(p.unit_id) ?? []),
+              { photos: p.photos ?? [], photoHash: p.photo_hash, lastSeenAt: p.last_seen_at },
+            ]);
+      // The latest decision wins when several owners reviewed a unit.
+      const review = new Map(reviews.map((r) => [r.unit_id, r.decision]));
+      const unit = (unitId: string): TagUnit => ({ unitId, review: review.get(unitId) ?? null, postings: byUnit.get(unitId) ?? [] });
+      // Upload items whose path is not in their collection's own folder: never signed.
+      const notOwned: string[] = [];
+      const picked = orderTagPhotos({
+        images: items.flatMap<TagImage>((i) => {
+          const c = Array.isArray(i.listing_collections) ? i.listing_collections[0] : i.listing_collections;
+          if (!c) return [];
+          if (i.image_path && !uploadPathOwned(i.image_path, c.user_id, i.collection_id)) {
+            notOwned.push(i.id);
+            return [];
+          }
+          if (i.image_path)
+            return [{ key: storagePhotoKey(i.image_path), source: { imagePath: i.image_path }, ownerUserId: c.user_id }];
+          if (i.image_url) return [{ key: collectionItemKey(i.id), source: { url: i.image_url }, ownerUserId: c.user_id }];
+          return [];
+        }),
+        collectionUnits: items.flatMap((i) => (i.unit_id ? [unit(i.unit_id)] : [])),
+        searchUnits: matches.map((m) => unit(m.unit_id)),
+        embedded,
+        tagged,
+        limit,
+      });
+      if (notOwned.length > 0) {
+        console.error(`untaggedPhotos: ${notOwned.length} upload item(s) marked failed: ${PATH_NOT_OWNED}`);
+        ok(
+          await retry("untaggedPhotos", () =>
+            db.from("listing_collection_items").update({ status: "failed", error: PATH_NOT_OWNED }).in("id", notOwned),
+          ),
+        );
+      }
+      const out: TagPhoto[] = [];
+      for (const p of picked) {
+        if ("url" in p.source) {
+          out.push({ photoUrl: p.photoUrl, fetchUrl: p.source.url, ownerUserId: p.ownerUserId });
+          continue;
+        }
+        // Short-lived: collection images are first, downloaded within minutes.
+        const path = p.source.imagePath;
+        const { data, error } = await db.storage.from(STYLE_REFERENCES_BUCKET).createSignedUrl(path, 3600);
+        if (error || !data?.signedUrl) {
+          console.error(`untaggedPhotos: no signed URL for ${path}: ${error?.message ?? "none returned"}`);
+          continue;
+        }
+        out.push({ photoUrl: p.photoUrl, fetchUrl: data.signedUrl, ownerUserId: p.ownerUserId });
+      }
+      return out;
+    },
+
+    async upsertPhotoTags(rows) {
+      if (rows.length === 0) return;
+      const taggedAt = new Date().toISOString();
+      ok(
+        await retry("upsertPhotoTags", () =>
+          db.from("listing_photo_tags").upsert(
+            rows.map((r) => ({
+              photo_url: r.photoUrl,
+              room: r.room,
+              tags: r.tags,
+              caption: r.caption,
+              model: r.model,
+              owner_user_id: r.ownerUserId,
+              tagged_at: taggedAt,
+            })),
+            { onConflict: "photo_url" },
+          ),
+        ),
+      );
+    },
 
     async activeSearches() {
       const rows = ok(
@@ -949,6 +1416,8 @@ export function createSupabaseRepository(
                 // (a search-page sighting has none and must not erase the detail page's).
                 kind: p.kind ?? "apartment",
                 ...(p.housingType ? { housing_type: p.housingType } : {}),
+                // Only a sighting that read the ad's text writes it (a search page has none).
+                ...(p.description !== undefined ? { description: p.description } : {}),
                 last_seen_at: new Date().toISOString(),
                 // facts_source is left to a trigger that marks the changed columns in the
                 // same statement, so a concurrent fill cannot lose its keys (AGE-24).
@@ -975,7 +1444,7 @@ export function createSupabaseRepository(
       return { postingId: row.id as string, priceChanged };
     },
 
-    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts, recheckCounts }) {
+    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts, recheckCounts, descriptions }) {
       // PostgREST caps a response at 1,000 rows, so larger passes are read in pages.
       const PAGE = 1000;
       if (recheckCounts) return recheckCandidates({ limit, source, unitsSince });
@@ -990,9 +1459,11 @@ export function createSupabaseRepository(
               .neq("source", "fixture")
               .eq("listing_units.is_fixture", false);
             q = q.is("gone_at", null);
-            q = missingFacts
-              ? q.is("facts_source->beds", null).is("facts_checked_at", null)
-              : q.eq("photos", "[]").is("details_checked_at", null);
+            q = descriptions
+              ? q.is("description", null)
+              : missingFacts
+                ? q.is("facts_source->beds", null).is("facts_checked_at", null)
+                : q.eq("photos", "[]").is("details_checked_at", null);
             if (source) q = q.eq("source", source);
             if (unitsSince)
               q = q.gte("listing_units.first_seen_at", unitsSince.toISOString());
@@ -1038,6 +1509,14 @@ export function createSupabaseRepository(
             unitNeedsPhoto: (u?.primary_photo ?? null) === null,
           };
         });
+    },
+
+    async setPostingDescription(postingId, description) {
+      ok(
+        await retry("setPostingDescription", () =>
+          db.from("listing_postings").update({ description }).eq("id", postingId),
+        ),
+      );
     },
 
     async setPostingPhotos(postingId, photos) {
@@ -1664,7 +2143,12 @@ export type MemoryState = {
     flags: string[];
     photos: string[];
     raw: unknown;
+    description: string | null;
   })[];
+  photoEmbeddings: { photoUrl: string; postingId: string; unitId: string; model: string; dims: number }[];
+  textEmbeddings: { unitId: string; model: string; sourceHash: string; dims: number }[];
+  photoTags: PhotoTagRow[];
+  collectionItems: MemCollectionItem[];
   priceHistory: { postingId: string; priceCents: number; observedAt: Date }[];
   matches: { searchId: string; unitId: string; distanceMiles: number | null }[];
   runs: {
@@ -1687,11 +2171,26 @@ export type MemoryState = {
   staleCalls: { source: ListingSource; notSeenSince: Date; bySource?: StaleCutoffs }[];
 };
 
+/** A collection item as the memory repository keeps it (one source of the three). */
+export type MemCollectionItem = {
+  id?: string;
+  collectionId?: string;
+  error?: string;
+  /** The collection's owner. */
+  ownerUserId?: string;
+  unitId?: string;
+  imagePath?: string;
+  imageUrl?: string;
+  status?: "ready" | "pending" | "failed";
+};
+
 export type MemoryRepository = ListingRepository & {
   /** Snapshot of everything written (copies, not live references). */
   inspect(): MemoryState;
   /** Test helper: a fact value with no source label, as rows from before facts_source have. */
   writeUnsourcedFact(postingId: string, col: "beds" | "baths", value: number): void;
+  /** Test helper: a style-collection item (AGE-51 tag order). */
+  addCollectionItem(item: MemCollectionItem): void;
   /** Test helper: a user's Like/Pass on a unit, so ingest tests can check reviews survive merges. */
   addReview(
     userId: string,
@@ -1721,8 +2220,13 @@ export function createMemoryRepository(
       flags: string[];
       photos: string[];
       raw: unknown;
+      description: string | null;
     }
   >();
+  const photoEmbeddings = new Map<string, Omit<PhotoEmbeddingRow, "photoUrl">>();
+  const textEmbeddings = new Map<string, TextEmbeddingRow>();
+  const photoTags = new Map<string, PhotoTagRow>();
+  const collectionItems: MemCollectionItem[] = [];
   const fixtureUnits = new Set<string>();
   const conflicts: string[] = [];
   /** As in Supabase: recompute after beds/baths/street/unit changed; a taken one is kept. */
@@ -1769,6 +2273,7 @@ export function createMemoryRepository(
       photos: [...meta.photos],
       flags: [...meta.flags],
       raw: structuredClone(meta.raw),
+      description: meta.description,
       firstSeenAt: new Date(p.firstSeenAt),
       beds: p.beds,
       baths: p.baths,
@@ -1833,7 +2338,25 @@ export function createMemoryRepository(
           notSeenSince: new Date(c.notSeenSince),
           ...(c.bySource ? { bySource: { ...c.bySource } } : {}),
         })),
+        photoEmbeddings: [...photoEmbeddings].map(([photoUrl, r]) => ({
+          photoUrl,
+          postingId: r.postingId,
+          unitId: r.unitId,
+          model: r.model,
+          dims: r.embedding.length,
+        })),
+        textEmbeddings: [...textEmbeddings.values()].map((r) => ({
+          unitId: r.unitId,
+          model: r.model,
+          sourceHash: r.sourceHash,
+          dims: r.embedding.length,
+        })),
+        photoTags: [...photoTags.values()].map((r) => ({ ...r, tags: [...r.tags] })),
+        collectionItems: collectionItems.map((i) => ({ ...i })),
       };
+    },
+    addCollectionItem(item) {
+      collectionItems.push({ ...item });
     },
     writeUnsourcedFact(postingId, col, value) {
       const p = postings.get(postingId);
@@ -1964,6 +2487,8 @@ export function createMemoryRepository(
             ? [...p.photos]
             : (postingMeta.get(id)?.photos ?? []),
         raw: structuredClone(p.raw ?? null),
+        // As in Supabase: a sighting without ad text keeps the stored text.
+        description: p.description ?? postingMeta.get(id)?.description ?? null,
       });
       if (priceChanged && p.priceCents !== null)
         priceHistory.push({
@@ -2032,7 +2557,7 @@ export function createMemoryRepository(
       return { postingId: id, priceChanged };
     },
 
-    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts, recheckCounts }) {
+    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts, recheckCounts, descriptions }) {
       // Map order is insertion order, i.e. first seen first.
       const out: PostingWithoutPhotos[] = [];
       for (const p of postings.values()) {
@@ -2045,7 +2570,9 @@ export function createMemoryRepository(
           (unitsSince &&
             (units.get(p.unitId)?.firstSeenAt ?? 0) < unitsSince.getTime()) ||
           p.checks.goneAt !== null ||
-          (recheckCounts
+          (descriptions
+            ? meta.description !== null
+            : recheckCounts
             ? !countsMayBeWrong(p.beds, p.baths) || p.checks.countsCheckedAt !== null
             : missingFacts
               ? p.factsSource.beds !== undefined || p.checks.factsCheckedAt !== null
@@ -2064,6 +2591,117 @@ export function createMemoryRepository(
         });
       }
       return out;
+    },
+
+    async setPostingDescription(postingId, description) {
+      const meta = postingMeta.get(postingId);
+      if (!meta) throw new Error(`unknown posting ${postingId}`);
+      meta.description = description;
+    },
+
+    async unitsNeedingEmbeddings({ model, textModel = model, fixtures = false }) {
+      return [...units.values()]
+        .filter((u) => fixtureUnits.has(u.id) === fixtures && unitKindOf(u.id) !== "not_housing")
+        .map((u) => ({
+          unitId: u.id,
+          postings: [...postings.values()]
+            .filter((p) => p.unitId === u.id)
+            .map((p) => {
+              const meta = postingMeta.get(p.id)!;
+              return {
+                id: p.id,
+                title: meta.title,
+                description: meta.description,
+                photos: [...meta.photos],
+                photoHash: p.photoHash === null ? null : BigInt.asIntN(64, p.photoHash).toString(),
+                lastSeenAt: new Date(p.lastSeenAt).toISOString(),
+              };
+            }),
+          embeddedPhotos: [
+            ...new Set(
+              [...postings.values()].filter((p) => p.unitId === u.id).flatMap((p) => postingMeta.get(p.id)!.photos),
+            ),
+          ].filter((url) => photoEmbeddings.get(url)?.model === model),
+          ownPhotos: [...photoEmbeddings]
+            .filter(([, r]) => r.unitId === u.id && r.model === model)
+            .map(([url]) => url),
+          textHash: (() => {
+            const t = textEmbeddings.get(u.id);
+            return t && t.model === textModel ? t.sourceHash : null;
+          })(),
+        }));
+    },
+
+    async untaggedPhotos({ limit, searches }) {
+      const ids = new Set(searches.map((x) => x.id));
+      const owners = new Set(searches.map((x) => x.ownerId).filter(Boolean));
+      const unit = (unitId: string): TagUnit => {
+        const r = reviews
+          .filter((x) => x.unitId === unitId && owners.has(x.userId))
+          .sort((a, b) => a.decidedAt.getTime() - b.decidedAt.getTime())
+          .at(-1);
+        return {
+          unitId,
+          review: r?.decision ?? null,
+          postings: [...postings.values()]
+            .filter((p) => p.unitId === unitId)
+            .map((p) => ({
+              photos: [...postingMeta.get(p.id)!.photos],
+              photoHash: p.photoHash === null ? null : BigInt.asIntN(64, p.photoHash).toString(),
+              lastSeenAt: new Date(p.lastSeenAt).toISOString(),
+            })),
+        };
+      };
+      const ready = collectionItems.filter((i) => (i.status ?? "ready") === "ready");
+      return orderTagPhotos({
+        images: ready.flatMap<TagImage>((i, n) => {
+          const ownerUserId = i.ownerUserId ?? "owner";
+          if (i.imagePath && !uploadPathOwned(i.imagePath, ownerUserId, i.collectionId ?? "collection")) {
+            i.status = "failed";
+            i.error = PATH_NOT_OWNED;
+            return [];
+          }
+          if (i.imagePath) return [{ key: storagePhotoKey(i.imagePath), source: { imagePath: i.imagePath }, ownerUserId }];
+          if (i.imageUrl) return [{ key: collectionItemKey(i.id ?? `item-${n}`), source: { url: i.imageUrl }, ownerUserId }];
+          return [];
+        }),
+        collectionUnits: ready.flatMap((i) => (i.unitId ? [unit(i.unitId)] : [])),
+        // Newest match first, as in Supabase (insertion order stands in for last_matched_at).
+        searchUnits: [...matches.values()]
+          .filter((m) => ids.has(m.searchId))
+          .reverse()
+          .map((m) => unit(m.unitId)),
+        embedded: new Set(photoEmbeddings.keys()),
+        tagged: new Set(photoTags.keys()),
+        limit,
+      }).map((p) => ({
+        photoUrl: p.photoUrl,
+        fetchUrl: "url" in p.source ? p.source.url : `memory-signed://${STYLE_REFERENCES_BUCKET}/${p.source.imagePath}`,
+        ownerUserId: p.ownerUserId,
+      }));
+    },
+
+    async upsertPhotoTags(rows) {
+      for (const r of rows) photoTags.set(r.photoUrl, { ...r, tags: [...r.tags] });
+    },
+
+    async upsertPhotoEmbeddings(rows) {
+      for (const { photoUrl, ...r } of rows)
+        photoEmbeddings.set(photoUrl, { ...r, embedding: Float32Array.from(r.embedding) });
+    },
+
+    async upsertTextEmbedding(row) {
+      textEmbeddings.set(row.unitId, { ...row, embedding: Float32Array.from(row.embedding) });
+    },
+
+    async prunePhotoEmbeddings(unitId, keep) {
+      let n = 0;
+      for (const [url, r] of photoEmbeddings)
+        if (r.unitId === unitId && !keep.includes(url)) {
+          photoEmbeddings.delete(url);
+          n++;
+        }
+      return n;
     },
 
     async setPostingPhotos(postingId, photos) {
@@ -2437,6 +3075,9 @@ export function createMemoryRepository(
 
       units.delete(dropId);
       fixtureUnits.delete(dropId);
+      // As the foreign keys cascade: the dropped unit's vectors go with it.
+      for (const [url, r] of photoEmbeddings) if (r.unitId === dropId) photoEmbeddings.delete(url);
+      textEmbeddings.delete(dropId);
       const before = fpFields(k);
       // Fill, never overwrite. A unit number belongs with its street; a hash with its photo.
       const streetsAgree =

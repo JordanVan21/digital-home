@@ -1,1 +1,1 @@
-{"name":"@house/listings","version":"0.1.0","private":true,"type":"module","exports":"./src/index.ts","dependencies":{"@house/contracts":"workspace:*"}}
+{"name":"@house/listings","version":"0.1.0","private":true,"type":"module","exports":"./src/index.ts","dependencies":{"@house/contracts":"workspace:*","zod":"^3.25.76"}}

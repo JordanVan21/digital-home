@@ -257,6 +257,98 @@ try {
     check('place: paging by 2 returns every unit once in order', seen.join() === 'g4,g3,g5,g1,g2,g6', seen.join())
   }
 
+  // Rule filters (AGE-52): sources (any ad from a chosen site), cities (any of, case-insensitive),
+  // min beds/baths/sqft (unknown passes) and has photos (same test as the photos-first sort).
+  // They AND together and with the search's own criteria; null or empty means no filter.
+  const { data: s6, error: s6e } = await a.c.from('listing_searches').insert({
+    label: tag + '-6', center_lat: 47.6, center_lon: -122.3, radius_miles: 10, max_rent_cents: 300000, active: false,
+  }).select('id').single()
+  if (s6e) throw new Error(s6e.message)
+  const mkf = (n, ago, city, beds, baths, sqft, photo) => ({
+    fingerprint: `${tag}-${n}`, street: `${n} Fixture St`, price_cents: 100000, is_fixture: true, city, beds, baths, sqft,
+    primary_photo: photo, first_seen_at: new Date(Date.now() - ago * 3600e3).toISOString(),
+  })
+  const { data: us6, error: e9 } = await admin.from('listing_units').insert([
+    mkf('f1', 1, 'San Jose', 2, 1, 900, 'https://example.com/f1.jpg'),
+    mkf('f2', 2, 'Fremont', 1, 1, 600, null),
+    mkf('f3', 3, 'fremont', null, null, null, null), // photo on an ad; counts unknown
+    mkf('f4', 4, null, 3, 2, 1400, null), // building place match counts as photos
+    mkf('f5', 5, 'Newark', 0, 1, 400, null),
+    mkf('f6', 6, 'Oakland', 2, 2, 2000, 'https://example.com/f6.jpg'), // over max rent below
+  ]).select('id, fingerprint')
+  if (e9) throw new Error(e9.message)
+  unitIds.push(...us6.map((u) => u.id))
+  const fid = (n) => us6.find((u) => u.fingerprint === `${tag}-${n}`).id
+  await admin.from('listing_units').update({ price_cents: 400000 }).eq('id', fid('f6'))
+  const ad = (n, i, source, photos) => ({
+    unit_id: fid(n), source, source_listing_id: `${tag}-${n}-${i}`, url: `https://example.com/${n}/${i}`,
+    title: n, price_cents: 100000, photos, flags: [],
+  })
+  const { error: pe6 } = await admin.from('listing_postings').insert([
+    ad('f1', 1, 'craigslist', []),
+    ad('f2', 1, 'zillow', []),
+    ad('f3', 1, 'craigslist', ['f3.jpg']), ad('f3', 2, 'apartments_com', []),
+    ad('f4', 1, 'zillow', []),
+    ad('f5', 1, 'apartments_com', []),
+    ad('f6', 1, 'craigslist', []),
+  ])
+  if (pe6) throw new Error(pe6.message)
+  const { error: pm6 } = await admin.from('listing_place_matches').insert({
+    unit_id: fid('f4'), status: 'matched', place_id: `${tag}-place-f4`, matched_by: 'address', place_kind: 'building',
+    confidence: 0.9, distance_m: 10,
+  })
+  if (pm6) throw new Error(pm6.message)
+  await admin.from('search_matches').insert(us6.map((u) => ({ search_id: s6.id, unit_id: u.id })))
+  const call6 = (args = {}) => a.c.rpc('my_listing_units', { p_search_id: s6.id, p_decision: 'all', ...args })
+  const expect6 = async (name, args, want) => {
+    const res = await call6(args)
+    check(`filters: ${name}`, !res.error && names(res).join() === want && (want === '' || Number(res.data[0].total_count) === want.split(',').length),
+      res.error?.message ?? `${names(res).join()} total ${res.data?.[0]?.total_count}`)
+  }
+  await expect6('none (photos first; over-rent f6 hidden)', {}, 'f1,f3,f4,f2,f5')
+  await expect6('empty arrays and false are no filter', { p_sources: [], p_cities: [], p_has_photos: false }, 'f1,f3,f4,f2,f5')
+  await expect6('source zillow', { p_sources: ['zillow'] }, 'f4,f2')
+  await expect6('source apartments_com matches a unit with any such ad', { p_sources: ['apartments_com'] }, 'f3,f5')
+  await expect6('sources craigslist+zillow', { p_sources: ['craigslist', 'zillow'] }, 'f1,f3,f4,f2')
+  await expect6('cities case-insensitive; unknown city excluded', { p_cities: ['FREMONT'] }, 'f3,f2')
+  await expect6('cities any of', { p_cities: ['San Jose', 'Newark'] }, 'f1,f5')
+  await expect6('min beds 2 (unknown passes)', { p_min_beds: 2 }, 'f1,f3,f4')
+  await expect6('min baths 2 (unknown passes)', { p_min_baths: 2 }, 'f3,f4')
+  await expect6('min sqft 800 (unknown passes)', { p_min_sqft: 800 }, 'f1,f3,f4')
+  await expect6('has photos (ad photo, unit photo or building match)', { p_has_photos: true }, 'f1,f3,f4')
+  await expect6('combined: craigslist AND min beds 2', { p_sources: ['craigslist'], p_min_beds: 2 }, 'f1,f3')
+  await expect6('combined: craigslist AND min beds 2 AND San Jose', { p_sources: ['craigslist'], p_min_beds: 2, p_cities: ['san jose'] }, 'f1')
+  await expect6('combined: zillow AND has photos', { p_sources: ['zillow'], p_has_photos: true }, 'f4')
+  await expect6('combined: nothing matches', { p_sources: ['zillow'], p_cities: ['Newark'] }, '')
+  await expect6('legacy p_city still works', { p_city: 'fremont' }, 'f3,f2')
+  await expect6('p_city ANDs with p_sources', { p_city: 'fremont', p_sources: ['zillow'] }, 'f2')
+  for (const lim of [1, 2]) {
+    const seen = []
+    let cur = {}
+    for (let i = 0; i < 10; i++) {
+      const pg = await call6({ p_limit: lim, p_sources: ['zillow', 'apartments_com'], ...cur })
+      if (pg.error) throw new Error(pg.error.message)
+      if (!pg.data.length) break
+      seen.push(...names(pg))
+      const l = pg.data[pg.data.length - 1]
+      cur = { p_after_sort: l.sort_key, p_after_id: l.id }
+    }
+    check(`filters: paging by ${lim} across the photos boundary returns each unit once`, seen.join() === 'f3,f4,f2,f5', seen.join())
+  }
+
+  // Filter options: the sites and cities present in the deck (search criteria applied).
+  const opt6 = await a.c.rpc('my_listing_filter_options', { p_search_id: s6.id })
+  check('options: rpc succeeds', !opt6.error, opt6.error?.message)
+  const optOf = (facet) => (opt6.data ?? []).filter((o) => o.facet === facet).map((o) => o.value).sort()
+  check('options: sources present', optOf('source').join() === 'apartments_com,craigslist,zillow', optOf('source').join())
+  check('options: cities present, one per spelling, none for unknown or over-rent', optOf('city').map((c) => c.toLowerCase()).sort().join() === 'fremont,newark,san jose', optOf('city').join())
+  const fremont = (opt6.data ?? []).find((o) => o.facet === 'city' && o.value.toLowerCase() === 'fremont')
+  check('options: city count merges spellings', Number(fremont?.units) === 2, JSON.stringify(fremont))
+  const optB = await b.c.rpc('my_listing_filter_options', { p_search_id: s6.id })
+  check("options: another user's search gives nothing", !optB.error && optB.data.length === 0, optB.error?.message)
+  const optAnon = await createClient(SUPABASE_URL, SUPABASE_ANON_KEY, opt).rpc('my_listing_filter_options', { p_search_id: s6.id })
+  check('options: anon cannot execute', !!optAnon.error, 'unexpected success')
+
   r = await call(b, {})
   check("another user's search returns nothing", !r.error && r.data.length === 0, r.error?.message)
   r = await call(b, { p_decision: 'like' })

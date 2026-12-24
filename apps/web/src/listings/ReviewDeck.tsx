@@ -22,6 +22,7 @@ import {
   type Cursor,
   type RunSummary as Run,
   type UnitCard,
+  type UnitFilters,
 } from "./data";
 import {
   flagChips,
@@ -339,6 +340,8 @@ export function ReviewDeck({
   active,
   likedCount,
   includeRooms = false,
+  filters,
+  onClearFilters,
   runs,
   runsFailed,
   reloadRuns,
@@ -357,6 +360,9 @@ export function ReviewDeck({
   likedCount: number | null;
   /** Also deal rooms in shared homes (AGE-27); changing it reloads the deck from the start. */
   includeRooms?: boolean;
+  /** Rule filters (AGE-52), as listUnits takes them; changing them reloads the deck from the start. */
+  filters?: Partial<UnitFilters>;
+  onClearFilters?: () => void;
   runs: Run[] | null;
   runsFailed: boolean;
   reloadRuns: () => void;
@@ -367,6 +373,9 @@ export function ReviewDeck({
   onSeeShortlist: () => void;
   ref?: Ref<DeckHandle>;
 }) {
+  // Everything but the decision that listUnits is asked for, as one stable value for deps.
+  const extraKey = JSON.stringify({ ...(includeRooms ? { includeRooms } : {}), ...filters });
+  const filtered = Object.keys(filters ?? {}).length > 0;
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [error, setError] = useState("");
   const [queue, setQueueState] = useState<UnitCard[]>([]);
@@ -421,14 +430,14 @@ export function ReviewDeck({
       if (!isIdle()) return;
       const g = gen.current;
       const snap = snapshot();
-      listUnits(searchId, { decision: "unreviewed", ...(includeRooms ? { includeRooms } : {}) }, { limit: 1 })
+      listUnits(searchId, { decision: "unreviewed", ...JSON.parse(extraKey) }, { limit: 1 })
         .then((p) => {
           if (g === gen.current && isIdle()) applyTotal(p.total, snap);
           else if (g === gen.current) requestSync();
         })
         .catch(() => undefined);
     }, 500);
-  }, [searchId, includeRooms]);
+  }, [searchId, extraKey]);
   useEffect(() => onIdle(requestSync), [requestSync]);
   useEffect(
     () => () => {
@@ -475,7 +484,7 @@ export function ReviewDeck({
     try {
       const page = await listUnits(
         searchId,
-        { decision: "unreviewed", ...(includeRooms ? { includeRooms } : {}) },
+        { decision: "unreviewed", ...JSON.parse(extraKey) },
         { limit: PAGE },
       );
       if (g !== gen.current) return;
@@ -495,7 +504,7 @@ export function ReviewDeck({
     } finally {
       if (g === gen.current) fetching.current = false;
     }
-  }, [searchId, includeRooms]);
+  }, [searchId, extraKey]);
   useEffect(() => {
     void first();
   }, [first]);
@@ -510,7 +519,7 @@ export function ReviewDeck({
       try {
         const page = await listUnits(
           searchId,
-          { decision: "unreviewed", ...(includeRooms ? { includeRooms } : {}) },
+          { decision: "unreviewed", ...JSON.parse(extraKey) },
           { limit: PAGE, cursor },
         );
         if (g !== gen.current) return;
@@ -541,7 +550,7 @@ export function ReviewDeck({
         }
       }
     },
-    [cursor, searchId, includeRooms],
+    [cursor, searchId, extraKey],
   );
   useEffect(() => {
     if (status === "ready" && queue.length <= REFILL_AT && cursor && !moreFailed)
@@ -568,13 +577,13 @@ export function ReviewDeck({
     }
     let live = true;
     setProbe("pending");
-    listUnits(searchId, { decision: "all", ...(includeRooms ? { includeRooms } : {}) }, { limit: 1 })
+    listUnits(searchId, { decision: "all", ...JSON.parse(extraKey) }, { limit: 1 })
       .then((p) => live && setProbe(p.total > 0 ? "some" : "none"))
       .catch(() => live && setProbe("some"));
     return () => {
       live = false;
     };
-  }, [empty, searchId, includeRooms]);
+  }, [empty, searchId, extraKey]);
 
   useEffect(() => {
     if (!leaving) return;
@@ -751,6 +760,14 @@ export function ReviewDeck({
     if (cursor || loadingMore) return <DeckSkeleton />;
     if (probe === null || probe === "pending") return <DeckSkeleton />;
     const now = new Date();
+    if (probe === "none" && filtered)
+      return (
+        <EmptyPanel title="No apartments match these filters.">
+          <button className="glass-button pill-button" onClick={onClearFilters}>
+            Clear filters
+          </button>
+        </EmptyPanel>
+      );
     if (probe === "none")
       return (
         <EmptyPanel title="No apartments yet">
@@ -767,7 +784,13 @@ export function ReviewDeck({
             ? `You've been through every apartment. New ones arrive after the next daily check, ${nextCheck(now)}.`
             : "You've been through every apartment. New ones appear after the next check."}
         </p>
+        {filtered && <p className="muted">Only apartments that match your filters were shown.</p>}
         <div className="caught-actions">
+          {filtered && (
+            <button className="glass-button pill-button" onClick={onClearFilters}>
+              Clear filters
+            </button>
+          )}
           <button className="glass-button pill-button" onClick={onSeeShortlist}>
             See shortlist{likedCount === null ? "" : ` (${likedCount})`}
           </button>

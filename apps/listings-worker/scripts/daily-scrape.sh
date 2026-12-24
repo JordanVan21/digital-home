@@ -9,9 +9,15 @@
 #      and records a `skipped` run for any source with no file, a failed ingest, or a
 #      challenge. A source is never silent.
 #      On other days steps 2 and 3 are left out: nothing is recorded for those sources.
-#   4. pnpm listings places-match --limit 200: Google place ids for new apartment units
+#   4. pnpm listings embed --limit 400 --deadline-minutes 150: vibe-search photo and ad-text vectors for units
+#      that miss them (AGE-50), every run, at most 400 units. Only on AC power; a failure
+#      is logged and never fails the scrape.
+#   5. pnpm listings tag-photos: Codex photo tags for vibe search (AGE-51) on the executive's
+#      ChatGPT plan, stopping once half the 5-hour window is used or the weekly one rose
+#      7 points. Only on AC power; a failure (limit, no login) is logged and never fails the scrape.
+#   6. pnpm listings places-match --limit 200: Google place ids for new apartment units
 #      (AGE-47), every run, at most 200 units searched (retries aside).
-#   daily-scrape.sh --ingest-only    steps 3 and 4 alone (after an interactive /scrape-listings)
+#   daily-scrape.sh --ingest-only    steps 3 to 6 alone (after an interactive /scrape-listings)
 #   daily-scrape.sh --chrome-now     every step, whatever the day (a manual run)
 # Exit code is non-zero if anything failed (2 for an unknown argument).
 set -euo pipefail
@@ -319,7 +325,28 @@ for src in ${SOURCES[@]+"${SOURCES[@]}"}; do
   fi
 done
 
-# 4. Google place ids for new apartment units (AGE-47); idempotent, capped per day.
+# 4. Vibe-search vectors (AGE-50); idempotent, capped per day. It runs the model on the
+# CPU for minutes, so not on battery (`caffeinate -s` keeps the Mac awake only on AC).
+# Best effort: a failure is logged and does not change the exit code.
+on_battery() { # pmset's first line: "Now drawing from 'Battery Power'" (no pmset: assume AC)
+  case "$(pmset -g ps 2>/dev/null | head -n 1 || true)" in *"Battery Power"*) return 0 ;; esac
+  return 1
+}
+if on_battery; then
+  stamp "embed skipped: on battery power"
+elif pnpm listings embed --limit 400 --deadline-minutes 150; then :; else
+  stamp "embed failed (exit $?); continuing"
+fi
+
+# 5. Codex photo tags (AGE-51); idempotent, capped by Codex usage. It downloads photos
+# and runs Codex for up to two hours, so not on battery either. Best effort, as embed.
+if on_battery; then
+  stamp "tag-photos skipped: on battery power"
+elif pnpm listings tag-photos; then :; else
+  stamp "tag-photos failed (exit $?); continuing"
+fi
+
+# 6. Google place ids for new apartment units (AGE-47); idempotent, capped per day.
 if pnpm listings places-match --limit 200; then :; else
   stamp "places-match failed (exit $?)"
   failed=1

@@ -259,6 +259,20 @@ describe("parseDetailPage", () => {
     expect(out.title).toBe("Swimming Pool");
   });
 
+  // AGE-50: the ad's body, as plain text for vibe search.
+  it("returns the #postingbody text without the QR line, whitespace collapsed, capped", () => {
+    const d = parseDetailPage(detailHtml, base).description!;
+    expect(d.startsWith("5000 Owens Dr, Pleasanton, CA 94588 Meet Hacienda Commons, your fresh, new address")).toBe(true);
+    expect(d).toContain("Amenities Include: Energy Efficient Appliances High-Speed Internet Access Walk In Closets");
+    expect(d).toContain("1 & 2 bedroom apartment home");
+    expect(d.endsWith("for the most up-to-date information!")).toBe(true);
+    expect(d).not.toMatch(/QR Code Link/);
+    expect(d).not.toMatch(/show contact info/);
+    expect(d).not.toMatch(/\s{2}|\n/);
+    const long = detailHtml.replaceAll("Meet Hacienda Commons", "word ".repeat(1200));
+    expect([...parseDetailPage(long, base).description!]).toHaveLength(4000);
+  });
+
   it("returns the base unchanged for an empty page", () => {
     expect(parseDetailPage("<html></html>", base)).toEqual(base);
   });

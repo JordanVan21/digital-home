@@ -13,7 +13,6 @@ import {
   sourceLabel,
 } from "./format";
 import { makeCard } from "./testCards";
-import { CITY_OPTIONS } from "./cities";
 
 // 10:00 Pacific on Dec 22, 2026.
 const now = new Date("2026-12-22T18:00:00Z");
@@ -119,11 +118,5 @@ describe("sources, dates and search labels", () => {
     };
     expect(searchPillLabel(s)).toBe("Fremont · 25 mi · under $3,000");
     expect(searchLabel(s)).toBe("Fremont 25 mi under $3,000");
-  });
-  it("lists Any city, then San Jose, then the rest alphabetically", () => {
-    expect(CITY_OPTIONS.slice(0, 3)).toEqual(["Any city", "San Jose", "Campbell"]);
-    const rest = CITY_OPTIONS.slice(2);
-    expect(rest).toEqual([...rest].sort());
-    expect(rest).toHaveLength(20);
   });
 });

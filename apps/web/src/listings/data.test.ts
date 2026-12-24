@@ -33,6 +33,7 @@ vi.mock("../state/cloud", () => ({
 
 import {
   latestRuns,
+  listFilterOptions,
   listMySearches,
   listUnits,
   saveSearch,
@@ -111,6 +112,35 @@ describe("listUnits", () => {
     expect(h.rpc.mock.calls[0][1]).toMatchObject({ p_include_rooms: true });
     expect(units.map((u) => u.kind)).toEqual(["room", "apartment"]);
     expect(units[0]!.title).toBe("Nice");
+  });
+
+  it("passes rule filters (AGE-52): sites, cities, minimums and has photos", async () => {
+    h.rpc.mockResolvedValue({ data: [], error: null });
+    await listUnits("s1", {
+      decision: "all",
+      sources: ["zillow", "craigslist"],
+      cities: [" San Jose ", "", "Fremont"],
+      minBeds: 2,
+      minBaths: 1.5,
+      minSqft: 750,
+      hasPhotos: true,
+    });
+    expect(h.rpc.mock.calls[0][1]).toMatchObject({
+      p_sources: ["zillow", "craigslist"],
+      p_cities: ["San Jose", "Fremont"],
+      p_min_beds: 2,
+      p_min_baths: 1.5,
+      p_min_sqft: 750,
+      p_has_photos: true,
+    });
+  });
+
+  it("leaves rule filters out when they are empty", async () => {
+    h.rpc.mockResolvedValue({ data: [], error: null });
+    await listUnits("s1", { decision: "all", sources: [], cities: [" "], hasPhotos: false });
+    const args = h.rpc.mock.calls[0][1] as Record<string, unknown>;
+    for (const k of ["p_sources", "p_cities", "p_min_beds", "p_min_baths", "p_min_sqft", "p_has_photos"])
+      expect(args).not.toHaveProperty(k);
   });
 
   it("defaults paging and nulls missing filters", async () => {
@@ -321,5 +351,31 @@ describe("searches", () => {
       "listing_searches.update",
       "listing_searches.eq",
     ]);
+  });
+});
+
+describe("listFilterOptions", () => {
+  it("returns the sites (in site order) and cities (A to Z) in the deck", async () => {
+    h.rpc.mockResolvedValue({
+      data: [
+        { facet: "city", value: "San Jose", units: 9 },
+        { facet: "source", value: "zillow", units: 3 },
+        { facet: "city", value: "Fremont", units: 4 },
+        { facet: "source", value: "craigslist", units: 8 },
+        { facet: "source", value: "somewhere_else", units: 1 },
+      ],
+      error: null,
+    });
+    const out = await listFilterOptions("s1", true);
+    expect(h.rpc).toHaveBeenCalledWith("my_listing_filter_options", {
+      p_search_id: "s1",
+      p_include_rooms: true,
+    });
+    expect(out).toEqual({ sources: ["craigslist", "zillow"], cities: ["Fremont", "San Jose"] });
+  });
+
+  it("throws the RPC error", async () => {
+    h.rpc.mockResolvedValue({ data: null, error: { message: "boom" } });
+    await expect(listFilterOptions("s1", false)).rejects.toThrow("boom");
   });
 });

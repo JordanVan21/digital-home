@@ -409,7 +409,7 @@ After a decision made with a button, focus stays on that button (now for the nex
 ### 7.6 Shortlist
 - **Data:** liked grid via `listUnits(searchId, {decision:"like", city, maxPriceCents, maxMiles}, {limit:50, cursor})`, newest Like first. It loads the next page when a sentinel 600px above the end becomes visible (IntersectionObserver).
 - **Filters:**
-  - **City** select: "Any city", then **San Jose** first, then a divider, then in alphabetical order: Campbell, Cupertino, Fremont, Hayward, Los Gatos, Milpitas, Mountain View, Newark, Palo Alto, Pleasanton, San Leandro, Santa Clara, Sunnyvale, Union City.
+  - **City:** replaced by the Cities filter in the shared filter panel (§13, AGE-52).
   - **Max rent:** Any, $2,000, $2,250, $2,500, $2,750, $3,000.
   - **Within:** Any distance, 5 mi, 10 mi, 15 mi, 20 mi, 25 mi.
   - Changing a filter resets the cursor and reloads (debounce: none for selects). Filters live in component state only (not the URL) and reset on reload.
@@ -536,3 +536,16 @@ Also touched: `main.tsx` (route), `components/TopBar.tsx` (Listings entry, phone
 - **No coordinates:** a quiet inset row, pin icon + "Location not listed · San Jose" (city omitted when unknown). No map and no tiles are requested; no pin is ever invented.
 - **Lazy:** Leaflet is imported and the map built only when the element is within 100 px of the viewport (IntersectionObserver). The deck renders only the current card, so it builds one map at a time; the shortlist builds maps as cards scroll in.
 - **"Approximate":** not shown. The geocoder does not record how precise a location was (see report), so there is nothing true to label with.
+
+## 13. Addendum: rule filters (AGE-52)
+
+- **Filters button:** a 40 px `.glass-inset` pill, `ListFilter` icon + "Filters", with a small dark count badge when filters are set ("Filters, 3 set" to screen readers; one per kind of filter, so two sites count once). `aria-expanded` / `aria-controls` point at the panel. On Review it sits left of "Include rooms" above the deck; on Shortlist it is the first pill of the filter row (it replaces the fixed City select). 36 px at ≤760 px.
+- **Panel:** inline under that row (not a popover), `.glass`, radius 18 px, full content width, the same at 390 px (no sideways page scroll). Opening it on one tab opens it on the other. Sections, top to bottom:
+  - **Sites:** toggle chips (`aria-pressed`) for the sites present in this search's apartments only: "Craigslist", "Zillow", "Apartments.com" ("Test data" for fixtures). An apartment passes if **any** of its ads is from a chosen site.
+  - **Cities:** toggle chips for the cities present in this search's apartments (A to Z, spellings merged). Any of the chosen cities. An apartment with no city is hidden while a city is chosen. A remembered city that is no longer present stays shown (pressed) so it can be turned off.
+  - **At least:** Beds (Any, 1+ … 4+ bd), Baths (Any, 1+, 1.5+, 2+, 3+ ba), Size (Any, 500+ … 1,500+ sq ft); note "Apartments whose ad doesn't say are kept."
+  - Footer: **Has photos** switch (its own photos, or a building's Google photos, the same rule as photos-first ordering) and **Clear filters** (dimmed when nothing is set).
+  - Chosen chips use the dark contrast fill; never blue, never the Like colour.
+- **States:** sites and cities load when the panel first opens ("Loading…" in each section); on failure one line "Couldn't load the sites and cities." + Try again. Minimums and Has photos work regardless.
+- **Behaviour:** all filters AND together and with the search. They apply on the server before anything else and reload the deck and the shortlist from the start, like Include rooms. They are shared by Review and Shortlist and remembered in this browser per account (`localStorage`, `listings.filters.<user id>`; damaged values are ignored and storage errors mean it just isn't remembered). The Shortlist tab's liked count stays unfiltered; the shortlist count reads "2 of 18 liked" while filters are set.
+- **Empty:** Review with nothing matching: "No apartments match these filters." [ Clear filters ]. Caught up while filtered: the usual panel plus "Only apartments that match your filters were shown." and a Clear filters button. The shortlist's "Clear filters" clears its own selects and the panel.

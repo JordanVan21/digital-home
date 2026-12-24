@@ -4,6 +4,7 @@ import {
   type RawListing,
   type SearchCriteria,
 } from "@house/contracts";
+import { cleanDescription } from "@house/listings";
 import { politeFetch } from "../http.js";
 import { DetailError, type SourceAdapter, type SourceGap } from "./types.js";
 
@@ -328,6 +329,19 @@ function readImages(html: string): string[] {
   }
 }
 
+/**
+ * The ad's body (`#postingbody`) as plain text (AGE-50): without the print-only "QR Code
+ * Link to This Post" block and the "show contact info" link, block elements kept apart,
+ * whitespace collapsed, at most 4,000 characters. Null when the page has no body.
+ */
+function postingBody(root: HTMLElement): string | null {
+  const body = root.querySelector("#postingbody");
+  if (!body) return null;
+  for (const el of body.querySelectorAll(".print-information, .print-qrcode-container, a.show-contact")) el.remove();
+  // structuredText breaks lines at block elements and <br>; `.text` would glue "94588Meet".
+  return cleanDescription(body.structuredText);
+}
+
 export function parseDetailPage(html: string, base: RawListing): RawListing {
   const root = parse(html);
   const out: RawListing = { ...base };
@@ -343,6 +357,9 @@ export function parseDetailPage(html: string, base: RawListing): RawListing {
 
   const photos = readImages(html);
   if (photos.length > 0) out.photos = photos;
+
+  const description = postingBody(root);
+  if (description !== null) out.description = description;
 
   const housing = text(root.querySelector("span.housing"));
   const sq =

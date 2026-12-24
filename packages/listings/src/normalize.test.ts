@@ -63,6 +63,15 @@ describe("normalizeRaw", () => {
   });
 });
 
+describe("description (AGE-50)", () => {
+  it("keeps the ad text collapsed and capped, and leaves it out when there is none", () => {
+    expect(normalizeRaw(raw({ description: "  Bright\n\n unit " })).description).toBe("Bright unit");
+    expect([...normalizeRaw(raw({ description: "x".repeat(4100) })).description!]).toHaveLength(4000);
+    expect(normalizeRaw(raw()).description).toBeUndefined();
+    expect(normalizeRaw(raw({ description: "  " })).description).toBeUndefined();
+  });
+});
+
 describe("titleDerived (AGE-24)", () => {
   it("names the counts read from the title, not from structured data", () => {
     const t = normalizeRaw(raw({ title: "Sunny 2 BR 1 BA", beds: null, baths: 3 }));

@@ -133,6 +133,20 @@ describe("Claude-in-Chrome inbox fixtures", () => {
     expect(a1.flags).toContain("price_from");
   });
 
+  it("a card's description text is stored with its posting; null means none (AGE-50)", async () => {
+    const { repo, ingest, files } = setup();
+    const [first, second, ...rest] = ZILLOW as Record<string, unknown>[];
+    files["zillow.json"] = [
+      { ...first, description: "  Renovated kitchen,\n in-unit laundry. " },
+      { ...second, description: null },
+      ...rest,
+    ];
+    await ingest("zillow");
+    const byId = new Map(repo.inspect().postings.map((p) => [p.sourceListingId, p.description]));
+    expect(byId.get(String(first!.sourceListingId))).toBe("Renovated kitchen, in-unit laundry.");
+    expect(byId.get(String(second!.sourceListingId))).toBeNull();
+  });
+
   it("a file ingest marks stale only when the scrape was complete", async () => {
     const partial = setup();
     expect((await partial.ingest("zillow")).rows[0]!.status).toBe("ok");

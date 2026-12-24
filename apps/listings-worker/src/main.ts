@@ -11,6 +11,9 @@
 //   pnpm listings classify [--dry-run]                            office/land/parking/room ads out of the apartments (AGE-27)
 //   pnpm listings split [--dry-run] [--exclude-file <path>]                               split units holding unrelated ads (AGE-23)
 //   pnpm listings places-match [--limit N] [--dry-run] [--refresh-days 30] [--audit]       Google place id per apartment unit (AGE-47)
+//   pnpm listings backfill-details --descriptions [--dry-run] [--limit N]                  ad text of postings that have none (AGE-50)
+//   pnpm listings embed [--limit N] [--deadline-minutes N]                                  photo/text vectors for vibe search (AGE-50)
+//   pnpm listings tag-photos [--max-batches N] [--deadline-minutes N]                        Codex photo tags for vibe search (AGE-51)
 // Runs on the Mac with the service-role key (never in a client). See README.md.
 // Exit codes: 0 ok; 1 a run was recorded as failed; 2 usage error (nothing recorded);
 // 3 crashed or hit the hard deadline (a run may not have been recorded).
@@ -28,7 +31,11 @@ import { acquireSourceLock } from "./lock";
 import { stamp, trimLog } from "./logs";
 import { readInputFile } from "./inputFile";
 import { hashPhotoUrl } from "./photoHash";
+import { EMBED_DEADLINE_MINUTES, parseEmbedArgs } from "./embedJob";
+import { runEmbed } from "./embedMain";
 import { runPlacesMatch } from "./placesMain";
+import { TAG_DEADLINE_MINUTES, parseTagArgs } from "./tagJob";
+import { runTagPhotos } from "./tagMain";
 import { createSupabaseRepository } from "./repository";
 import { UsageError, execute, formatTable, parseArgs } from "./run";
 import { scrapeOwnerIdsFromEnv } from "./searchPolicy";
@@ -64,6 +71,50 @@ if (process.argv[2] === "places-match") {
   console.log(stamp(`listings start ${process.argv.slice(2).join(" ")}`));
   try {
     finish((await runPlacesMatch(process.argv.slice(3), process.env)).exitCode);
+  } catch (err) {
+    console.error(stamp(String((err as Error)?.stack ?? err)));
+    finish(3);
+  }
+}
+
+// embed reads only photo hosts (politely) and takes no source lock: its own entry (AGE-50).
+if (process.argv[2] === "embed") {
+  console.log(stamp(`listings start ${process.argv.slice(2).join(" ")}`));
+  // Backstop for a hang the job's own deadline (checked between units) cannot interrupt.
+  let minutes = EMBED_DEADLINE_MINUTES;
+  try {
+    minutes = parseEmbedArgs(process.argv.slice(3)).deadlineMinutes;
+  } catch {
+    // runEmbed reports the usage error
+  }
+  setTimeout(() => {
+    console.error(stamp("hard deadline exceeded; exiting"));
+    finish(3);
+  }, minutes * 60_000 + 5 * 60_000);
+  try {
+    finish((await runEmbed(process.argv.slice(3), process.env)).exitCode);
+  } catch (err) {
+    console.error(stamp(String((err as Error)?.stack ?? err)));
+    finish(3);
+  }
+}
+
+// tag-photos reads only photo hosts (politely) and Codex; no source lock (AGE-51).
+if (process.argv[2] === "tag-photos") {
+  console.log(stamp(`listings start ${process.argv.slice(2).join(" ")}`));
+  // Backstop past the job's own deadline (checked between batches) and one Codex timeout.
+  let minutes = TAG_DEADLINE_MINUTES;
+  try {
+    minutes = parseTagArgs(process.argv.slice(3)).deadlineMinutes;
+  } catch {
+    // runTagPhotos reports the usage error
+  }
+  setTimeout(() => {
+    console.error(stamp("hard deadline exceeded; exiting"));
+    finish(3);
+  }, minutes * 60_000 + 15 * 60_000);
+  try {
+    finish((await runTagPhotos(process.argv.slice(3), process.env)).exitCode);
   } catch (err) {
     console.error(stamp(String((err as Error)?.stack ?? err)));
     finish(3);
