@@ -97,7 +97,7 @@ function plan(unit: EmbedUnit, failures: FailureMemory, counts: EmbedCounts): Pl
     unit,
     missing: keep.filter((u) => !embedded.has(u)).map((url) => ({ url, postingId: owner.get(url)! })),
     keep,
-    prune: unit.embeddedPhotos.some((u) => !keep.includes(u)),
+    prune: unit.ownPhotos.some((u) => !keep.includes(u)),
     text,
     textHash,
     textChanged: text !== "" && textHash !== unit.textHash,
@@ -143,6 +143,8 @@ export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: Embe
 
   let failuresInARow = 0;
   let lastFailure = "";
+  // A photo another unit of this run already stored (rows are keyed by URL).
+  const storedThisRun = new Set<string>();
   for (const p of work) {
     if (clock() >= deadlineAt) {
       counts.stopped = `deadline exceeded after ${opts.deadlineMinutes} min`;
@@ -152,6 +154,7 @@ export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: Embe
     const fetched: { url: string; postingId: string; body: Buffer }[] = [];
     for (const m of p.missing) {
       if (failuresInARow >= MAX_FAILURES_IN_A_ROW) break;
+      if (storedThisRun.has(m.url)) continue;
       try {
         const res = await fetchPhoto(m.url);
         if (res.status === 200 && res.body.length > 0) {
@@ -188,6 +191,7 @@ export async function runEmbedJob(repo: EmbedRepo, model: EmbedModel, opts: Embe
       rows.push({ photoUrl: f.url, postingId: f.postingId, unitId, embedding, model: model.id });
     });
     await repo.upsertPhotoEmbeddings(rows);
+    for (const r of rows) storedThisRun.add(r.photoUrl);
     counts.photos += rows.length;
     if (p.prune) counts.pruned += await repo.prunePhotoEmbeddings(unitId, p.keep);
     if (p.textChanged) {

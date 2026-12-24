@@ -168,6 +168,20 @@ describe("runEmbedJob", () => {
     expect(r2.stopped).toBeUndefined();
   });
 
+  it("a photo two units share is embedded once and never bounces between them", async () => {
+    const repo = createMemoryRepository();
+    // A building's stock photo on two different units' ads (one row per photo URL).
+    await seed(repo, [posting("u1", { photos: [photo("stock"), photo("own1")] })]);
+    await seed(repo, [posting("u2", { photos: [photo("stock"), photo("own2")] })]);
+    const served = { [photo("stock")]: "\x01", [photo("own1")]: "\x01", [photo("own2")]: "\x01" };
+    const fetchPhoto = fakeFetch(served);
+    const first = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto, failures: noFailures() });
+    expect(first).toMatchObject({ units: 2, photos: 3 });
+    expect(fetchPhoto.mock.calls.filter(([u]) => u === photo("stock"))).toHaveLength(1);
+    const again = await runEmbedJob(repo, fakeModel(), { limit: 10, fetchPhoto, failures: noFailures() });
+    expect(again).toMatchObject({ units: 0, photos: 0, pruned: 0 });
+  });
+
   it("caps the units per run, units never embedded first; drops vectors of photos no longer selected", async () => {
     const repo = createMemoryRepository();
     const done = await seed(repo, [posting("done", { photos: [photo("d1")] })]);

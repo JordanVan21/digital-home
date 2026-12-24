@@ -174,8 +174,13 @@ export type EmbedUnit = {
     photoHash: string | null;
     lastSeenAt: string;
   }[];
-  /** Photo URLs already embedded for this unit with the given model. */
+  /**
+   * Photo URLs of this unit's postings already embedded with the given model, by this or
+   * another unit: a row is keyed by photo URL, so a photo two units share is stored once.
+   */
   embeddedPhotos: string[];
+  /** Photo URLs whose row (with the given model) belongs to this unit. */
+  ownPhotos: string[];
   /** `source_hash` of the unit's text embedding with the given model; null when it has none. */
   textHash: string | null;
 };
@@ -906,8 +911,9 @@ export function createSupabaseRepository(
             .range(from, to),
       );
       const out = new Map<string, EmbedUnit>(
-        units.map((u) => [u.id, { unitId: u.id, postings: [], embeddedPhotos: [], textHash: null }]),
+        units.map((u) => [u.id, { unitId: u.id, postings: [], embeddedPhotos: [], ownPhotos: [], textHash: null }]),
       );
+      const byUrl = new Map(photos.filter((r) => r.model === model).map((r) => [r.photo_url, r.unit_id]));
       for (const p of postings)
         out.get(p.unit_id)?.postings.push({
           id: p.id,
@@ -917,7 +923,9 @@ export function createSupabaseRepository(
           photoHash: p.photo_hash,
           lastSeenAt: p.last_seen_at,
         });
-      for (const r of photos) if (r.model === model) out.get(r.unit_id)?.embeddedPhotos.push(r.photo_url);
+      for (const u of out.values())
+        u.embeddedPhotos = [...new Set(u.postings.flatMap((p) => p.photos))].filter((url) => byUrl.has(url));
+      for (const [url, unitId] of byUrl) out.get(unitId)?.ownPhotos.push(url);
       for (const r of texts) {
         const u = out.get(r.unit_id);
         if (u && r.model === model) u.textHash = r.source_hash;
@@ -2326,7 +2334,12 @@ export function createMemoryRepository(
                 lastSeenAt: new Date(p.lastSeenAt).toISOString(),
               };
             }),
-          embeddedPhotos: [...photoEmbeddings]
+          embeddedPhotos: [
+            ...new Set(
+              [...postings.values()].filter((p) => p.unitId === u.id).flatMap((p) => postingMeta.get(p.id)!.photos),
+            ),
+          ].filter((url) => photoEmbeddings.get(url)?.model === model),
+          ownPhotos: [...photoEmbeddings]
             .filter(([, r]) => r.unitId === u.id && r.model === model)
             .map(([url]) => url),
           textHash: (() => {

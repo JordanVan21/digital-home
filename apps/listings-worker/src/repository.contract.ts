@@ -1005,7 +1005,7 @@ export function runRepositoryContract(
         (await h.repo.unitsNeedingEmbeddings({ model, fixtures: true })).find((u) => u.unitId === unitId);
 
       const before = await find("m1");
-      expect(before).toMatchObject({ embeddedPhotos: [], textHash: null });
+      expect(before).toMatchObject({ embeddedPhotos: [], ownPhotos: [], textHash: null });
       expect(before!.postings).toEqual([
         {
           id: postingId,
@@ -1030,13 +1030,21 @@ export function runRepositoryContract(
       await h.repo.upsertTextEmbedding({ unitId, embedding: vec(1), model: "m1", sourceHash: "h2" });
       const after = await find("m1");
       expect([...after!.embeddedPhotos].sort()).toEqual([photo(1), photo(2)]);
+      expect([...after!.ownPhotos].sort()).toEqual([photo(1), photo(2)]);
       expect(after!.textHash).toBe("h2");
       // Another model's vectors do not count.
-      expect(await find("m2")).toMatchObject({ embeddedPhotos: [], textHash: null });
+      expect(await find("m2")).toMatchObject({ embeddedPhotos: [], ownPhotos: [], textHash: null });
+
+      // A photo stored for another unit counts as embedded here, but is not this unit's own.
+      const q = posting({ photos: [photo(2), photo(3)] });
+      const other = await h.repo.createUnit(q, null, null);
+      await h.repo.upsertPosting(other, q);
+      const o = (await h.repo.unitsNeedingEmbeddings({ model: "m1", fixtures: true })).find((u) => u.unitId === other);
+      expect(o).toMatchObject({ embeddedPhotos: [photo(2)], ownPhotos: [] });
 
       expect(await h.repo.prunePhotoEmbeddings(unitId, [photo(2)])).toBe(1);
       expect(await h.repo.prunePhotoEmbeddings(unitId, [photo(2)])).toBe(0);
-      expect((await find("m1"))!.embeddedPhotos).toEqual([photo(2)]);
+      expect((await find("m1"))!.ownPhotos).toEqual([photo(2)]);
       // Live: each call reads every unit and posting (about 3 s).
     }, 60_000);
 
