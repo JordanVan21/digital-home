@@ -9,6 +9,8 @@
     "packages/contracts/src",
     "packages/listings/src",
     "packages/scene-engine/src",
+    "supabase/functions/places/lib.ts",
+    "supabase/functions/places/lib.test.ts",
     "vitest.config.ts",
     "playwright.config.ts",
     "apps/web/vite.config.ts",
