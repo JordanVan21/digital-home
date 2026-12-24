@@ -134,7 +134,11 @@ const blocked = (() => {
   for (const [net, bits] of [
     ["::", 128],
     ["::1", 128],
+    ["::", 96], // IPv4-compatible (deprecated)
     ["64:ff9b::", 96], // NAT64
+    ["64:ff9b:1::", 48], // local-use NAT64
+    ["2001::", 32], // Teredo
+    ["2002::", 16], // 6to4
     ["100::", 64],
     ["2001:db8::", 32],
     ["fc00::", 7], // ULA
@@ -242,6 +246,9 @@ const httpsHop: ImageHop = (url, pinned, maxBytes) =>
       },
     );
     req.on("timeout", () => req.destroy(new Error(`timed out after ${REQUEST_TIMEOUT_MS} ms`)));
+    // The socket timeout is per idle gap; a slow-drip body also gets a total deadline.
+    const total = setTimeout(() => req.destroy(new Error(`no answer within ${2 * REQUEST_TIMEOUT_MS} ms`)), 2 * REQUEST_TIMEOUT_MS);
+    req.on("close", () => clearTimeout(total));
     req.on("error", reject);
     req.end();
   });

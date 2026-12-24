@@ -48,6 +48,10 @@ describe("isPublicAddress", () => {
     ["::ffff:127.0.0.1", false], // IPv4-mapped loopback
     ["::ffff:7f00:1", false],
     ["::ffff:93.184.216.34", true],
+    ["::7f00:1", false], // IPv4-compatible
+    ["2002:7f00:1::1", false], // 6to4
+    ["64:ff9b:1::1", false], // local-use NAT64
+    ["2001:0:4136:e378::1", false], // Teredo
     ["not an ip", false],
   ])("%s -> %s", (ip, want) => {
     expect(isPublicAddress(ip)).toBe(want);

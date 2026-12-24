@@ -237,6 +237,19 @@ export const storagePhotoKey = (imagePath: string): string => `storage://${STYLE
  */
 export const collectionItemKey = (itemId: string): string => `collection-item://${itemId}`;
 
+/**
+ * Whether an upload's Storage path lies in its collection's own folder,
+ * `<owner id>/<collection id>/…` (with no `..` segment). The worker signs paths with the
+ * service role, so an item pointing at another user's upload must never be signed.
+ */
+export function uploadPathOwned(imagePath: string, userId: string, collectionId: string): boolean {
+  const prefix = `${userId}/${collectionId}/`;
+  return imagePath.startsWith(prefix) && imagePath.length > prefix.length && !imagePath.split("/").includes("..");
+}
+
+/** Why an upload item was marked failed by the tag job. */
+export const PATH_NOT_OWNED = "path not owned";
+
 /** Where a tag job photo is downloaded from: a Storage path (signed later) or a URL. */
 export type TagSource = { imagePath: string } | { url: string };
 
@@ -1098,6 +1111,7 @@ export function createSupabaseRepository(
       type PostingRow = { unit_id: string; photos: string[] | null; photo_hash: string | null; last_seen_at: string };
       type ItemRow = {
         id: string;
+        collection_id: string;
         unit_id: string | null;
         image_path: string | null;
         image_url: string | null;
@@ -1108,7 +1122,7 @@ export function createSupabaseRepository(
         (from, to) =>
           db
             .from("listing_collection_items")
-            .select("id, unit_id, image_path, image_url, listing_collections!inner(user_id)")
+            .select("id, collection_id, unit_id, image_path, image_url, listing_collections!inner(user_id)")
             .eq("status", "ready")
             .order("added_at", { ascending: true })
             .order("id", { ascending: true })
@@ -1164,10 +1178,16 @@ export function createSupabaseRepository(
       // The latest decision wins when several owners reviewed a unit.
       const review = new Map(reviews.map((r) => [r.unit_id, r.decision]));
       const unit = (unitId: string): TagUnit => ({ unitId, review: review.get(unitId) ?? null, postings: byUnit.get(unitId) ?? [] });
+      // Upload items whose path is not in their collection's own folder: never signed.
+      const notOwned: string[] = [];
       const picked = orderTagPhotos({
         images: items.flatMap<TagImage>((i) => {
           const c = Array.isArray(i.listing_collections) ? i.listing_collections[0] : i.listing_collections;
           if (!c) return [];
+          if (i.image_path && !uploadPathOwned(i.image_path, c.user_id, i.collection_id)) {
+            notOwned.push(i.id);
+            return [];
+          }
           if (i.image_path)
             return [{ key: storagePhotoKey(i.image_path), source: { imagePath: i.image_path }, ownerUserId: c.user_id }];
           if (i.image_url) return [{ key: collectionItemKey(i.id), source: { url: i.image_url }, ownerUserId: c.user_id }];
@@ -1179,6 +1199,14 @@ export function createSupabaseRepository(
         tagged,
         limit,
       });
+      if (notOwned.length > 0) {
+        console.error(`untaggedPhotos: ${notOwned.length} upload item(s) marked failed: ${PATH_NOT_OWNED}`);
+        ok(
+          await retry("untaggedPhotos", () =>
+            db.from("listing_collection_items").update({ status: "failed", error: PATH_NOT_OWNED }).in("id", notOwned),
+          ),
+        );
+      }
       const out: TagPhoto[] = [];
       for (const p of picked) {
         if ("url" in p.source) {
@@ -2146,6 +2174,8 @@ export type MemoryState = {
 /** A collection item as the memory repository keeps it (one source of the three). */
 export type MemCollectionItem = {
   id?: string;
+  collectionId?: string;
+  error?: string;
   /** The collection's owner. */
   ownerUserId?: string;
   unitId?: string;
@@ -2626,6 +2656,11 @@ export function createMemoryRepository(
       return orderTagPhotos({
         images: ready.flatMap<TagImage>((i, n) => {
           const ownerUserId = i.ownerUserId ?? "owner";
+          if (i.imagePath && !uploadPathOwned(i.imagePath, ownerUserId, i.collectionId ?? "collection")) {
+            i.status = "failed";
+            i.error = PATH_NOT_OWNED;
+            return [];
+          }
           if (i.imagePath) return [{ key: storagePhotoKey(i.imagePath), source: { imagePath: i.imagePath }, ownerUserId }];
           if (i.imageUrl) return [{ key: collectionItemKey(i.id ?? `item-${n}`), source: { url: i.imageUrl }, ownerUserId }];
           return [];

@@ -9,7 +9,15 @@
 import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { capDecision, parseTagLines, tagPrompt, type CapDecision, type Limits, type PhotoTag } from "@house/listings";
+import {
+  PRIMARY_CAP_PERCENT,
+  capDecision,
+  parseTagLines,
+  tagPrompt,
+  type CapDecision,
+  type Limits,
+  type PhotoTag,
+} from "@house/listings";
 import type { FailureMemory } from "./embedJob";
 import { safeFetchImage } from "./http";
 import type { ListingRepository, PhotoTagRow, TagPhoto } from "./repository";
@@ -33,6 +41,9 @@ export type TagRepo = Pick<ListingRepository, "untaggedPhotos" | "upsertPhotoTag
 
 /** Prefix of each call's fresh temp directory (a stale one is swept by the next run). */
 export const TAG_DIR_PREFIX = "dh-codex-tag-";
+
+/** How far back the pre-start reading may come from: one 5-hour window, plus slack. */
+const PRE_START_LOOKBACK_MS = 6 * 3_600_000;
 
 /** Photos per Codex call: each call carries about 20k tokens of fixed overhead. */
 export const TAG_BATCH_SIZE = 15;
@@ -70,7 +81,11 @@ export type TagResult = {
   unparsed: number;
   /** Tokens Codex reported for this run. */
   tokens: number;
-  limits: { start: Limits | null; end: Limits | null };
+  /**
+   * `start`: the run's own first reading (the baseline of both caps); `end`: its latest;
+   * `before`: the fresh any-session reading that gated the start, if there was one.
+   */
+  limits: { start: Limits | null; end: Limits | null; before?: Limits | null };
 };
 
 export type TagOptions = {
@@ -137,8 +152,11 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
   // Collection links come from users: never let one reach the Mac's own network.
   const fetchPhoto = opts.fetchPhoto ?? ((url: string) => safeFetchImage(url));
   const failures = opts.failures ?? { skip: () => false, record: () => {} };
-  // The start reading may be days old: the weekly window is a week long.
-  let start = opts.readLimits(started - 7 * 86_400_000);
+  // Before the first batch only the 5-hour window is checked, and only from a reading
+  // recent enough to lie in the current window: another session's log can be days old.
+  const before = opts.readLimits(started - PRE_START_LOOKBACK_MS);
+  /** The baseline of both caps: this run's own first reading (set after its first batch). */
+  let start: Limits | null = null;
   const r: TagResult = {
     tagged: 0,
     batches: 0,
@@ -148,11 +166,10 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
     malformed: 0,
     unparsed: 0,
     tokens: 0,
-    limits: { start, end: start },
+    limits: { start: null, end: null, before },
   };
-  const before = capDecision(start, start, 0, opts.budget);
-  if (before === "stop_primary") {
-    r.stoppedBecause = before;
+  if (before && before.primary >= PRIMARY_CAP_PERCENT) {
+    r.stoppedBecause = "stop_primary";
     return r;
   }
 
@@ -180,8 +197,8 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
         if (res.refused) {
           // A rule broken (private address, not https, not an image, too big): skip it for good.
           log(`refused ${photo.photoUrl}: ${res.refused}`);
+          // The block count is left as is: planted refusals must not hide a real block.
           failures.record(photo.photoUrl);
-          failuresInARow = 0;
           r.failed++;
           continue;
         }
@@ -297,9 +314,9 @@ export async function runTagJob(repo: TagRepo, codex: CodexRunner, opts: TagOpti
     }
     // The batch's own reading (the retry's when there was one), never another session's.
     const now = latestReading();
-    // No reading from before the job: the first one after it is the baseline.
+    // The first own reading is the baseline: the most the caps can overshoot is that batch.
     start ??= now;
-    r.limits = { start, end: now ?? r.limits.end };
+    r.limits = { start, end: now ?? r.limits.end, before };
     log(
       `batch ${r.batches}: tagged ${r.tagged} so far; usage ${
         now ? `primary ${now.primary}% weekly ${now.secondary}%` : `unknown (tokens ${r.tokens})`

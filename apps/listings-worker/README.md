@@ -194,7 +194,9 @@ power only; a failure is logged and never changes the scrape's exit code.
 - **What, in order:** ready collection images first (an upload is fetched through a
   one-hour signed Storage URL and stored under `storage://style-references/<path>`; a
   pasted link under `collection-item://<item id>`; both rows carry `owner_user_id`, so
-  only the collection's owner can read them), then the photos of units in a collection, then of units in
+  only the collection's owner can read them; an upload whose path is not under
+  `<owner id>/<collection id>/` is never signed and is marked `failed`, `error` = "path
+  not owned"; the items RLS refuses such paths too), then the photos of units in a collection, then of units in
   the scraped searches: unreviewed, liked, passed. Per unit, the same 8 photos the embed
   job picks (`selectUnitPhotos`), and only photos already embedded: ranking uses no other.
   Photos already tagged, or in the embed job's failure cache
@@ -223,10 +225,12 @@ power only; a failure is logged and never changes the scrape's exit code.
   most 200. Images without a valid line are retried once, alone; then left for a later run.
 - **Cap:** after each batch it reads `rate_limits` from that batch's own rollout (before
   deleting it), never from another session's, and stops once the 5-hour window
-  (`primary`) is at 50% or the weekly one (`secondary`) rose 7 points since the start.
+  (`primary`) is at 50% or the weekly one (`secondary`) rose 7 points since the run's own
+  first batch (the baseline: the most either cap can overshoot is that first batch).
   With no reading it stops after `CODEX_TAG_TOKEN_BUDGET` tokens (default 400000).
-  It does not start when the 5-hour window is already at 50% (that one reading comes from
-  the newest rollout of any session, since this job deletes its own).
+  Before the first batch it checks only the 5-hour window, from the newest rollout of any
+  session written in the last 6 hours, and does not start if that reads 50% or more; an
+  older reading (another session's, days old) is ignored.
   Codex reports `used_percent` in whole points, so the cap is coarse: a reading of 49 may
   be 49.9, and the weekly rise can show 6 after nearly 7. Expect it to overshoot or stop
   short by up to one batch's worth.

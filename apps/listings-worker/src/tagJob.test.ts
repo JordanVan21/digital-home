@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { DEFAULT_SEARCH, type NormalizedPosting } from "@house/contracts";
 import type { Limits } from "@house/listings";
 import { describe, expect, it, vi } from "vitest";
-import { collectionItemKey, createMemoryRepository, storagePhotoKey, type PhotoTagRow, type TagPhoto } from "./repository";
+import { collectionItemKey, createMemoryRepository, storagePhotoKey, uploadPathOwned, type PhotoTagRow, type TagPhoto } from "./repository";
 import { formatTag, parseTagArgs, runTagJob, type CodexRunner, type TagOptions } from "./tagJob";
 
 const photo = (n: number | string) => `https://images.craigslist.org/${n}_1200x900.jpg`;
@@ -171,7 +171,12 @@ describe("runTagJob", () => {
     const codex = fakeCodex((c) => ({ lastMessage: answer(c.images.length), limits: readings.shift() ?? null }));
     const r = await runTagJob(repo, codex, opts({ readLimits: () => ({ primary: 40, secondary: 35 }) }));
     expect(r).toMatchObject({ batches: 2, tagged: 30, stoppedBecause: "stop_primary" });
-    expect(r.limits).toEqual({ start: { primary: 40, secondary: 35 }, end: { primary: 50, secondary: 36 } });
+    // The baseline is the run's own first reading.
+    expect(r.limits).toEqual({
+      start: { primary: 45, secondary: 35 },
+      end: { primary: 50, secondary: 36 },
+      before: { primary: 40, secondary: 35 },
+    });
   });
 
   it("caps on the run's own reading, never on a newer foreign session's lower one", async () => {
@@ -185,6 +190,44 @@ describe("runTagJob", () => {
     expect(readLimits).toHaveBeenCalledTimes(1);
   });
 
+  describe("the pre-start reading only gates the 5-hour window, and only when fresh", () => {
+    const NOW = Date.parse("2026-12-24T08:00:00Z");
+    /** A foreign session's reading written at `at`: visible only to a look-back reaching it. */
+    const foreign = (at: number, l: Limits) => vi.fn((sinceMs: number) => (at >= sinceMs ? l : null));
+
+    it("a fresh foreign reading (inside the 5-hour window) of 50% or more prevents the start", async () => {
+      const readLimits = foreign(NOW - 3_600_000, { primary: 55, secondary: 30 });
+      const codex = fakeCodex(() => ({}));
+      const r = await runTagJob(fakeRepo(photos(15)), codex, opts({ readLimits, clock: () => NOW }));
+      expect(codex.calls).toHaveLength(0);
+      expect(r).toMatchObject({ batches: 0, stoppedBecause: "stop_primary" });
+      expect(readLimits).toHaveBeenCalledWith(NOW - 6 * 3_600_000);
+    });
+
+    it("a stale foreign reading days old does not stop night 2 after one batch", async () => {
+      // Sunday: the executive's last session, weekly 30 (and 60% of a long-gone 5-hour window).
+      const readLimits = foreign(NOW - 3 * 86_400_000, { primary: 60, secondary: 30 });
+      // Monday's run took weekly to 37; tonight's own batches read 38, 38, 39.
+      const own: Limits[] = [{ primary: 1, secondary: 38 }, { primary: 2, secondary: 38 }, { primary: 3, secondary: 39 }];
+      const codex = fakeCodex((c) => ({ lastMessage: answer(c.images.length), limits: own.shift() ?? null }));
+      const r = await runTagJob(fakeRepo(photos(60)), codex, opts({ readLimits, clock: () => NOW, maxBatches: 3 }));
+      expect(r).toMatchObject({ batches: 3, tagged: 45, stoppedBecause: "max_batches" });
+      expect(r.limits.start).toEqual({ primary: 1, secondary: 38 });
+    });
+
+    it("the weekly rise is measured from the first own batch", async () => {
+      const own: Limits[] = [{ primary: 0, secondary: 35 }, { primary: 1, secondary: 38 }, { primary: 2, secondary: 42 }];
+      const codex = fakeCodex((c) => ({ lastMessage: answer(c.images.length), limits: own.shift() ?? null }));
+      const r = await runTagJob(fakeRepo(photos(90)), codex, opts({ readLimits: () => ({ primary: 0, secondary: 20 }) }));
+      expect(r).toMatchObject({ batches: 3, stoppedBecause: "stop_weekly" });
+      expect(r.limits).toEqual({
+        start: { primary: 0, secondary: 35 },
+        end: { primary: 2, secondary: 42 },
+        before: { primary: 0, secondary: 20 },
+      });
+    });
+  });
+
   it("does not start when the 5-hour window is already half used", async () => {
     const repo = fakeRepo(photos(15));
     const codex = fakeCodex(() => ({}));
@@ -193,15 +236,8 @@ describe("runTagJob", () => {
     expect(r).toMatchObject({ batches: 0, stoppedBecause: "stop_primary" });
   });
 
-  it("stops on the weekly rise, and on the token budget with no readings", async () => {
-    let r = await runTagJob(
-      fakeRepo(photos(60)),
-      fakeCodex((c) => ({ lastMessage: answer(c.images.length), limits: { primary: 5, secondary: 42 } })),
-      opts({ readLimits: () => ({ primary: 0, secondary: 35 }) }),
-    );
-    expect(r).toMatchObject({ batches: 1, stoppedBecause: "stop_weekly" });
-
-    r = await runTagJob(
+  it("falls back to the token budget when the run's own sessions carry no reading", async () => {
+    const r = await runTagJob(
       fakeRepo(photos(90)),
       fakeCodex((c) => ({ lastMessage: answer(c.images.length), tokens: 150_000, limits: null })),
       opts({ readLimits: () => null }),
@@ -253,6 +289,18 @@ describe("runTagJob", () => {
     const r = await runTagJob(fakeRepo(photos(15)), codex, opts({ fetchPhoto, failures: { skip: () => false, record } }));
     expect(r).toMatchObject({ tagged: 1, failed: 14, stoppedBecause: "done" });
     expect(record).toHaveBeenCalledTimes(14);
+  });
+
+  it("refused URLs between real download failures do not reset the block count", async () => {
+    const fetchPhoto = vi.fn(async (url: string) =>
+      [2, 4, 6].map(photo).includes(url)
+        ? { status: 0, body: Buffer.alloc(0), contentType: null, refused: "not https" }
+        : { status: 503, body: Buffer.alloc(0), contentType: null },
+    );
+    const codex = fakeCodex(() => ({}));
+    const r = await runTagJob(fakeRepo(photos(30)), codex, opts({ fetchPhoto }));
+    expect(r.stoppedBecause).toBe("blocked_by_host");
+    expect(fetchPhoto).toHaveBeenCalledTimes(8); // 5 failures, 3 refusals between them
   });
 
   it("stops when photo downloads look blocked", async () => {
@@ -312,7 +360,11 @@ describe("untaggedPhotos (memory repository)", () => {
     for (const u of [passed, liked, fresh, inCollection]) await repo.recordMatch("s1", u, 1);
     repo.addReview(owner, passed, "pass");
     repo.addReview(owner, liked, "like");
-    repo.addCollectionItem({ id: "i1", ownerUserId: "alice", imagePath: "u/c/ref.jpg" });
+    repo.addCollectionItem({ id: "i1", ownerUserId: "alice", collectionId: "c1", imagePath: "alice/c1/ref.jpg" });
+    // Bob's item pointing at Alice's upload: never signed or tagged, marked failed.
+    repo.addCollectionItem({ id: "i5", ownerUserId: "bob", collectionId: "c2", imagePath: "alice/c1/ref.jpg" });
+    // Bob's own folder, but another collection's: the same.
+    repo.addCollectionItem({ id: "i6", ownerUserId: "bob", collectionId: "c2", imagePath: "bob/c3/x.jpg" });
     repo.addCollectionItem({ id: "i2", ownerUserId: "bob", imageUrl: "https://example.com/ref.png" });
     repo.addCollectionItem({ id: "i3", ownerUserId: "bob", imageUrl: "https://example.com/pending.png", status: "pending" });
     repo.addCollectionItem({ id: "i4", ownerUserId: "alice", unitId: inCollection });
@@ -323,7 +375,7 @@ describe("untaggedPhotos (memory repository)", () => {
     const got = await repo.untaggedPhotos({ limit: 10, searches: [search] });
     expect(got).toEqual([
       // Collection images belong to their collection's owner: only they may read the tags.
-      { photoUrl: storagePhotoKey("u/c/ref.jpg"), fetchUrl: expect.stringContaining("u/c/ref.jpg"), ownerUserId: "alice" },
+      { photoUrl: storagePhotoKey("alice/c1/ref.jpg"), fetchUrl: expect.stringContaining("alice/c1/ref.jpg"), ownerUserId: "alice" },
       // A pasted link is keyed by its item, so the same URL as a listing photo never takes that row.
       { photoUrl: collectionItemKey("i2"), fetchUrl: "https://example.com/ref.png", ownerUserId: "bob" },
       // Listing photos are public, even of a unit someone put in a collection.
@@ -334,8 +386,25 @@ describe("untaggedPhotos (memory repository)", () => {
     ]);
     expect(collectionItemKey("i2")).toBe("collection-item://i2");
     expect(await repo.untaggedPhotos({ limit: 2, searches: [search] })).toHaveLength(2);
-    expect(storagePhotoKey("u/c/ref.jpg")).toBe("storage://style-references/u/c/ref.jpg");
+    expect(storagePhotoKey("alice/c1/ref.jpg")).toBe("storage://style-references/alice/c1/ref.jpg");
+    const items = repo.inspect().collectionItems;
+    expect(items.filter((i) => i.status === "failed").map((i) => [i.id, i.error])).toEqual([
+      ["i5", "path not owned"],
+      ["i6", "path not owned"],
+    ]);
     expect(repo.inspect().photoTags.map((t) => t.photoUrl)).toEqual([photo("f2")]);
+  });
+});
+
+describe("uploadPathOwned", () => {
+  it("is true only under <owner id>/<collection id>/", () => {
+    expect(uploadPathOwned("alice/c1/ref.jpg", "alice", "c1")).toBe(true);
+    expect(uploadPathOwned("alice/c1/sub/ref.jpg", "alice", "c1")).toBe(true);
+    expect(uploadPathOwned("alice/c2/ref.jpg", "alice", "c1")).toBe(false);
+    expect(uploadPathOwned("bob/c1/ref.jpg", "alice", "c1")).toBe(false);
+    expect(uploadPathOwned("alice/c1", "alice", "c1")).toBe(false);
+    expect(uploadPathOwned("alicex/c1/ref.jpg", "alice", "c1")).toBe(false);
+    expect(uploadPathOwned("alice/c1/../../bob/c9/x.jpg", "alice", "c1")).toBe(false);
   });
 });
 
