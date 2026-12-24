@@ -162,6 +162,47 @@ try {
   const { count: mc } = await admin.from('search_matches').select('*', { count: 'exact', head: true }).eq('search_id', s3.id)
   check('live: no search_matches deleted', mc === 5, String(mc))
 
+  // Photos first: a newer photo-less unit sorts after older units with photos (a unit
+  // primary_photo or any posting photo), and paging across the boundary returns each unit once.
+  const { data: s4, error: s4e } = await a.c.from('listing_searches').insert({
+    label: tag + '-4', center_lat: 47.6, center_lon: -122.3, radius_miles: 10, max_rent_cents: 300000, active: false,
+  }).select('id').single()
+  if (s4e) throw new Error(s4e.message)
+  const mkp = (n, ago, photo) => ({
+    fingerprint: `${tag}-${n}`, street: `${n} Fixture St`, price_cents: 100000, is_fixture: true,
+    primary_photo: photo, first_seen_at: new Date(Date.now() - ago * 3600e3).toISOString(),
+  })
+  const { data: us4, error: e7 } = await admin.from('listing_units').insert([
+    mkp('n1', 1, null), mkp('n2', 2, ''), mkp('p1', 8, null), mkp('p2', 10, 'https://example.com/p2.jpg'),
+    mkp('n3', 20, null), mkp('p3', 30, null),
+  ]).select('id, fingerprint')
+  if (e7) throw new Error(e7.message)
+  unitIds.push(...us4.map((u) => u.id))
+  const pid4 = (n) => us4.find((u) => u.fingerprint === `${tag}-${n}`).id
+  const { error: pe4 } = await admin.from('listing_postings').insert([
+    { unit_id: pid4('p1'), source: 'fixture', source_listing_id: `${tag}-pp1`, url: 'https://example.com/pp1', title: 'p1', price_cents: 100000, photos: ['x.jpg'], flags: [] },
+    { unit_id: pid4('p3'), source: 'fixture', source_listing_id: `${tag}-pp3`, url: 'https://example.com/pp3', title: 'p3', price_cents: 100000, photos: ['y.jpg'], flags: [] },
+    { unit_id: pid4('n3'), source: 'fixture', source_listing_id: `${tag}-pn3`, url: 'https://example.com/pn3', title: 'n3', price_cents: 100000, photos: [], flags: [] },
+  ])
+  if (pe4) throw new Error(pe4.message)
+  await admin.from('search_matches').insert(us4.map((u) => ({ search_id: s4.id, unit_id: u.id })))
+  const call4 = (args = {}) => a.c.rpc('my_listing_units', { p_search_id: s4.id, p_decision: 'all', ...args })
+  r = await call4()
+  check('photos first: photo units (newest first) then photo-less (newest first)', names(r).join() === 'p1,p2,p3,n1,n2,n3', names(r).join())
+  for (const lim of [1, 2, 4]) {
+    const seen = []
+    let cur = {}
+    for (let i = 0; i < 10; i++) {
+      const pg = await call4({ p_limit: lim, ...cur })
+      if (pg.error) throw new Error(pg.error.message)
+      if (!pg.data.length) break
+      seen.push(...names(pg))
+      const l = pg.data[pg.data.length - 1]
+      cur = { p_after_sort: l.sort_key, p_after_id: l.id }
+    }
+    check(`photos first: paging by ${lim} across the boundary returns every unit once`, seen.join() === 'p1,p2,p3,n1,n2,n3', seen.join())
+  }
+
   r = await call(b, {})
   check("another user's search returns nothing", !r.error && r.data.length === 0, r.error?.message)
   r = await call(b, { p_decision: 'like' })
