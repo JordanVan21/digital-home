@@ -25,13 +25,30 @@ const signIn = async (email, password) => {
   return c
 }
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])
-let other, owner, photoUrl = 'https://example.invalid/__fixture__/p1.jpg', unitId, postingId
+const STAMP = Date.now()
+const photoUrl = `https://example.invalid/__fixture__/${STAMP}/p1.jpg`
+const denied = (r) => r.error?.code === '42501' // insufficient_privilege / RLS violation
+let other, owner, unitId, unit2Id, postingId
 const objects = []
 try {
   owner = await findTestUser(admin)
   if (!owner) throw new Error('test user missing: run listings-fixture seed first')
-  const { data: posting } = await admin.from('listing_postings').select('id, unit_id').limit(1).single()
-  postingId = posting.id; unitId = posting.unit_id
+  // Own fixture units (is_fixture = true): the script never touches rows tied to a real unit.
+  const mkUnit = async (n) => {
+    const r = await admin.from('listing_units').insert({
+      fingerprint: `vibe-schema-check-${STAMP}-${n}`, street: `${n} Vibe Check St`, city: 'Fixtureville', region: 'CA',
+      lat: 37.0, lon: -122.0, is_fixture: true,
+    }).select('id').single()
+    if (r.error) throw new Error(`fixture unit: ${r.error.message}`)
+    return r.data.id
+  }
+  unitId = await mkUnit(1)
+  unit2Id = await mkUnit(2)
+  const post = await admin.from('listing_postings').insert({
+    unit_id: unitId, source: 'fixture', source_listing_id: `vibe-schema-check-${STAMP}`, title: 'vibe check',
+  }).select('id').single()
+  if (post.error) throw new Error(`fixture posting: ${post.error.message}`)
+  postingId = post.data.id
 
   const email = `vibe-${Date.now()}@example.com`, password = `Vibe-${Date.now()}-${Math.random().toString(36).slice(2)}`
   const created = await admin.auth.admin.createUser({ email, password, email_confirm: true })
@@ -80,7 +97,7 @@ try {
   // embeddings + tags: service role writes, authenticated reads, no client writes
   const pe = await admin.from('listing_photo_embeddings').insert({ photo_url: photoUrl, posting_id: postingId, unit_id: unitId, embedding: vec(1), model: MODEL })
   check('service role writes photo embedding', !pe.error, pe.error?.message)
-  const te = await admin.from('listing_text_embeddings').upsert({ unit_id: unitId, embedding: vec(1), model: MODEL, source_hash: 'x' })
+  const te = await admin.from('listing_text_embeddings').insert({ unit_id: unitId, embedding: vec(1), model: MODEL, source_hash: 'x' })
   check('service role writes text embedding', !te.error, te.error?.message)
   const tg = await admin.from('listing_photo_tags').insert({ photo_url: photoUrl, room: 'kitchen', tags: ['bright'], caption: 'c', model: MODEL })
   check('service role writes photo tags', !tg.error, tg.error?.message)
@@ -88,14 +105,20 @@ try {
     const r = await a.from(t).select(key).limit(1)
     check(`authenticated reads ${t}`, !r.error && r.data.length >= 1, r.error?.message ?? `got ${r.data?.length}`)
   }
-  const w1 = await a.from('listing_photo_embeddings').insert({ photo_url: photoUrl + '2', posting_id: postingId, unit_id: unitId, embedding: vec(1), model: MODEL })
-  check('authenticated cannot insert photo embedding', !!w1.error)
-  const w2 = await a.from('listing_text_embeddings').insert({ unit_id: unitId, embedding: vec(1), model: MODEL, source_hash: 'y' })
-  check('authenticated cannot insert text embedding', !!w2.error)
-  const w3 = await a.from('listing_photo_tags').insert({ photo_url: photoUrl + '2', room: 'x', tags: [], caption: '', model: MODEL })
-  check('authenticated cannot insert photo tags', !!w3.error)
+  // Fresh keys (no collision with the service-role rows), and the exact denial code: a
+  // duplicate-key or FK error would not be 42501, so these fail if the denial is removed.
+  const w1 = await a.from('listing_photo_embeddings').insert({ photo_url: photoUrl + '-client', posting_id: postingId, unit_id: unitId, embedding: vec(1), model: MODEL })
+  check('authenticated cannot insert photo embedding (42501)', denied(w1), w1.error ? `${w1.error.code} ${w1.error.message}` : 'insert succeeded')
+  const w2 = await a.from('listing_text_embeddings').insert({ unit_id: unit2Id, embedding: vec(1), model: MODEL, source_hash: 'y' })
+  check('authenticated cannot insert text embedding (42501)', denied(w2), w2.error ? `${w2.error.code} ${w2.error.message}` : 'insert succeeded')
+  const w3 = await a.from('listing_photo_tags').insert({ photo_url: photoUrl + '-client', room: 'x', tags: [], caption: '', model: MODEL })
+  check('authenticated cannot insert photo tags (42501)', denied(w3), w3.error ? `${w3.error.code} ${w3.error.message}` : 'insert succeeded')
   const w4 = await a.from('listing_photo_tags').update({ room: 'hack' }).eq('photo_url', photoUrl).select()
-  check('authenticated cannot update photo tags', !w4.error ? w4.data.length === 0 : true)
+  const tagNow = await admin.from('listing_photo_tags').select('room').eq('photo_url', photoUrl).single()
+  check('authenticated cannot update photo tags', (denied(w4) || (!w4.error && w4.data.length === 0)) && tagNow.data?.room === 'kitchen')
+  const w5 = await a.from('listing_photo_embeddings').delete().eq('photo_url', photoUrl).select()
+  const peNow = await admin.from('listing_photo_embeddings').select('photo_url').eq('photo_url', photoUrl)
+  check('authenticated cannot delete photo embedding', (denied(w5) || (!w5.error && w5.data.length === 0)) && peNow.data?.length === 1)
 
   // storage
   const own = `${owner.id}/${colId}/__fixture__.png`
@@ -121,9 +144,14 @@ try {
   check('script ran', false, e.message)
 } finally {
   if (objects.length) await admin.storage.from('style-references').remove(objects)
-  await admin.from('listing_photo_embeddings').delete().eq('model', MODEL)
-  await admin.from('listing_text_embeddings').delete().eq('model', MODEL)
-  await admin.from('listing_photo_tags').delete().eq('model', MODEL)
+  // Everything hangs off the two fixture units (cascade); tags have no FK, so delete by our unique URL prefix.
+  await admin.from('listing_photo_tags').delete().like('photo_url', `https://example.invalid/__fixture__/${STAMP}/%`)
+  const ids = [unitId, unit2Id].filter(Boolean)
+  if (ids.length) {
+    await admin.from('listing_photo_embeddings').delete().in('unit_id', ids)
+    await admin.from('listing_text_embeddings').delete().in('unit_id', ids)
+    await admin.from('listing_units').delete().in('id', ids).eq('is_fixture', true)
+  }
   if (owner) await admin.from('listing_collections').delete().eq('user_id', owner.id).like('name', '__fixture__%')
   if (other) await admin.auth.admin.deleteUser(other)
 }
