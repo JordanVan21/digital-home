@@ -982,6 +982,64 @@ export function runRepositoryContract(
       expect(await h.repo.ranOkToday(h.searchId, src)).toBe(true);
     });
 
+    it("stores a posting's ad text; a sighting without text keeps it (AGE-50)", async () => {
+      await setup();
+      const p = posting({ description: "Sunny top floor." });
+      const unitId = await h.repo.createUnit(p, null, null);
+      const { postingId } = await h.repo.upsertPosting(unitId, p);
+      const withoutText = { ...p };
+      delete withoutText.description;
+      await h.repo.upsertPosting(unitId, withoutText);
+      expect((await h.repo.postingsOfUnit(unitId)).map((x) => x.description)).toEqual(["Sunny top floor."]);
+      await h.repo.setPostingDescription(postingId, "");
+      expect((await h.repo.postingsOfUnit(unitId))[0]!.description).toBe("");
+    });
+
+    it("embedding rows: what a unit has embedded per model, replaced, pruned (AGE-50)", async () => {
+      await setup();
+      const photo = (n: number) => `https://fixture.test/${run}/embed/${n}.jpg`;
+      const p = posting({ title: "Embed me", description: "Ad text.", photos: [photo(1), photo(2)] });
+      const unitId = await h.repo.createUnit(p, null, null);
+      const { postingId } = await h.repo.upsertPosting(unitId, p, TOP_BIT_HASH);
+      const find = async (model: string) =>
+        (await h.repo.unitsNeedingEmbeddings({ model, fixtures: true })).find((u) => u.unitId === unitId);
+
+      const before = await find("m1");
+      expect(before).toMatchObject({ embeddedPhotos: [], textHash: null });
+      expect(before!.postings).toEqual([
+        {
+          id: postingId,
+          title: "Embed me",
+          description: "Ad text.",
+          photos: [photo(1), photo(2)],
+          photoHash: BigInt.asIntN(64, TOP_BIT_HASH).toString(),
+          lastSeenAt: expect.any(String),
+        },
+      ]);
+      expect(Number.isNaN(Date.parse(before!.postings[0]!.lastSeenAt))).toBe(false);
+      // Real units only, unless fixtures are asked for.
+      expect((await h.repo.unitsNeedingEmbeddings({ model: "m1" })).some((u) => u.unitId === unitId)).toBe(false);
+
+      const vec = (x: number) => Float32Array.from({ length: 768 }, (_, i) => (i === 0 ? x : 0));
+      await h.repo.upsertPhotoEmbeddings([
+        { photoUrl: photo(1), postingId, unitId, embedding: vec(1), model: "m1" },
+        { photoUrl: photo(2), postingId, unitId, embedding: vec(1), model: "m1" },
+      ]);
+      await h.repo.upsertPhotoEmbeddings([{ photoUrl: photo(2), postingId, unitId, embedding: vec(-1), model: "m1" }]);
+      await h.repo.upsertTextEmbedding({ unitId, embedding: vec(1), model: "m1", sourceHash: "h1" });
+      await h.repo.upsertTextEmbedding({ unitId, embedding: vec(1), model: "m1", sourceHash: "h2" });
+      const after = await find("m1");
+      expect([...after!.embeddedPhotos].sort()).toEqual([photo(1), photo(2)]);
+      expect(after!.textHash).toBe("h2");
+      // Another model's vectors do not count.
+      expect(await find("m2")).toMatchObject({ embeddedPhotos: [], textHash: null });
+
+      expect(await h.repo.prunePhotoEmbeddings(unitId, [photo(2)])).toBe(1);
+      expect(await h.repo.prunePhotoEmbeddings(unitId, [photo(2)])).toBe(0);
+      expect((await find("m1"))!.embeddedPhotos).toEqual([photo(2)]);
+      // Live: each call reads every unit and posting (about 3 s).
+    }, 60_000);
+
     it("geocodeCache distinguishes miss, negative and hit", async () => {
       await setup();
       const q = `__contract_test__ ${run}`;

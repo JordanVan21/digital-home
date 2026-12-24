@@ -1,5 +1,6 @@
 import { LatLonSchema, type ListingFlag, type NormalizedPosting, type RawListing } from "@house/contracts";
 import { bedsBathsFromTitle, parseCount, parsePrice } from "./parse";
+import { cleanDescription } from "./unitPhotos";
 
 const UNIT_SUFFIX = /^(.*?)[,\s]+(?:(?:apt|apartment|unit|ste|suite)\b\.?\s*#?\s*|#\s*)([A-Za-z0-9-]+)\s*$/i;
 
@@ -59,6 +60,9 @@ export function normalizeRaw(raw: RawListing): NormalizedPosting {
     unit = split.unit;
   }
 
+  // Untrusted text (a Chrome card's too): collapsed and capped like Craigslist's (AGE-50).
+  const description = raw.description ? cleanDescription(raw.description) : "";
+
   const flags: ListingFlag[] = [...price.flags];
   if (!location) flags.push("location_unknown");
   if (beds === null) flags.push("beds_unknown");
@@ -85,6 +89,7 @@ export function normalizeRaw(raw: RawListing): NormalizedPosting {
     raw: raw.raw ?? null,
     ...(titleDerived.length > 0 ? { titleDerived } : {}),
     ...(housingTypeOf(raw.raw) ? { housingType: housingTypeOf(raw.raw) } : {}),
+    ...(description ? { description } : {}),
   };
 }
 

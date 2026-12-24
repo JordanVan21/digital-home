@@ -1,0 +1,89 @@
+/**
+ * Which photos and text of a unit get embedded (vibe search, AGE-50). A unit's photos are
+ * the distinct photos across all its postings, newest posting first, at most 8; its text
+ * is the newest title, the ad text, then the other titles. Pure: no network, no model.
+ */
+import { hammingDistance } from "./match";
+
+/** Ad text is stored and embedded as plain text of at most this many characters. */
+export const MAX_DESCRIPTION_CHARS = 4000;
+/** Photos embedded (and tagged) per unit. */
+export const MAX_UNIT_PHOTOS = 8;
+/** dHashes this close are the same photo re-uploaded (the matcher's own threshold). */
+const SAME_PHOTO_HAMMING = 10;
+
+/** Cut to `max` characters (code points, as Postgres counts them). */
+function cap(s: string, max: number): string {
+  const chars = [...s];
+  return chars.length <= max ? s : chars.slice(0, max).join("");
+}
+
+/** Ad text as stored: whitespace collapsed, trimmed, capped. "" when there is none. */
+export function cleanDescription(text: string): string {
+  return cap(text.replace(/\s+/g, " ").trim(), MAX_DESCRIPTION_CHARS).trim();
+}
+
+const newestFirst = <T extends { lastSeenAt: string }>(postings: T[]): T[] =>
+  [...postings].sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt));
+
+const toHash = (h: bigint | string | null | undefined): bigint | null => {
+  if (h === null || h === undefined || h === "") return null;
+  try {
+    return typeof h === "bigint" ? h : BigInt(h);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The unit's photos to embed: newest posting first, each posting's photos in its own
+ * order, deduped by URL and then by dHash (distance <= 10). Only a posting's first photo
+ * has a stored hash (`photoHash`), so the hash test catches a re-uploaded lead photo.
+ */
+export function selectUnitPhotos(
+  postings: { photos: string[]; photoHash?: bigint | string | null; lastSeenAt: string }[],
+  max = MAX_UNIT_PHOTOS,
+): string[] {
+  const out: string[] = [];
+  const urls = new Set<string>();
+  const hashes: bigint[] = [];
+  for (const p of newestFirst(postings)) {
+    const hash = toHash(p.photoHash);
+    p.photos.forEach((url, i) => {
+      if (out.length >= max || urls.has(url)) return;
+      const h = i === 0 ? hash : null;
+      if (h !== null && hashes.some((k) => hammingDistance(k, h) <= SAME_PHOTO_HAMMING)) return;
+      urls.add(url);
+      if (h !== null) hashes.push(h);
+      out.push(url);
+    });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+const titleKey = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * The unit's text to embed: the newest posting's title, then the newest ad text (the
+ * newest posting's, else the newest one any posting has: a Chrome card often has none),
+ * then the other postings' distinct titles, newest first. Capped at 4,000 characters.
+ */
+export function unitText(
+  postings: { title: string; description?: string | null; lastSeenAt: string }[],
+): string {
+  const sorted = newestFirst(postings);
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const addTitle = (t: string) => {
+    const k = titleKey(t);
+    if (k === "" || seen.has(k)) return;
+    seen.add(k);
+    parts.push(t.replace(/\s+/g, " ").trim());
+  };
+  if (sorted[0]) addTitle(sorted[0].title);
+  const description = sorted.map((p) => p.description?.trim() ?? "").find((d) => d !== "");
+  if (description) parts.push(description);
+  for (const p of sorted.slice(1)) addTitle(p.title);
+  return cap(parts.join("\n"), MAX_DESCRIPTION_CHARS);
+}

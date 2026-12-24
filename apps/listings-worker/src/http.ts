@@ -42,6 +42,35 @@ export async function politeFetch(
   url: string,
   opts: { minIntervalMs?: number } = {},
 ): Promise<PoliteFetchResult> {
+  return politeRequest(url, opts, "text/html,application/json", async (res) => ({
+    status: res.status,
+    text: await res.text(),
+    url: res.url || url,
+  }));
+}
+
+export interface PoliteBytesResult {
+  status: number;
+  body: Buffer;
+}
+
+/** `politeFetch` for a binary resource (a listing photo, AGE-50): same spacing, retries and User-Agent. */
+export async function politeFetchBytes(
+  url: string,
+  opts: { minIntervalMs?: number } = {},
+): Promise<PoliteBytesResult> {
+  return politeRequest(url, opts, "image/*", async (res) => ({
+    status: res.status,
+    body: Buffer.from(await res.arrayBuffer()),
+  }));
+}
+
+async function politeRequest<T extends { status: number }>(
+  url: string,
+  opts: { minIntervalMs?: number },
+  accept: string,
+  read: (res: Response) => Promise<T>,
+): Promise<T> {
   const interval = opts.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
   const host = new URL(url).host;
 
@@ -51,16 +80,12 @@ export async function politeFetch(
       const res = await fetch(url, {
         headers: {
           "user-agent": USER_AGENT,
-          accept: "text/html,application/json",
+          accept,
         },
         redirect: "follow",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-      const result = {
-        status: res.status,
-        text: await res.text(),
-        url: res.url || url,
-      };
+      const result = await read(res);
       if (!retryable(res.status) || attempt >= RETRY_BACKOFF_MS.length)
         return result;
     } catch (err) {

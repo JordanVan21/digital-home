@@ -85,6 +85,8 @@ export const RawListingSchema = z.object({
   lon: looseCoordinate,
   photos: z.array(z.string()).default([]),
   postedAt: z.string().nullable().optional(),
+  /** The ad's own text, plain (vibe search, AGE-50). A Chrome card's null means none shown. */
+  description: z.preprocess((v) => (v === null ? undefined : v), z.string().optional()),
   raw: z.unknown().optional(),
 });
 export type RawListing = z.infer<typeof RawListingSchema>;
@@ -123,6 +125,8 @@ export const NormalizedPostingSchema = z.object({
   housingType: z.string().nullable().optional(),
   /** What the posting is; absent means apartment (AGE-27). */
   kind: z.enum(LISTING_KINDS).optional(),
+  /** The ad's text, whitespace collapsed, at most 4,000 characters; absent when the sighting had none (AGE-50). */
+  description: z.string().optional(),
 });
 export type NormalizedPosting = z.infer<typeof NormalizedPostingSchema>;
 

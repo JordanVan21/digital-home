@@ -136,6 +136,8 @@ export type StoredPosting = StoredFacts & {
   photos: string[];
   flags: string[];
   raw: unknown;
+  /** The ad's text (AGE-50); null until a detail page or card supplied it. */
+  description: string | null;
   firstSeenAt: Date;
   checks: PostingChecks;
   /** What the posting was classified as (AGE-27). */
@@ -159,6 +161,44 @@ export type UnitToSplit = {
   unit: DedupeUnit & { region: string | null; primaryPhoto: string | null };
   postings: StoredPosting[];
 };
+
+/** A unit as the embedding job sees it (vibe search, AGE-50). */
+export type EmbedUnit = {
+  unitId: string;
+  postings: {
+    id: string;
+    title: string;
+    description: string | null;
+    photos: string[];
+    /** The dHash of the posting's first photo, as decimal text. */
+    photoHash: string | null;
+    lastSeenAt: string;
+  }[];
+  /** Photo URLs already embedded for this unit with the given model. */
+  embeddedPhotos: string[];
+  /** `source_hash` of the unit's text embedding with the given model; null when it has none. */
+  textHash: string | null;
+};
+
+/** One photo vector to store (L2-normalized, EMBED_DIM long). */
+export type PhotoEmbeddingRow = {
+  photoUrl: string;
+  postingId: string;
+  unitId: string;
+  embedding: Float32Array;
+  model: string;
+};
+
+/** A unit's text vector, with the hash of the text it was made from. */
+export type TextEmbeddingRow = {
+  unitId: string;
+  embedding: Float32Array;
+  model: string;
+  sourceHash: string;
+};
+
+/** pgvector's text form, as PostgREST takes it: "[0.1,0.2,...]". */
+export const toVectorText = (v: Float32Array): string => `[${Array.from(v).join(",")}]`;
 
 /** Rows `mergeUnits` moved from the dropped unit onto the kept one. */
 export type MergeCounts = { postings: number; matches: number; reviews: number };
@@ -197,7 +237,8 @@ export interface ListingRepository {
    * null price never replaces a stored one (nor flags it unknown). The ad's own facts
    * (beds, baths, size, street, unit, pin, and the first photo's hash when given) are
    * stored as well, and a null never replaces a known value (AGE-24). Only structured
-   * facts are kept: beds/baths read from the title (`p.titleDerived`) are not.
+   * facts are kept: beds/baths read from the title (`p.titleDerived`) are not. The ad's
+   * text is stored when the sighting has one; a sighting without keeps the stored text.
    */
   upsertPosting(
     unitId: string,
@@ -223,7 +264,14 @@ export interface ListingRepository {
     source?: ListingSource;
     /** Only postings on units first seen at or after this time. */
     unitsSince?: Date;
+    /**
+     * Instead (AGE-50): real postings whose ad text was never read (`description` null),
+     * photos or not.
+     */
+    descriptions?: boolean;
   }): Promise<PostingWithoutPhotos[]>;
+  /** Store the ad text a detail page showed; "" records a page without any (AGE-50). */
+  setPostingDescription(postingId: string, description: string): Promise<void>;
   /** Store the photos a detail page showed (a non-empty list). */
   setPostingPhotos(postingId: string, photos: string[]): Promise<void>;
   /**
@@ -352,6 +400,18 @@ export interface ListingRepository {
     unitId: string,
     lead: { primaryPhoto: string | null; photoHash: bigint | null; priceCents: number | null },
   ): Promise<void>;
+  /**
+   * Every unit that can be ranked (not `not_housing`), real ones only or with `fixtures`
+   * only test fixtures, with its postings and what is already embedded with `model`. The
+   * embedding job decides what is missing (AGE-50).
+   */
+  unitsNeedingEmbeddings(opts: { model: string; fixtures?: boolean }): Promise<EmbedUnit[]>;
+  /** Insert or replace photo vectors, keyed by photo URL. */
+  upsertPhotoEmbeddings(rows: PhotoEmbeddingRow[]): Promise<void>;
+  /** Insert or replace the unit's text vector. */
+  upsertTextEmbedding(row: TextEmbeddingRow): Promise<void>;
+  /** Delete the unit's photo vectors whose URL is not in `keep` (photos no longer among its 8); returns how many. */
+  prunePhotoEmbeddings(unitId: string, keep: string[]): Promise<number>;
   geocodeCache: GeocodeCache;
 }
 
@@ -446,7 +506,7 @@ const toFacts = (r: PostingFactRow): StoredFacts => ({
   photoHash: hashFromWire(r.photo_hash),
 });
 
-const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, first_seen_at, details_checked_at, facts_checked_at, counts_checked_at, gone_at, kind, ${POSTING_FACT_COLS}`;
+const STORED_POSTING_COLS = `id, unit_id, source, source_listing_id, url, title, price_cents, photos, flags, raw, description, first_seen_at, details_checked_at, facts_checked_at, counts_checked_at, gone_at, kind, ${POSTING_FACT_COLS}`;
 type StoredPostingRow = PostingFactRow & {
   id: string;
   unit_id: string;
@@ -458,6 +518,7 @@ type StoredPostingRow = PostingFactRow & {
   photos: string[] | null;
   flags: string[] | null;
   raw: unknown;
+  description: string | null;
   first_seen_at: string;
   details_checked_at: string | null;
   facts_checked_at: string | null;
@@ -477,6 +538,7 @@ const toStoredPosting = (r: StoredPostingRow): StoredPosting => ({
   photos: r.photos ?? [],
   flags: r.flags ?? [],
   raw: r.raw,
+  description: r.description,
   firstSeenAt: new Date(r.first_seen_at),
   factsSource: r.facts_source ?? {},
   kind: r.kind ?? "apartment",
@@ -774,10 +836,148 @@ export function createSupabaseRepository(
     return out;
   }
 
+  /** Every row of a query, read in PostgREST's 1,000-row pages (the query must be ordered). */
+  async function allPages<T>(
+    label: string,
+    page: (from: number, to: number) => PromiseLike<SupabaseResult & { data: unknown }>,
+  ): Promise<T[]> {
+    const PAGE = 1000;
+    const out: T[] = [];
+    for (;;) {
+      const from = out.length;
+      const batch = ok(await retry(label, () => page(from, from + PAGE - 1))) as unknown as T[];
+      out.push(...batch);
+      if (batch.length < PAGE) return out;
+    }
+  }
+
   return {
     geocodeCache,
 
     fingerprintConflicts: () => [...conflicts],
+
+    async unitsNeedingEmbeddings({ model, fixtures = false }) {
+      type UnitRow = { id: string };
+      type PostingRow = {
+        id: string;
+        unit_id: string;
+        title: string | null;
+        description: string | null;
+        photos: string[] | null;
+        photo_hash: string | null;
+        last_seen_at: string;
+      };
+      const units = await allPages<UnitRow>("unitsNeedingEmbeddings", (from, to) =>
+        db
+          .from("listing_units")
+          .select("id")
+          .eq("is_fixture", fixtures)
+          .neq("kind", "not_housing")
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
+      const postings = await allPages<PostingRow>("unitsNeedingEmbeddings", (from, to) =>
+        db
+          .from("listing_postings")
+          .select(
+            "id, unit_id, title, description, photos, photo_hash::text, last_seen_at, listing_units!inner(is_fixture, kind)",
+          )
+          .eq("listing_units.is_fixture", fixtures)
+          .neq("listing_units.kind", "not_housing")
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
+      const photos = await allPages<{ photo_url: string; unit_id: string; model: string }>(
+        "unitsNeedingEmbeddings",
+        (from, to) =>
+          db
+            .from("listing_photo_embeddings")
+            .select("photo_url, unit_id, model")
+            .order("photo_url", { ascending: true })
+            .range(from, to),
+      );
+      const texts = await allPages<{ unit_id: string; model: string; source_hash: string }>(
+        "unitsNeedingEmbeddings",
+        (from, to) =>
+          db
+            .from("listing_text_embeddings")
+            .select("unit_id, model, source_hash")
+            .order("unit_id", { ascending: true })
+            .range(from, to),
+      );
+      const out = new Map<string, EmbedUnit>(
+        units.map((u) => [u.id, { unitId: u.id, postings: [], embeddedPhotos: [], textHash: null }]),
+      );
+      for (const p of postings)
+        out.get(p.unit_id)?.postings.push({
+          id: p.id,
+          title: p.title ?? "",
+          description: p.description,
+          photos: p.photos ?? [],
+          photoHash: p.photo_hash,
+          lastSeenAt: p.last_seen_at,
+        });
+      for (const r of photos) if (r.model === model) out.get(r.unit_id)?.embeddedPhotos.push(r.photo_url);
+      for (const r of texts) {
+        const u = out.get(r.unit_id);
+        if (u && r.model === model) u.textHash = r.source_hash;
+      }
+      return [...out.values()];
+    },
+
+    async upsertPhotoEmbeddings(rows) {
+      if (rows.length === 0) return;
+      const createdAt = new Date().toISOString();
+      ok(
+        await retry("upsertPhotoEmbeddings", () =>
+          db.from("listing_photo_embeddings").upsert(
+            rows.map((r) => ({
+              photo_url: r.photoUrl,
+              posting_id: r.postingId,
+              unit_id: r.unitId,
+              embedding: toVectorText(r.embedding),
+              model: r.model,
+              created_at: createdAt,
+            })),
+            { onConflict: "photo_url" },
+          ),
+        ),
+      );
+    },
+
+    async upsertTextEmbedding(row) {
+      ok(
+        await retry("upsertTextEmbedding", () =>
+          db.from("listing_text_embeddings").upsert(
+            {
+              unit_id: row.unitId,
+              embedding: toVectorText(row.embedding),
+              model: row.model,
+              source_hash: row.sourceHash,
+              created_at: new Date().toISOString(),
+            },
+            { onConflict: "unit_id" },
+          ),
+        ),
+      );
+    },
+
+    async prunePhotoEmbeddings(unitId, keep) {
+      const have = ok(
+        await retry("prunePhotoEmbeddings", () =>
+          db.from("listing_photo_embeddings").select("photo_url").eq("unit_id", unitId),
+        ),
+      ) as { photo_url: string }[];
+      const kept = new Set(keep);
+      const drop = have.map((r) => r.photo_url).filter((u) => !kept.has(u));
+      if (drop.length === 0) return 0;
+      ok(
+        await retry("prunePhotoEmbeddings", () =>
+          db.from("listing_photo_embeddings").delete().eq("unit_id", unitId).in("photo_url", drop),
+        ),
+      );
+      return drop.length;
+    },
 
     async activeSearches() {
       const rows = ok(
@@ -949,6 +1149,8 @@ export function createSupabaseRepository(
                 // (a search-page sighting has none and must not erase the detail page's).
                 kind: p.kind ?? "apartment",
                 ...(p.housingType ? { housing_type: p.housingType } : {}),
+                // Only a sighting that read the ad's text writes it (a search page has none).
+                ...(p.description !== undefined ? { description: p.description } : {}),
                 last_seen_at: new Date().toISOString(),
                 // facts_source is left to a trigger that marks the changed columns in the
                 // same statement, so a concurrent fill cannot lose its keys (AGE-24).
@@ -975,7 +1177,7 @@ export function createSupabaseRepository(
       return { postingId: row.id as string, priceChanged };
     },
 
-    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts, recheckCounts }) {
+    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts, recheckCounts, descriptions }) {
       // PostgREST caps a response at 1,000 rows, so larger passes are read in pages.
       const PAGE = 1000;
       if (recheckCounts) return recheckCandidates({ limit, source, unitsSince });
@@ -990,9 +1192,11 @@ export function createSupabaseRepository(
               .neq("source", "fixture")
               .eq("listing_units.is_fixture", false);
             q = q.is("gone_at", null);
-            q = missingFacts
-              ? q.is("facts_source->beds", null).is("facts_checked_at", null)
-              : q.eq("photos", "[]").is("details_checked_at", null);
+            q = descriptions
+              ? q.is("description", null)
+              : missingFacts
+                ? q.is("facts_source->beds", null).is("facts_checked_at", null)
+                : q.eq("photos", "[]").is("details_checked_at", null);
             if (source) q = q.eq("source", source);
             if (unitsSince)
               q = q.gte("listing_units.first_seen_at", unitsSince.toISOString());
@@ -1038,6 +1242,14 @@ export function createSupabaseRepository(
             unitNeedsPhoto: (u?.primary_photo ?? null) === null,
           };
         });
+    },
+
+    async setPostingDescription(postingId, description) {
+      ok(
+        await retry("setPostingDescription", () =>
+          db.from("listing_postings").update({ description }).eq("id", postingId),
+        ),
+      );
     },
 
     async setPostingPhotos(postingId, photos) {
@@ -1664,7 +1876,10 @@ export type MemoryState = {
     flags: string[];
     photos: string[];
     raw: unknown;
+    description: string | null;
   })[];
+  photoEmbeddings: { photoUrl: string; postingId: string; unitId: string; model: string; dims: number }[];
+  textEmbeddings: { unitId: string; model: string; sourceHash: string; dims: number }[];
   priceHistory: { postingId: string; priceCents: number; observedAt: Date }[];
   matches: { searchId: string; unitId: string; distanceMiles: number | null }[];
   runs: {
@@ -1721,8 +1936,11 @@ export function createMemoryRepository(
       flags: string[];
       photos: string[];
       raw: unknown;
+      description: string | null;
     }
   >();
+  const photoEmbeddings = new Map<string, Omit<PhotoEmbeddingRow, "photoUrl">>();
+  const textEmbeddings = new Map<string, TextEmbeddingRow>();
   const fixtureUnits = new Set<string>();
   const conflicts: string[] = [];
   /** As in Supabase: recompute after beds/baths/street/unit changed; a taken one is kept. */
@@ -1769,6 +1987,7 @@ export function createMemoryRepository(
       photos: [...meta.photos],
       flags: [...meta.flags],
       raw: structuredClone(meta.raw),
+      description: meta.description,
       firstSeenAt: new Date(p.firstSeenAt),
       beds: p.beds,
       baths: p.baths,
@@ -1832,6 +2051,19 @@ export function createMemoryRepository(
           source: c.source,
           notSeenSince: new Date(c.notSeenSince),
           ...(c.bySource ? { bySource: { ...c.bySource } } : {}),
+        })),
+        photoEmbeddings: [...photoEmbeddings].map(([photoUrl, r]) => ({
+          photoUrl,
+          postingId: r.postingId,
+          unitId: r.unitId,
+          model: r.model,
+          dims: r.embedding.length,
+        })),
+        textEmbeddings: [...textEmbeddings.values()].map((r) => ({
+          unitId: r.unitId,
+          model: r.model,
+          sourceHash: r.sourceHash,
+          dims: r.embedding.length,
         })),
       };
     },
@@ -1964,6 +2196,8 @@ export function createMemoryRepository(
             ? [...p.photos]
             : (postingMeta.get(id)?.photos ?? []),
         raw: structuredClone(p.raw ?? null),
+        // As in Supabase: a sighting without ad text keeps the stored text.
+        description: p.description ?? postingMeta.get(id)?.description ?? null,
       });
       if (priceChanged && p.priceCents !== null)
         priceHistory.push({
@@ -2032,7 +2266,7 @@ export function createMemoryRepository(
       return { postingId: id, priceChanged };
     },
 
-    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts, recheckCounts }) {
+    async postingsWithoutPhotos({ limit, source, unitsSince, missingFacts, recheckCounts, descriptions }) {
       // Map order is insertion order, i.e. first seen first.
       const out: PostingWithoutPhotos[] = [];
       for (const p of postings.values()) {
@@ -2045,7 +2279,9 @@ export function createMemoryRepository(
           (unitsSince &&
             (units.get(p.unitId)?.firstSeenAt ?? 0) < unitsSince.getTime()) ||
           p.checks.goneAt !== null ||
-          (recheckCounts
+          (descriptions
+            ? meta.description !== null
+            : recheckCounts
             ? !countsMayBeWrong(p.beds, p.baths) || p.checks.countsCheckedAt !== null
             : missingFacts
               ? p.factsSource.beds !== undefined || p.checks.factsCheckedAt !== null
@@ -2064,6 +2300,59 @@ export function createMemoryRepository(
         });
       }
       return out;
+    },
+
+    async setPostingDescription(postingId, description) {
+      const meta = postingMeta.get(postingId);
+      if (!meta) throw new Error(`unknown posting ${postingId}`);
+      meta.description = description;
+    },
+
+    async unitsNeedingEmbeddings({ model, fixtures = false }) {
+      return [...units.values()]
+        .filter((u) => fixtureUnits.has(u.id) === fixtures && unitKindOf(u.id) !== "not_housing")
+        .map((u) => ({
+          unitId: u.id,
+          postings: [...postings.values()]
+            .filter((p) => p.unitId === u.id)
+            .map((p) => {
+              const meta = postingMeta.get(p.id)!;
+              return {
+                id: p.id,
+                title: meta.title,
+                description: meta.description,
+                photos: [...meta.photos],
+                photoHash: p.photoHash === null ? null : BigInt.asIntN(64, p.photoHash).toString(),
+                lastSeenAt: new Date(p.lastSeenAt).toISOString(),
+              };
+            }),
+          embeddedPhotos: [...photoEmbeddings]
+            .filter(([, r]) => r.unitId === u.id && r.model === model)
+            .map(([url]) => url),
+          textHash: (() => {
+            const t = textEmbeddings.get(u.id);
+            return t && t.model === model ? t.sourceHash : null;
+          })(),
+        }));
+    },
+
+    async upsertPhotoEmbeddings(rows) {
+      for (const { photoUrl, ...r } of rows)
+        photoEmbeddings.set(photoUrl, { ...r, embedding: Float32Array.from(r.embedding) });
+    },
+
+    async upsertTextEmbedding(row) {
+      textEmbeddings.set(row.unitId, { ...row, embedding: Float32Array.from(row.embedding) });
+    },
+
+    async prunePhotoEmbeddings(unitId, keep) {
+      let n = 0;
+      for (const [url, r] of photoEmbeddings)
+        if (r.unitId === unitId && !keep.includes(url)) {
+          photoEmbeddings.delete(url);
+          n++;
+        }
+      return n;
     },
 
     async setPostingPhotos(postingId, photos) {
@@ -2437,6 +2726,9 @@ export function createMemoryRepository(
 
       units.delete(dropId);
       fixtureUnits.delete(dropId);
+      // As the foreign keys cascade: the dropped unit's vectors go with it.
+      for (const [url, r] of photoEmbeddings) if (r.unitId === dropId) photoEmbeddings.delete(url);
+      textEmbeddings.delete(dropId);
       const before = fpFields(k);
       // Fill, never overwrite. A unit number belongs with its street; a hash with its photo.
       const streetsAgree =

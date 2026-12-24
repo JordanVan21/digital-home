@@ -453,3 +453,45 @@ describe("backfillDetails", () => {
     );
   });
 });
+
+describe("backfillDetails --descriptions (AGE-50)", () => {
+  const noBodyHtml = detailHtml.replace(/<section id="postingbody">[\s\S]*?<\/section>/, "");
+
+  it("stores the ad text of postings that have none, photos or not, and nothing else", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, posting("a", { photos: ["https://images.craigslist.org/kept.jpg"] }));
+    await seed(repo, posting("done", { description: "Already read." }));
+    await seed(repo, posting("bare"));
+    await seed(repo, posting("gone"));
+    pages = { a: detailHtml, done: detailHtml, bare: noBodyHtml };
+    const d = deps(repo);
+    const r = await backfillDetails(d, { limit: 10, descriptions: true });
+    expect(r.counts).toMatchObject({ selected: 3, fetched: 2, gone: 1, failed: 0, described: 1, noDescription: 1 });
+    const byId = new Map(repo.inspect().postings.map((p) => [p.sourceListingId, p]));
+    expect(byId.get("a")!.description).toMatch(/^5000 Owens Dr, Pleasanton, CA 94588 Meet Hacienda Commons/);
+    // Only the text: photos, facts and the unit stay as they were.
+    expect(byId.get("a")!.photos).toEqual(["https://images.craigslist.org/kept.jpg"]);
+    expect(byId.get("a")!.sqft).toBeNull();
+    expect(d.hashPhoto).not.toHaveBeenCalled();
+    expect(byId.get("done")!.description).toBe("Already read.");
+    // A page without a body is recorded as read (""), so a rerun skips it.
+    expect(byId.get("bare")!.description).toBe("");
+    expect(byId.get("gone")!.checks.goneAt).not.toBeNull();
+    expect(formatBackfill(r)).toMatch(/described\s+1/);
+
+    const again = await backfillDetails(d, { limit: 10, descriptions: true });
+    expect(again.counts.selected).toBe(0);
+  });
+
+  it("--dry-run reads the pages, writes nothing, and shows what it would store", async () => {
+    const repo = createMemoryRepository();
+    await seed(repo, posting("a"));
+    await seed(repo, posting("gone"));
+    pages = { a: detailHtml };
+    const r = await backfillDetails(deps(repo), { limit: 10, descriptions: true, dryRun: true });
+    expect(r.counts).toMatchObject({ selected: 2, fetched: 1, gone: 1, described: 1 });
+    expect(r.samples).toEqual([{ url: url("a"), description: expect.stringMatching(/^5000 Owens Dr/) }]);
+    expect(repo.inspect().postings.every((p) => p.description === null && p.checks.goneAt === null)).toBe(true);
+    expect(formatBackfill(r)).toContain(url("a"));
+  });
+});

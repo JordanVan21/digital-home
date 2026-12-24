@@ -5,7 +5,7 @@
  */
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { EMBED_DIM, EMBED_MODEL } from "@house/contracts";
+import { EMBED_DIM, EMBED_MODEL, EMBED_REVISION } from "@house/contracts";
 import {
   AutoProcessor,
   AutoTokenizer,
@@ -25,12 +25,14 @@ export interface ModelSpec {
   id: string;
   dim: number;
   family: ModelFamily;
+  /** Hub commit to load; unset loads `main` (only the comparison candidates). */
+  revision?: string;
 }
 
 /** The candidates Task 1 compared (scripts/model-sanity.ts). */
 export const CANDIDATE_MODELS: readonly ModelSpec[] = [
   { id: "Xenova/clip-vit-base-patch32", dim: 512, family: "clip" },
-  { id: "Xenova/siglip-base-patch16-224", dim: 768, family: "siglip" },
+  { id: "Xenova/siglip-base-patch16-224", dim: 768, family: "siglip", revision: EMBED_REVISION },
 ];
 
 export interface Embedder {
@@ -87,13 +89,15 @@ function once<T>(load: () => Promise<T>): () => Promise<T> {
 /** Build a lazy embedder: nothing loads until the first call of each half. */
 export function createEmbedder(spec: ModelSpec, dtype: EmbedDtype = "fp32"): Embedder {
   const siglip = spec.family === "siglip";
-  const LOAD = { dtype, device: "cpu" } as const;
+  // Every file (weights, tokenizer, processor) comes from the pinned commit.
+  const PIN = spec.revision ? { revision: spec.revision } : {};
+  const LOAD = { dtype, device: "cpu", ...PIN } as const;
   const text = once(async () => ({
-    tokenizer: await AutoTokenizer.from_pretrained(spec.id),
+    tokenizer: await AutoTokenizer.from_pretrained(spec.id, PIN),
     model: await (siglip ? SiglipTextModel : CLIPTextModelWithProjection).from_pretrained(spec.id, LOAD),
   }));
   const vision = once(async () => ({
-    processor: await AutoProcessor.from_pretrained(spec.id),
+    processor: await AutoProcessor.from_pretrained(spec.id, PIN),
     model: await (siglip ? SiglipVisionModel : CLIPVisionModelWithProjection).from_pretrained(spec.id, LOAD),
   }));
 
@@ -127,6 +131,8 @@ const chosen = CANDIDATE_MODELS.find((m) => m.id === EMBED_MODEL);
 if (!chosen || chosen.dim !== EMBED_DIM) {
   throw new Error(`EMBED_MODEL ${EMBED_MODEL} / EMBED_DIM ${EMBED_DIM} is not a known model spec`);
 }
+/** The model every stored vector comes from: EMBED_MODEL at EMBED_REVISION. */
+export const PINNED_MODEL: ModelSpec = chosen;
 const shared = createEmbedder(chosen);
 
 /** Embed photos (any format sharp decodes) with the pinned model. */

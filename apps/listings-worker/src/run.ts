@@ -53,6 +53,10 @@ export type Command =
       missingFacts?: boolean;
       /** Re-read the pages of postings whose beds/baths may be wrong, and correct them (AGE-26). */
       recheckCounts?: boolean;
+      /** Read and store only the ad text of postings that have none (AGE-50). */
+      descriptions?: boolean;
+      /** `descriptions` only: write nothing, print what would be stored. */
+      dryRun?: boolean;
       deadlineMinutes: number;
     }
   | {
@@ -115,7 +119,7 @@ export const USAGE = `Usage:
   listings once [--force] [--deadline-minutes <n>]
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
-  listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--missing-facts | --recheck-counts] [--deadline-minutes <n>]
+  listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--missing-facts | --recheck-counts | --descriptions [--dry-run]] [--deadline-minutes <n>]
   listings classify [--dry-run]
   listings fill-cities [--dry-run] [--limit <n>]
   listings backfill-facts [--limit <n>]
@@ -149,6 +153,7 @@ export function parseArgs(argv: string[]): Command {
     else if (a === "--complete") flags.set("complete", true);
     else if (a === "--missing-facts") flags.set("missing-facts", true);
     else if (a === "--recheck-counts") flags.set("recheck-counts", true);
+    else if (a === "--descriptions") flags.set("descriptions", true);
     else if (
       a === "--source" ||
       a === "--skip" ||
@@ -179,9 +184,20 @@ export function parseArgs(argv: string[]): Command {
     throw new UsageError("--complete is only for ingest <file>");
   flags.delete("complete");
 
+  const descriptions = flags.has("descriptions");
+  if (descriptions && name !== "backfill-details")
+    throw new UsageError("--descriptions is only for backfill-details");
+  flags.delete("descriptions");
   const dryRun = flags.has("dry-run");
-  if (dryRun && name !== "dedupe" && name !== "split" && name !== "fill-cities" && name !== "classify")
-    throw new UsageError("--dry-run is only for dedupe, split, fill-cities and classify");
+  if (
+    dryRun &&
+    name !== "dedupe" &&
+    name !== "split" &&
+    name !== "fill-cities" &&
+    name !== "classify" &&
+    !(name === "backfill-details" && descriptions)
+  )
+    throw new UsageError("--dry-run is only for dedupe, split, fill-cities, classify and backfill-details --descriptions");
   flags.delete("dry-run");
 
 
@@ -201,8 +217,8 @@ export function parseArgs(argv: string[]): Command {
   const recheckCounts = flags.has("recheck-counts");
   if (recheckCounts && name !== "backfill-details")
     throw new UsageError("--recheck-counts is only for backfill-details");
-  if (recheckCounts && missingFacts)
-    throw new UsageError("use --missing-facts or --recheck-counts, not both");
+  if ([recheckCounts, missingFacts, descriptions].filter(Boolean).length > 1)
+    throw new UsageError("use one of --missing-facts, --recheck-counts and --descriptions");
   flags.delete("recheck-counts");
   const rawExcludeFile = flags.get("exclude-file");
   if (rawExcludeFile !== undefined && name !== "split")
@@ -281,7 +297,7 @@ export function parseArgs(argv: string[]): Command {
     flags.delete("source");
     if (positional.length > 0 || flags.size > 0)
       throw new UsageError(
-        "backfill-details takes only --limit, --source, --units-since, --missing-facts, --recheck-counts and --deadline-minutes",
+        "backfill-details takes only --limit, --source, --units-since, --missing-facts, --recheck-counts, --descriptions, --dry-run and --deadline-minutes",
       );
     const unitsSince = typeof rawSince === "string" ? new Date(rawSince) : undefined;
     if (unitsSince && Number.isNaN(unitsSince.getTime()))
@@ -295,6 +311,8 @@ export function parseArgs(argv: string[]): Command {
       ...(unitsSince ? { unitsSince } : {}),
       ...(missingFacts ? { missingFacts } : {}),
       ...(recheckCounts ? { recheckCounts } : {}),
+      ...(descriptions ? { descriptions } : {}),
+      ...(dryRun ? { dryRun } : {}),
       deadlineMinutes,
     };
   }
@@ -547,6 +565,8 @@ async function runBackfill(
       ...(cmd.unitsSince ? { unitsSince: cmd.unitsSince } : {}),
       ...(cmd.missingFacts ? { missingFacts: true } : {}),
       ...(cmd.recheckCounts ? { recheckCounts: true } : {}),
+      ...(cmd.descriptions ? { descriptions: true } : {}),
+      ...(cmd.dryRun ? { dryRun: true } : {}),
       deadlineMinutes: cmd.deadlineMinutes,
     },
   );

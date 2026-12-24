@@ -153,6 +153,28 @@ describe("parseArgs", () => {
     });
     expect(() => parseArgs(["dedupe", "--missing-facts"])).toThrow(UsageError);
   });
+  it("parses backfill-details --descriptions [--dry-run] (AGE-50)", () => {
+    expect(parseArgs(["backfill-details", "--descriptions", "--limit", "50", "--dry-run"])).toEqual({
+      kind: "backfill",
+      limit: 50,
+      descriptions: true,
+      dryRun: true,
+      deadlineMinutes: 360,
+    });
+    expect(parseArgs(["backfill-details", "--descriptions"])).toEqual({
+      kind: "backfill",
+      limit: 100,
+      descriptions: true,
+      deadlineMinutes: 360,
+    });
+    for (const bad of [
+      ["backfill-details", "--dry-run"],
+      ["backfill-details", "--descriptions", "--missing-facts"],
+      ["backfill-details", "--descriptions", "--recheck-counts"],
+      ["dedupe", "--descriptions"],
+    ])
+      expect(() => parseArgs(bad)).toThrow(UsageError);
+  });
   it("parses backfill-details --recheck-counts and fill-cities (AGE-26)", () => {
     expect(parseArgs(["backfill-details", "--recheck-counts", "--limit", "500"])).toEqual({
       kind: "backfill",

@@ -23,6 +23,10 @@ export type BackfillCounts = {
   corrected?: number;
   /** `--recheck-counts` only: units left as they were because their ads' exact counts disagree. */
   conflicts?: number;
+  /** `--descriptions` only: postings that got their ad text (AGE-50). */
+  described?: number;
+  /** `--descriptions` only: pages read that carry no ad text (stored as "", so a rerun skips them). */
+  noDescription?: number;
 };
 
 export type BackfillResult = {
@@ -34,6 +38,8 @@ export type BackfillResult = {
    * with `split --dry-run`.
    */
   mergeSuspects?: string[];
+  /** `--descriptions --dry-run` only: what would be stored, per page read. */
+  samples?: { url: string; description: string }[];
 };
 
 export type BackfillDeps = {
@@ -75,9 +81,14 @@ export async function backfillDetails(
     missingFacts?: boolean;
     /** Re-read the pages of postings whose beds/baths may be wrong and correct them (AGE-26). */
     recheckCounts?: boolean;
+    /** Read the ad text of postings that have none, and store only that (AGE-50). */
+    descriptions?: boolean;
+    /** `descriptions` only: read the pages, write nothing, return what would be stored. */
+    dryRun?: boolean;
     deadlineMinutes?: number;
   },
 ): Promise<BackfillResult> {
+  if (opts.descriptions) return backfillDescriptions(deps, opts);
   const clock = deps.clock ?? Date.now;
   const deadlineAt =
     opts.deadlineMinutes === undefined
@@ -170,6 +181,78 @@ export async function backfillDetails(
     if ((await fillUnit(deps, posting, detail, !opts.recheckCounts)).length > 0)
       counts.unitsFilled++;
     await markRead(posting);
+  }
+  return done();
+}
+
+/**
+ * `--descriptions` (AGE-50): read the detail pages of real postings with no stored ad
+ * text, oldest first, and store only the text (`""` for a page without any, so a rerun
+ * skips it). Photos, facts and units are left alone. Gone posts are marked as in the
+ * photo pass; other failures are retried by the next pass. `dryRun` writes nothing.
+ */
+async function backfillDescriptions(
+  deps: BackfillDeps,
+  opts: { limit: number; source?: ListingSource; unitsSince?: Date; dryRun?: boolean; deadlineMinutes?: number },
+): Promise<BackfillResult> {
+  const clock = deps.clock ?? Date.now;
+  const deadlineAt = opts.deadlineMinutes === undefined ? Infinity : clock() + opts.deadlineMinutes * 60_000;
+  const counts: BackfillCounts = { ...emptyBackfillCounts(), described: 0, noDescription: 0 };
+  const samples: { url: string; description: string }[] = [];
+  const done = (stopped?: string): BackfillResult => ({
+    counts,
+    ...(stopped ? { stopped } : {}),
+    ...(opts.dryRun ? { samples } : {}),
+  });
+  // Only sources whose pages can be read: a Chrome card's text comes with the card.
+  const readable = [...new Set(deps.adapters.filter((a) => a.detail).map((a) => a.source))];
+  const sources = opts.source ? [opts.source] : readable;
+  const postings: PostingWithoutPhotos[] = [];
+  for (const source of sources) {
+    if (postings.length >= opts.limit) break;
+    postings.push(
+      ...(await deps.repo.postingsWithoutPhotos({
+        limit: opts.limit - postings.length,
+        source,
+        descriptions: true,
+        ...(opts.unitsSince ? { unitsSince: opts.unitsSince } : {}),
+      })),
+    );
+  }
+  counts.selected = postings.length;
+
+  let failuresInARow = 0;
+  for (const posting of postings) {
+    if (clock() >= deadlineAt) return done(`deadline exceeded after ${opts.deadlineMinutes} min`);
+    const adapter = deps.adapters.find((a) => a.source === posting.source && a.detail);
+    if (!adapter) {
+      counts.failed++;
+      continue;
+    }
+    let detail: RawListing;
+    try {
+      detail = await adapter.detail!(baseListing(posting));
+    } catch (err) {
+      if (err instanceof DetailError && err.gone) {
+        if (!opts.dryRun) await deps.repo.markDetailsChecked(posting, "gone");
+        counts.gone++;
+        failuresInARow = 0;
+        continue;
+      }
+      counts.failed++;
+      if (++failuresInARow >= MAX_FAILURES_IN_A_ROW)
+        return done(
+          `${MAX_FAILURES_IN_A_ROW} failures in a row (last: ${err instanceof Error ? err.message : String(err)})`,
+        );
+      continue;
+    }
+    failuresInARow = 0;
+    counts.fetched++;
+    const text = detail.description ?? "";
+    if (text) counts.described!++;
+    else counts.noDescription!++;
+    if (opts.dryRun) samples.push({ url: posting.url, description: text });
+    else await deps.repo.setPostingDescription(posting.id, text);
   }
   return done();
 }
@@ -345,6 +428,12 @@ export function formatBackfill(r: BackfillResult): string {
     ...(r.counts.conflicts === undefined
       ? []
       : ([["conflicts", r.counts.conflicts]] as [string, number][])),
+    ...(r.counts.described === undefined
+      ? []
+      : ([
+          ["described", r.counts.described],
+          ["no_description", r.counts.noDescription ?? 0],
+        ] as [string, number][])),
   ];
   const width = Math.max(...rows.map(([k]) => k.length)) + 2;
   const lines = rows.map(([k, v]) => `${k.padEnd(width)}${v}`);
@@ -352,6 +441,9 @@ export function formatBackfill(r: BackfillResult): string {
     ...lines,
     ...(r.mergeSuspects?.length
       ? ["", `merge suspects (review with split --dry-run): ${r.mergeSuspects.join(", ")}`]
+      : []),
+    ...(r.samples
+      ? ["", "dry run: nothing written. Would store:", ...r.samples.map((x) => `${x.url}\n  ${x.description.slice(0, 300) || "(no ad text)"}`)]
       : []),
     ...(r.stopped ? ["", `stopped early: ${r.stopped}`] : []),
   ].join("\n");
