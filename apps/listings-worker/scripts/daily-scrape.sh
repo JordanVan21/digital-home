@@ -10,7 +10,7 @@
 #      challenge. A source is never silent.
 #      On other days steps 2 and 3 are left out: nothing is recorded for those sources.
 #   4. pnpm listings places-match --limit 200: Google place ids for new apartment units
-#      (AGE-47), every run, at most 200 Text Search requests.
+#      (AGE-47), every run, at most 200 units searched (retries aside).
 #   daily-scrape.sh --ingest-only    steps 3 and 4 alone (after an interactive /scrape-listings)
 #   daily-scrape.sh --chrome-now     every step, whatever the day (a manual run)
 # Exit code is non-zero if anything failed (2 for an unknown argument).

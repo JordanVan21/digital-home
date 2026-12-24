@@ -23,7 +23,6 @@ const unit = (over: Partial<PlaceMatchUnit> = {}): PlaceMatchUnit => ({
 
 const cand = (over: Partial<PlaceCandidate> = {}): PlaceCandidate => ({
   id: "ChIJbeacon",
-  displayName: "The Beacon",
   formattedAddress: "3510 Beacon Ave, Fremont, CA 94538, USA",
   location: north(15),
   types: ["apartment_complex", "apartment_building", "point_of_interest", "establishment"],
@@ -105,7 +104,9 @@ describe("streetLineOfAddress", () => {
 describe("judgePlaceCandidates", () => {
   it("accepts an apartment complex at the same house number and street", () => {
     const r = judgePlaceCandidates(unit({ street: "3510 Beacon Avenue" }), [cand()]);
-    expect(r).toMatchObject({ status: "matched", placeId: "ChIJbeacon", displayName: "The Beacon" });
+    expect(r).toMatchObject({ status: "matched", placeId: "ChIJbeacon" });
+    // Google's name and address are never part of the verdict (only the place id is kept).
+    expect(Object.keys(r).sort()).toEqual(["confidence", "distanceM", "matchedBy", "placeId", "placeKind", "status"]);
     if (r.status !== "matched") throw new Error();
     expect(r.matchedBy).toBe("address");
     expect(r.placeKind).toBe("building");
@@ -120,7 +121,7 @@ describe("judgePlaceCandidates", () => {
 
   it("accepts a bare premise at the same address, as an address-only place", () => {
     const r = judgePlaceCandidates(unit(), [
-      cand({ displayName: "3510 Beacon Ave", types: ["premise", "street_address"] }),
+      cand({ types: ["premise", "street_address"] }),
     ]);
     expect(r).toMatchObject({ status: "matched", matchedBy: "address", placeKind: "address" });
   });
@@ -140,6 +141,14 @@ describe("judgePlaceCandidates", () => {
     expect(r).toMatchObject({ status: "matched", matchedBy: "distance", placeKind: "building" });
     if (r.status !== "matched") throw new Error();
     expect(r.confidence).toBeLessThan(0.9);
+  });
+
+  it("picks the nearest building within 75 m, whatever Google's order", () => {
+    const r = judgePlaceCandidates(unit({ street: null, titles: ["Sundale - 2 Beds"] }), [
+      cand({ id: "ChIJfar", location: north(70) }),
+      cand({ id: "ChIJnear", location: north(20) }),
+    ]);
+    expect(r).toMatchObject({ status: "matched", placeId: "ChIJnear", matchedBy: "distance" });
   });
 
   it("accepts a building within 75 m when our unit has no street", () => {
@@ -163,7 +172,7 @@ describe("judgePlaceCandidates", () => {
 
   it("rejects a non-residential place at the same address", () => {
     const r = judgePlaceCandidates(unit(), [
-      cand({ displayName: "Beacon Realty", types: ["real_estate_agency", "point_of_interest", "establishment"] }),
+      cand({ types: ["real_estate_agency", "point_of_interest", "establishment"] }),
     ]);
     expect(r).toEqual({ status: "no_match", reason: "not_residential" });
   });

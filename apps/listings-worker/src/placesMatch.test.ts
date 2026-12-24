@@ -26,7 +26,6 @@ const unit = (id: string, over: Partial<PlacesUnit> = {}): PlacesUnit => ({
 
 const beacon: PlaceCandidate = {
   id: "ChIJbeacon",
-  displayName: "The Beacon",
   formattedAddress: "3510 Beacon Ave, Fremont, CA 94538, USA",
   location: { lat: 37.5494, lon: -121.9806 },
   types: ["apartment_complex"],
@@ -69,12 +68,13 @@ describe("placesMatch", () => {
       unitId: "hit",
       status: "matched",
       placeId: "ChIJbeacon",
-      displayName: "The Beacon",
       matchedBy: "address",
       placeKind: "building",
       query: "3510 Beacon Ave, Fremont, CA",
       matchedAt: new Date(NOW).toISOString(),
     });
+    // No Google content but the place id reaches the store (Maps Platform terms).
+    for (const row of saved) expect(row).not.toHaveProperty("displayName");
     expect(saved[2]).toMatchObject({ unitId: "nothing", status: "no_match", reason: "no_address", placeId: null, query: null });
   });
 

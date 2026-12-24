@@ -20,7 +20,7 @@ try {
     .insert({ fingerprint: tag, street: '1 Fixture St', city: 'Fremont', is_fixture: true }).select('id').single()
   if (ue) throw new Error(ue.message)
   unitId = us.id
-  const row = { unit_id: unitId, status: 'matched', place_id: 'fixture-place', display_name: 'Fixture', matched_by: 'address', place_kind: 'building', confidence: 0.95, distance_m: 3, query: '1 Fixture St, Fremont, CA' }
+  const row = { unit_id: unitId, status: 'matched', place_id: 'fixture-place', matched_by: 'address', place_kind: 'building', confidence: 0.95, distance_m: 3, query: '1 Fixture St, Fremont, CA' }
   let r = await admin.from('listing_place_matches').upsert(row, { onConflict: 'unit_id' })
   check('service role can write a match', !r.error, r.error?.message)
   r = await admin.from('listing_place_matches').upsert({ unit_id: unitId, status: 'matched', place_id: null }, { onConflict: 'unit_id' })
@@ -29,6 +29,20 @@ try {
   check('a no_match row needs a reason', !!r.error)
   r = await admin.from('listing_place_matches').upsert({ ...row, matched_by: 'guess' }, { onConflict: 'unit_id' })
   check('matched_by is checked', !!r.error)
+  // Fix round 1: Google's display name is never stored (Maps Platform terms).
+  r = await admin.from('listing_place_matches').upsert({ ...row, display_name: 'Some Google Name' }, { onConflict: 'unit_id' })
+  check('display_name is refused (must stay null)', /listing_place_matches_no_google_name_check/.test(r.error?.message ?? ''), r.error?.message ?? 'accepted')
+  const noMatch = { unit_id: unitId, status: 'no_match', place_id: null, display_name: null, matched_by: null, place_kind: null, confidence: null, distance_m: null, reason: 'no_results', query: 'q' }
+  r = await admin.from('listing_place_matches').upsert(noMatch, { onConflict: 'unit_id' })
+  check('a valid no_match row is accepted', !r.error, r.error?.message)
+  r = await admin.from('listing_place_matches').upsert({ ...noMatch, reason: 'guess' }, { onConflict: 'unit_id' })
+  check('reason is checked', /listing_place_matches_reason_check/.test(r.error?.message ?? ''), r.error?.message ?? 'accepted')
+  r = await admin.from('listing_place_matches').upsert({ ...noMatch, matched_by: 'address' }, { onConflict: 'unit_id' })
+  check('a no_match row carries no match fields', /listing_place_matches_no_match_fields_check/.test(r.error?.message ?? ''), r.error?.message ?? 'accepted')
+  r = await admin.from('listing_place_matches').select('unit_id').not('display_name', 'is', null).limit(1)
+  check('no stored row has a display_name', !r.error && r.data.length === 0, r.error?.message ?? `${r.data?.length} row(s)`)
+  r = await admin.from('listing_place_matches').upsert(row, { onConflict: 'unit_id' })
+  check('the fixture match is (still) written', !r.error, r.error?.message)
 
   const anon = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, opt)
   r = await anon.from('listing_place_matches').select('unit_id').eq('unit_id', unitId)

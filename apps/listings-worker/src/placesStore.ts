@@ -60,7 +60,6 @@ export function createSupabasePlacesStore(db: SupabaseClient): PlacesMatchStore 
           unit_id: row.unitId,
           status: row.status,
           place_id: row.placeId,
-          display_name: row.displayName,
           matched_by: row.matchedBy,
           place_kind: row.placeKind,
           confidence: row.confidence,

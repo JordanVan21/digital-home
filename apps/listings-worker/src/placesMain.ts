@@ -9,7 +9,8 @@ export const PLACES_DEADLINE_MINUTES = 60;
 /**
  * `pnpm listings places-match [--limit N] [--dry-run] [--refresh-days 30]` (AGE-47).
  * Returns the exit code: 0 ok, 1 stopped early (API error or deadline), 2 usage error.
- * `--audit` also prints one line per unit (our query vs Google's name and address).
+ * `--audit` also prints one line per unit: our query, then the place id or the no_match
+ * reason (never Google's name or address: Maps Platform terms, AGE-47 fix round 1).
  */
 export async function runPlacesMatch(
   argv: readonly string[],
@@ -38,7 +39,7 @@ export async function runPlacesMatch(
     for (const r of result.rows)
       console.log(
         "audit\t" +
-          [r.unitId, r.status, r.query ?? "-", r.displayName ?? r.reason ?? "-", r.googleAddress ?? "", r.matchedBy ?? "", r.placeKind ?? "", r.distanceM ?? ""].join("\t"),
+          [r.unitId, r.status, r.query ?? "-", r.placeId ?? r.reason ?? "-", r.matchedBy ?? "", r.placeKind ?? "", r.distanceM ?? ""].join("\t"),
       );
   console.log(formatPlacesMatch(result));
   // HTTP requests including retries; the counter above counts units searched.

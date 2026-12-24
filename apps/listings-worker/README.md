@@ -194,8 +194,9 @@ indefinitely, but not Google content such as ratings, reviews, photos or photo U
 
 - `listing_place_matches` (migration `20261224160000`) holds only the place id and our own
   match metadata: status, matched_by (`address` / `distance`), place_kind (`building` /
-  `address`), confidence, distance_m, reason, our query and matched_at. `display_name` is
-  kept only to audit matches; the app never shows it.
+  `address`), confidence, distance_m, reason, our query and matched_at. Google's place
+  name is not stored either: `display_name` is deprecated, always null and held null by a
+  check (migration `20261224170000`, AGE-47 fix round 1), and Text Search is not asked for it.
 - Ratings and photos are fetched on demand by the Supabase Edge Function `places`
   (`supabase/functions/places`), which caches only in memory, for at most an hour.
 - The key (`GOOGLE_MAPS_API_KEY`) lives in the repo-root `.env` for this worker and as a
@@ -205,7 +206,7 @@ indefinitely, but not Google content such as ratings, reviews, photos or photo U
 apartment unit with no match row, or one older than `--refresh-days` (default 30): one
 Text Search (New) request, "<building name>, <street>, <city>, CA" (the building name
 comes from a Zillow / Apartments.com title such as "Beacon - Studio"), biased to 300 m
-around the unit's pin, field mask `id, displayName, formattedAddress, location, types`.
+around the unit's pin, field mask `id, formattedAddress, location, types`.
 A result is accepted when it is housing (apartment complex / building, condominium,
 premise, street address) and either has the same house number and street (canonical form,
 a missing suffix allowed) within 1 km of our pin, or is an apartment building within 75 m.
@@ -215,10 +216,13 @@ no building name: no request is made), `no_results`, `not_residential`,
 `address_mismatch` or `too_far`. Requests are spaced 200 ms apart, 429/5xx are retried
 with backoff, any other error stops the run without recording the unit. The output ends
 with the request count. `--dry-run` still makes the requests but writes nothing;
-`--audit` prints our query next to Google's name and address for each unit.
+`--audit` prints, per unit, our query and the place id or no_match reason (never Google's
+name or address).
 
 `daily-scrape.sh` runs `places-match --limit 200` at the end of every run, so new units get
-matched within a day and a day costs at most 200 Text Search requests.
+matched within a day. `--limit` caps units, not requests: a run searches at most 200 units,
+and a retried 429/5xx counts again (up to 4 requests per unit), so one run makes at most
+800 requests and usually about 200. A manual `--ingest-only` or `--chrome-now` run adds another.
 
 **The `places` function** (deployed with `supabase functions deploy places`; the gateway
 verifies the JWT and the function asks Supabase Auth too, so the anon key alone gets 401):
@@ -229,7 +233,8 @@ verifies the JWT and the function asks Supabase Auth too, so the anon key alone 
   short-lived image URL; add `&format=json` for `{ photoUri }` (an `<img>` cannot send the
   Authorization header, so the web app fetches the URI and uses it as the `src`).
 - Only place ids present in `listing_place_matches` are served; 60 details and 300 photo
-  requests per user per minute; CORS for `http://localhost:5173` plus any origins in the
+  requests per user per minute (approximate: limits and caches are per Edge Function
+  isolate, and the platform may run several); CORS for `http://localhost:5173` plus any origins in the
   `PLACES_ALLOWED_ORIGINS` secret.
 - Checks: `node --env-file=.env scripts/check-places-function.mjs` (live) and
   `scripts/check-listing-place-matches.mjs` (table and RLS).

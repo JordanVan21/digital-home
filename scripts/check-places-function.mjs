@@ -1,7 +1,8 @@
 // Live check for the `places` Edge Function (AGE-47). Run:
 //   node --env-file=.env scripts/check-places-function.mjs
 // Signs in as the agents test user (agents-test@example.com, LISTINGS_TEST_PASSWORD) and
-// picks a matched building from listing_place_matches. Prints no keys or tokens.
+// picks a matched building from listing_place_matches. Prints no keys, tokens or Google
+// content (names, ratings, addresses): only status codes and counts.
 import { createRequire } from 'node:module'
 const require = createRequire(new URL('../apps/web/package.json', import.meta.url))
 const { createClient } = require('@supabase/supabase-js')
@@ -24,10 +25,10 @@ const c = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession
 const { data: s, error } = await c.auth.signInWithPassword({ email: 'agents-test@example.com', password: LISTINGS_TEST_PASSWORD })
 if (error) { check('sign in', false, error.message); process.exit(1) }
 const token = s.session.access_token
-const { data: m } = await c.from('listing_place_matches').select('place_id, display_name')
+const { data: m } = await c.from('listing_place_matches').select('place_id')
   .eq('status', 'matched').eq('place_kind', 'building').limit(1)
 const placeId = m?.[0]?.place_id ?? 'ChIJ49IOlfjBj4ARGd8IEHxSUs8'
-console.log(`place: ${m?.[0]?.display_name ?? '(none matched yet)'}`)
+console.log(m?.[0] ? 'using a matched building place id' : '(no building matched yet; using a fixed id)')
 
 r = await get('details?place_id=not-ours-0123456789', token)
 check('signed in, unknown place: 404', r.status === 404, `got ${r.status}`)
@@ -35,9 +36,9 @@ r = await get(`details?place_id=${placeId}`, token, { origin: 'http://localhost:
 const body = await r.json().catch(() => null)
 if (r.status === 503) check('signed in: details', false, 'GOOGLE_MAPS_API_KEY secret is not set (503)')
 else {
-  check('signed in: details 200', r.status === 200, `got ${r.status} ${JSON.stringify(body)}`)
+  check('signed in: details 200', r.status === 200, `got ${r.status}${body?.error ? ` (${body.error})` : ''}`)
   check('details has rating, count, maps link', body && 'rating' in body && 'userRatingCount' in body && 'googleMapsUri' in body,
-    body ? `rating ${body.rating} (${body.userRatingCount}), ${body.photos?.length} photos` : '')
+    body ? `${body.photos?.length} photos` : '')
   check('CORS for the web origin', r.headers.get('access-control-allow-origin') === 'http://localhost:5173')
   const name = body?.photos?.[0]?.name
   if (name) {

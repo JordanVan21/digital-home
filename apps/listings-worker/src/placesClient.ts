@@ -7,8 +7,11 @@ import { PlacesApiError, type SearchText } from "./placesMatch";
 // it never appears in a log line or an error message.
 
 export const TEXT_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText";
-/** Only what matching needs (Text Search Pro SKU); nothing here is stored but id and name. */
-export const TEXT_SEARCH_FIELD_MASK = "places.id,places.displayName,places.formattedAddress,places.location,places.types";
+/**
+ * Only what matching needs (Text Search Pro SKU). Of this, only the place id is stored; no
+ * displayName is requested, since Google's names may not be kept (AGE-47 fix round 1).
+ */
+export const TEXT_SEARCH_FIELD_MASK = "places.id,places.formattedAddress,places.location,places.types";
 /** Bias, not restrict: an address match may sit a little outside it. */
 export const BIAS_RADIUS_M = 300;
 const MAX_RESULTS = 5;
@@ -31,7 +34,6 @@ export function parseTextSearch(json: unknown): PlaceCandidate[] {
     return [
       {
         id,
-        displayName: str((p.displayName as Record<string, unknown> | undefined)?.text),
         formattedAddress: str(p.formattedAddress),
         location: lat !== null && lon !== null ? { lat, lon } : null,
         types: Array.isArray(p.types) ? p.types.filter((t): t is string => typeof t === "string") : [],

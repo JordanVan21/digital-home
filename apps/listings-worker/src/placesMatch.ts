@@ -21,7 +21,6 @@ export type PlaceMatchRow = {
   unitId: string;
   status: "matched" | "no_match";
   placeId: string | null;
-  displayName: string | null;
   matchedBy: "address" | "distance" | null;
   placeKind: "building" | "address" | null;
   confidence: number | null;
@@ -29,8 +28,6 @@ export type PlaceMatchRow = {
   reason: PlaceNoMatchReason | null;
   query: string | null;
   matchedAt: string;
-  /** Google's address of the match, for `--audit` output only: the store never writes it. */
-  googleAddress?: string | null;
 };
 
 export interface PlacesMatchStore {
@@ -115,7 +112,6 @@ export async function placesMatch(
             unitId: u.id,
             status: "matched",
             placeId: verdict.placeId,
-            displayName: verdict.displayName,
             matchedBy: verdict.matchedBy,
             placeKind: verdict.placeKind,
             confidence: verdict.confidence,
@@ -123,13 +119,11 @@ export async function placesMatch(
             reason: null,
             query,
             matchedAt: new Date(clock()).toISOString(),
-            googleAddress: verdict.formattedAddress,
           }
         : {
             unitId: u.id,
             status: "no_match",
             placeId: null,
-            displayName: null,
             matchedBy: null,
             placeKind: null,
             confidence: null,

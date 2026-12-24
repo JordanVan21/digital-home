@@ -21,7 +21,6 @@ export type PlaceMatchUnit = {
 /** One Text Search (New) result, already reduced to the field mask we ask for. */
 export type PlaceCandidate = {
   id: string;
-  displayName: string | null;
   formattedAddress: string | null;
   location: LatLon | null;
   types: string[];
@@ -38,9 +37,6 @@ export type PlaceVerdict =
   | {
       status: "matched";
       placeId: string;
-      displayName: string | null;
-      /** Google's address, for match audits only: never stored. */
-      formattedAddress: string | null;
       /** address: same house number and street; distance: a building within 75 m. */
       matchedBy: "address" | "distance";
       /** building: an apartment complex (has ratings/photos); address: a bare premise. */
@@ -155,13 +151,7 @@ export function judgePlaceCandidates(u: PlaceMatchUnit, candidates: readonly Pla
     }
     const d = d0;
     const distanceM = d === null ? null : Math.round(d);
-    const base = {
-      status: "matched" as const,
-      placeId: c.id,
-      displayName: c.displayName,
-      formattedAddress: c.formattedAddress,
-      distanceM,
-    };
+    const base = { status: "matched" as const, placeId: c.id, distanceM };
     let scored: Scored | null = null;
     if (sameAddress)
       scored = building
@@ -171,7 +161,14 @@ export function judgePlaceCandidates(u: PlaceMatchUnit, candidates: readonly Pla
       const confidence = Math.round((0.6 + 0.2 * (1 - d / PLACE_MATCH_MAX_METRES)) * 100) / 100;
       scored = { verdict: { ...base, matchedBy: "distance", placeKind: "building", confidence }, rank: 1 };
     }
-    if (scored && (!best || scored.rank > best.rank)) best = scored;
+    // Better tier wins; within the distance tier, the nearer building (two complexes within 75 m).
+    if (
+      scored &&
+      (!best ||
+        scored.rank > best.rank ||
+        (scored.rank === 1 && best.rank === 1 && (scored.verdict.distanceM ?? Infinity) < (best.verdict.distanceM ?? Infinity)))
+    )
+      best = scored;
   }
   if (best) return best.verdict;
   if (tooFar > 0) return { status: "no_match", reason: "too_far" };

@@ -12,7 +12,7 @@ describe("parseTextSearch", () => {
         places: [
           {
             id: "ChIJ1",
-            displayName: { text: "The Beacon", languageCode: "en" },
+            displayName: { text: "The Beacon", languageCode: "en" }, // not asked for; ignored
             formattedAddress: "3510 Beacon Ave, Fremont, CA 94538, USA",
             location: { latitude: 37.5, longitude: -121.9 },
             types: ["apartment_complex", 7],
@@ -25,12 +25,11 @@ describe("parseTextSearch", () => {
     ).toEqual([
       {
         id: "ChIJ1",
-        displayName: "The Beacon",
         formattedAddress: "3510 Beacon Ave, Fremont, CA 94538, USA",
         location: { lat: 37.5, lon: -121.9 },
         types: ["apartment_complex"],
       },
-      { id: "ChIJ2", displayName: null, formattedAddress: null, location: null, types: [] },
+      { id: "ChIJ2", formattedAddress: null, location: null, types: [] },
     ]);
     expect(parseTextSearch({})).toEqual([]);
     expect(parseTextSearch(null)).toEqual([]);
@@ -52,6 +51,8 @@ describe("createSearchText", () => {
     const headers = seen[0]!.init.headers as Record<string, string>;
     expect(headers["X-Goog-Api-Key"]).toBe("test-key");
     expect(headers["X-Goog-FieldMask"]).toBe(TEXT_SEARCH_FIELD_MASK);
+    // No displayName: nothing of Google's but the place id is kept, so it is not asked for.
+    expect(TEXT_SEARCH_FIELD_MASK).toBe("places.id,places.formattedAddress,places.location,places.types");
     expect(JSON.parse(seen[0]!.init.body as string)).toEqual({
       textQuery: "3510 Beacon Ave, Fremont, CA",
       maxResultCount: 5,
