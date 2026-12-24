@@ -9,7 +9,9 @@
 #      and records a `skipped` run for any source with no file, a failed ingest, or a
 #      challenge. A source is never silent.
 #      On other days steps 2 and 3 are left out: nothing is recorded for those sources.
-#   daily-scrape.sh --ingest-only    step 3 alone (after an interactive /scrape-listings)
+#   4. pnpm listings places-match --limit 200: Google place ids for new apartment units
+#      (AGE-47), every run, at most 200 Text Search requests.
+#   daily-scrape.sh --ingest-only    steps 3 and 4 alone (after an interactive /scrape-listings)
 #   daily-scrape.sh --chrome-now     every step, whatever the day (a manual run)
 # Exit code is non-zero if anything failed (2 for an unknown argument).
 set -euo pipefail
@@ -316,6 +318,12 @@ for src in ${SOURCES[@]+"${SOURCES[@]}"}; do
     failed=1
   fi
 done
+
+# 4. Google place ids for new apartment units (AGE-47); idempotent, capped per day.
+if pnpm listings places-match --limit 200; then :; else
+  stamp "places-match failed (exit $?)"
+  failed=1
+fi
 
 stamp "daily-scrape end exit=$failed duration=$(( $(date +%s) - started ))s"
 exit "$failed"
