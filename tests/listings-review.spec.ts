@@ -173,3 +173,59 @@ test("each card shows a minimap, or 'Location not listed' without coordinates (A
   await expect(card.getByText("Location not listed · San Jose")).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("typing a new centre looks it up, saves its coordinates and changes the distances (geocode mocked)", async ({ page }) => {
+  fixture("reset-reviews");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const cors = {
+    "access-control-allow-origin": "*",
+    "access-control-allow-headers": "authorization, apikey, content-type, x-client-info",
+    "access-control-allow-methods": "GET, OPTIONS",
+  };
+  const asked: string[] = [];
+  await page.route("**/functions/v1/geocode*", async (route) => {
+    const req = route.request();
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    asked.push(new URL(req.url()).searchParams.get("q") ?? "");
+    await route.fulfill({
+      headers: cors,
+      json: [
+        { label: "San Jose, Santa Clara County, CA", lat: 37.3382, lon: -121.8863, kind: "city" },
+        { label: "San Jose, Costa Rica", lat: 9.93, lon: -84.08, kind: "city" },
+      ],
+    });
+  });
+  await page.goto("/?listings");
+  await page.getByLabel("Email").first().fill(EMAIL);
+  await page.getByLabel("Password").first().fill(PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).last().click();
+
+  const distance = page.locator(".deck-distance");
+  await expect(page.getByText("101 Fixture Ave").first()).toBeVisible();
+  await expect(distance).toContainText("mi from Fremont");
+  const before = await distance.innerText();
+
+  try {
+    await page.getByRole("button", { name: /^Edit search/ }).click();
+    const save = page.getByRole("button", { name: "Save", exact: true });
+    await page.getByLabel("Center").fill("san jose");
+    await expect(save).toBeDisabled();
+    await expect(page.getByText("Found: San Jose, Santa Clara County, CA · 37.34, −121.89")).toBeVisible();
+    await expect(save).toBeEnabled();
+    expect(asked).toEqual(["san jose"]);
+    const patch = page.waitForRequest(
+      (r) => r.method() === "PATCH" && r.url().includes("/rest/v1/listing_searches"),
+    );
+    await save.click();
+    const body = (await patch).postDataJSON() as Record<string, unknown>;
+    expect(body).toMatchObject({ center_label: "San Jose, Santa Clara County, CA", center_lat: 37.3382, center_lon: -121.8863 });
+    await expect(page.getByText(/Search saved\. Your apartments are updated/)).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Edit search: San Jose/ })).toBeVisible();
+    await expect(distance).toContainText("mi from San Jose");
+    expect(await distance.innerText()).not.toBe(before);
+    expect(errors).toEqual([]);
+  } finally {
+    fixture("seed"); // put the shared fixture search back at Fremont
+  }
+});

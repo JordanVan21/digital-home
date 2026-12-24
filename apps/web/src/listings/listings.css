@@ -1286,3 +1286,41 @@
   font-size: 12px;
   color: var(--muted);
 }
+
+/* Search editor: place lookup under the Center field */
+.geo-status {
+  display: grid;
+  gap: 6px;
+  margin-top: -4px;
+}
+.geo-status p {
+  margin: 0;
+  font-size: 12px;
+}
+.geo-found {
+  color: var(--ink);
+}
+.geo-alternatives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.geo-alternatives button {
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.geo-status .link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, SlidersHorizontal } from "lucide-react";
 import { DEFAULT_SEARCH, type SearchCriteria } from "@house/contracts";
-import { saveSearch, type SavedSearch } from "./data";
+import { geocodePlace, saveSearch, type GeoMatch, type SavedSearch } from "./data";
 import { searchLabel, searchPillLabel } from "./format";
 import { Popover } from "./Popover";
 
@@ -38,6 +38,17 @@ const toValues = (s: SearchCriteria): Values => ({
   beds: s.minBeds === undefined ? "" : String(s.minBeds),
   baths: s.minBaths === undefined ? "" : String(s.minBaths),
 });
+const MINUS = "\u2212";
+const coord = (n: number) => n.toFixed(2).replace("-", MINUS);
+export const GEOCODE_DEBOUNCE_MS = 500;
+
+type Lookup =
+  | { state: "idle" }
+  | { state: "searching" }
+  | { state: "none" }
+  | { state: "error" }
+  | { state: "found"; matches: GeoMatch[]; picked: number };
+
 const number = (t: string) => {
   const clean = t.replace(/[$,\s]/g, "");
   return clean === "" ? NaN : Number(clean);
@@ -75,12 +86,66 @@ export function SearchForm({
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [exact, setExact] = useState(false);
+  const [lookup, setLookup] = useState<Lookup>({ state: "idle" });
+  // The text the current coordinates belong to. Typing anything else makes the form
+  // unsaveable until a place is found (or the coordinates are typed by hand).
+  const [resolvedFor, setResolvedFor] = useState(() => v.label.trim());
+  const [pickedLabel, setPickedLabel] = useState<string | null>(null);
+  const resolvedRef = useRef(resolvedFor);
+  const token = useRef(0);
+  const [retry, setRetry] = useState(0);
   const center = useRef<HTMLInputElement>(null);
   const id = useId();
   useEffect(() => {
     if (focusOnMount) center.current?.focus();
     // Only when the form first opens.
   }, []);
+  const text0 = v.label.trim();
+  useEffect(() => {
+    const mine = ++token.current;
+    if (text0 === resolvedRef.current || text0.length < 2) {
+      setLookup({ state: "idle" });
+      return;
+    }
+    setLookup({ state: "idle" });
+    const timer = setTimeout(() => {
+      if (token.current !== mine) return;
+      setLookup({ state: "searching" });
+      geocodePlace(text0).then(
+        (matches) => {
+          if (token.current !== mine) return;
+          const top = matches[0];
+          if (!top) return setLookup({ state: "none" });
+          resolvedRef.current = text0;
+          setResolvedFor(text0);
+          setPickedLabel(top.label);
+          setV((cur) => ({ ...cur, lat: String(top.lat), lon: String(top.lon) }));
+          setLookup({ state: "found", matches: matches.slice(0, 5), picked: 0 });
+        },
+        () => token.current === mine && setLookup({ state: "error" }),
+      );
+    }, GEOCODE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [text0, retry]);
+
+  const pick = (i: number) => {
+    if (lookup.state !== "found") return;
+    const m = lookup.matches[i];
+    if (!m) return;
+    setPickedLabel(m.label);
+    setV({ ...v, lat: String(m.lat), lon: String(m.lon) });
+    setLookup({ ...lookup, picked: i });
+  };
+  // Typing coordinates by hand counts as choosing the place.
+  const setCoord = (k: "lat" | "lon") => (e: React.ChangeEvent<HTMLInputElement>) => {
+    token.current++;
+    resolvedRef.current = text0;
+    setResolvedFor(text0);
+    setPickedLabel(null);
+    setLookup({ state: "idle" });
+    setV({ ...v, [k]: e.target.value });
+  };
+  const resolved = text0 === resolvedFor;
   const errors = validate(v);
   const invalid = Object.keys(errors).length > 0;
   // Location errors are shown even while "Exact location" is closed.
@@ -90,9 +155,9 @@ export function SearchForm({
   ) => setV({ ...v, [k]: e.target.value });
 
   const submit = async () => {
-    if (invalid) return;
+    if (invalid || !resolved || lookup.state === "searching") return;
     const criteria: SearchCriteria = {
-      center: { label: v.label.trim(), lat: number(v.lat), lon: number(v.lon) },
+      center: { label: (pickedLabel ?? v.label).trim(), lat: number(v.lat), lon: number(v.lon) },
       radiusMiles: number(v.radius),
       maxRentCents: Math.round(number(v.rent) * 100),
       ...(v.beds === "" ? {} : { minBeds: Number(v.beds) }),
@@ -150,6 +215,42 @@ export function SearchForm({
       }}
     >
       {field("label", "Center", text("label", { ref: center, autoComplete: "off" }))}
+      <div className="geo-status" role="status" aria-live="polite">
+        {lookup.state === "searching" && <p className="muted">Looking up that place…</p>}
+        {lookup.state === "none" && <p className="field-error">Couldn't find that place. Check the spelling or add the state.</p>}
+        {lookup.state === "error" && (
+          <p className="field-error">
+            Couldn't look that place up right now.{" "}
+            <button type="button" className="link-button" onClick={() => setRetry(retry + 1)}>
+              Try again
+            </button>
+          </p>
+        )}
+        {lookup.state === "found" && resolved && (
+          <>
+            <p className="geo-found">
+              Found: {lookup.matches[lookup.picked]!.label} ·{" "}
+              {coord(lookup.matches[lookup.picked]!.lat)}, {coord(lookup.matches[lookup.picked]!.lon)}
+            </p>
+            {lookup.matches.length > 1 && (
+              <ul className="geo-alternatives" aria-label="Other places">
+                {lookup.matches.map((m, i) =>
+                  i === lookup.picked ? null : (
+                    <li key={`${m.label}-${i}`}>
+                      <button type="button" className="glass-inset" onClick={() => pick(i)}>
+                        {m.label}
+                      </button>
+                    </li>
+                  ),
+                )}
+              </ul>
+            )}
+          </>
+        )}
+        {!resolved && lookup.state === "idle" && (
+          <p className="muted">Pick the place you mean</p>
+        )}
+      </div>
       <button
         type="button"
         className="disclosure"
@@ -161,8 +262,8 @@ export function SearchForm({
       </button>
       {showExact && (
         <div className="exact-location">
-          {field("lat", "Latitude", text("lat", { inputMode: "decimal" }))}
-          {field("lon", "Longitude", text("lon", { inputMode: "decimal" }))}
+          {field("lat", "Latitude", text("lat", { inputMode: "decimal", onChange: setCoord("lat") }))}
+          {field("lon", "Longitude", text("lon", { inputMode: "decimal", onChange: setCoord("lon") }))}
         </div>
       )}
       {field(
@@ -216,7 +317,7 @@ export function SearchForm({
         <button
           type="submit"
           className="like-button pill-button"
-          disabled={invalid || busy}
+          disabled={invalid || busy || !resolved || lookup.state === "searching"}
         >
           {busy ? "Saving…" : submitLabel}
         </button>

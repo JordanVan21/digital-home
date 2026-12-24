@@ -7,6 +7,7 @@ import {
   type SearchCriteria,
 } from "@house/contracts";
 import { supabase } from "../state/cloud";
+import { SUPABASE_ANON_KEY, SUPABASE_URL } from "../state/cloudConfig";
 
 export type UnitCard = {
   id: string;
@@ -103,6 +104,26 @@ export async function listMySearches(): Promise<SavedSearch[]> {
       ...(minBaths === null ? {} : { minBaths }),
     };
   });
+}
+
+export type GeoMatch = { label: string; lat: number; lon: number; kind: "city" | "neighborhood" | "address" };
+
+/** Looks a place up through the `geocode` Edge Function (OpenStreetMap); [] when nothing matches. */
+export async function geocodePlace(q: string, signal?: AbortSignal): Promise<GeoMatch[]> {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error("Sign in to look up places.");
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/geocode?${new URLSearchParams({ q })}`, {
+    headers: { authorization: `Bearer ${token}`, apikey: SUPABASE_ANON_KEY },
+    signal,
+  });
+  if (!res.ok) throw new Error(`Place lookup failed (${res.status}).`);
+  const rows = (await res.json()) as unknown;
+  if (!Array.isArray(rows)) throw new Error("Place lookup failed.");
+  return rows.filter(
+    (r): r is GeoMatch =>
+      typeof r?.label === "string" && Number.isFinite(r?.lat) && Number.isFinite(r?.lon),
+  );
 }
 
 /** Creates (no id) or updates a search; returns its id. */
