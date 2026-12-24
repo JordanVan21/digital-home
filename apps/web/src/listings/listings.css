@@ -1286,3 +1286,93 @@
   font-size: 12px;
   color: var(--muted);
 }
+
+/* Search editor: place lookup under the Center field */
+.geo-status {
+  display: grid;
+  gap: 6px;
+  margin-top: -4px;
+}
+.geo-status p {
+  margin: 0;
+  font-size: 12px;
+}
+.geo-found {
+  color: var(--ink);
+}
+.geo-alternatives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.geo-alternatives button {
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+.geo-status .link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Google place rating and photo credits (AGE-47). Google's terms require the photo authors and
+   the "Google Maps" attribution to stay visible wherever Google photos are shown. */
+.google-rating {
+  margin: 2px 0;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+.google-rating a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 2px;
+}
+.google-rating a:hover,
+.google-rating a:focus-visible {
+  color: var(--ink);
+  text-decoration-color: currentColor;
+}
+.google-credit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 6px 4px 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.short-card .google-credit {
+  margin: 6px 14px 0;
+}
+.google-credit-label {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+.google-credit a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.google-credit a:hover,
+.google-credit a:focus-visible {
+  color: var(--ink);
+}
+.google-maps-attribution {
+  margin-left: auto;
+  font-family: Roboto, Arial, sans-serif;
+  font-weight: 500;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}

@@ -37,7 +37,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ["packages/{aesthetic-planner,contracts,scene-engine,listings}/**/*.test.ts", "apps/**/*.test.{ts,tsx}"],
+    include: ["packages/{aesthetic-planner,contracts,scene-engine,listings}/**/*.test.ts", "apps/**/*.test.{ts,tsx}", "supabase/functions/**/*.test.ts"],
     environment: "node",
     restoreMocks: true,
     server: {

@@ -203,6 +203,60 @@ try {
     check(`photos first: paging by ${lim} across the boundary returns every unit once`, seen.join() === 'p1,p2,p3,n1,n2,n3', seen.join())
   }
 
+  // Google place (AGE-47): place_id/place_kind come from listing_place_matches (matched rows
+  // only). A building match counts as having photos for the sort; a bare address match and a
+  // no_match row do not.
+  const { data: s5, error: s5e } = await a.c.from('listing_searches').insert({
+    label: tag + '-5', center_lat: 47.6, center_lon: -122.3, radius_miles: 10, max_rent_cents: 300000, active: false,
+  }).select('id').single()
+  if (s5e) throw new Error(s5e.message)
+  const { data: us5, error: e8 } = await admin.from('listing_units').insert([
+    mkp('g1', 1, null), // no photos, address match → photo-less
+    mkp('g2', 2, null), // no photos, no_match row → photo-less
+    mkp('g3', 5, null), // no photos, building match → counts as photos
+    mkp('g4', 3, 'https://example.com/g4.jpg'), // listing photo, building match
+    mkp('g5', 8, 'https://example.com/g5.jpg'), // listing photo, no match row
+    mkp('g6', 4, null), // no photos, no row at all
+  ]).select('id, fingerprint')
+  if (e8) throw new Error(e8.message)
+  unitIds.push(...us5.map((u) => u.id))
+  const gid = (n) => us5.find((u) => u.fingerprint === `${tag}-${n}`).id
+  const pm = (n, kind, place) => ({
+    unit_id: gid(n), status: 'matched', place_id: place, matched_by: 'address', place_kind: kind,
+    confidence: 0.9, distance_m: 10,
+  })
+  const { error: pme } = await admin.from('listing_place_matches').insert([
+    pm('g1', 'address', `${tag}-place-g1`),
+    { unit_id: gid('g2'), status: 'no_match', reason: 'no_results' },
+    pm('g3', 'building', `${tag}-place-g3`),
+    pm('g4', 'building', `${tag}-place-g4`),
+  ])
+  if (pme) throw new Error(pme.message)
+  await admin.from('search_matches').insert(us5.map((u) => ({ search_id: s5.id, unit_id: u.id })))
+  const call5 = (args = {}) => a.c.rpc('my_listing_units', { p_search_id: s5.id, p_decision: 'all', ...args })
+  r = await call5()
+  check('place: rpc succeeds', !r.error, r.error?.message)
+  const row5 = (n) => (r.data ?? []).find((x) => x.street.startsWith(n))
+  check('place: building match returns place_id and kind', row5('g3')?.place_id === `${tag}-place-g3` && row5('g3')?.place_kind === 'building', JSON.stringify(row5('g3')))
+  check('place: address match returns kind address', row5('g1')?.place_id === `${tag}-place-g1` && row5('g1')?.place_kind === 'address', JSON.stringify(row5('g1')))
+  check('place: no_match row returns nulls', row5('g2') && row5('g2').place_id === null && row5('g2').place_kind === null, JSON.stringify(row5('g2')))
+  check('place: no row returns nulls', row5('g6') && row5('g6').place_id === null && row5('g6').place_kind === null, JSON.stringify(row5('g6')))
+  check('place: lat/lon still returned', row5('g1') && 'lat' in row5('g1') && 'lon' in row5('g1'))
+  check('place: building match sorts with photo units; address/no_match do not', names(r).join() === 'g4,g3,g5,g1,g2,g6', names(r).join())
+  {
+    const seen = []
+    let cur = {}
+    for (let i = 0; i < 10; i++) {
+      const pg = await call5({ p_limit: 2, ...cur })
+      if (pg.error) throw new Error(pg.error.message)
+      if (!pg.data.length) break
+      seen.push(...names(pg))
+      const l = pg.data[pg.data.length - 1]
+      cur = { p_after_sort: l.sort_key, p_after_id: l.id }
+    }
+    check('place: paging by 2 returns every unit once in order', seen.join() === 'g4,g3,g5,g1,g2,g6', seen.join())
+  }
+
   r = await call(b, {})
   check("another user's search returns nothing", !r.error && r.data.length === 0, r.error?.message)
   r = await call(b, { p_decision: 'like' })

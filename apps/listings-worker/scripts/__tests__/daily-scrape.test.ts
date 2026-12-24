@@ -30,6 +30,8 @@ const weekday = new Intl.DateTimeFormat("en-US", {
 }).format(new Date());
 const otherDay = weekday === "Sun" ? "Mon" : "Sun";
 const ALL_DAYS = "Mon,Tue,Wed,Thu,Fri,Sat,Sun";
+/** The last step of every run (AGE-47). */
+const PLACES_CALL = "listings places-match --limit 200";
 const PLAN_CALL =
   "--filter @house/listings-worker exec tsx scripts/active-searches.ts";
 const plan = (n: number) =>
@@ -157,6 +159,7 @@ describe("daily-scrape.sh", () => {
       PLAN_CALL,
       expect.stringMatching(/^listings ingest --skip zillow --reason Chrome or Claude unavailable: claude exit 137/),
       expect.stringMatching(/^listings ingest --skip apartments_com --reason Chrome or Claude unavailable: claude exit 137/),
+      PLACES_CALL,
     ]);
   }, WATCHDOG_TEST_MS);
 
@@ -275,6 +278,7 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
       PLAN_CALL,
       "listings ingest --skip zillow --reason URL guard self-test failed",
       "listings ingest --skip apartments_com --reason URL guard self-test failed",
+      PLACES_CALL,
     ]);
   });
 
@@ -283,7 +287,7 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
     const r = run({ STUB_RAN: join(root, "ran") });
     expect(r.status).toBe(0);
     expect(existsSync(join(root, "ran"))).toBe(false);
-    expect(r.calls).toEqual(["listings:once", PLAN_CALL]);
+    expect(r.calls).toEqual(["listings:once", PLAN_CALL, PLACES_CALL]);
   });
 
   it("ingests by absolute path, --complete only from meta; skips only when the worker recorded nothing", () => {
@@ -307,6 +311,7 @@ esac; exit 0`,
       `listings ingest ${z} --source zillow --complete`,
       "listings ingest --skip zillow --reason ingest failed: exit 2: Cannot read file",
       `listings ingest ${a} --source apartments_com`,
+      PLACES_CALL,
     ]);
     expect(r.stdout).toMatch(/apartments_com: ingest recorded a failed run/);
   });
@@ -325,12 +330,14 @@ echo 'zillow: press-and-hold challenge on page 3' > "zillow-$TODAY.skipped.txt"`
       `listings ingest ${z} --source zillow`,
       "listings ingest --skip zillow --reason zillow: press-and-hold challenge on page 3",
       expect.stringMatching(/^listings ingest --skip apartments_com --reason Chrome or Claude unavailable: claude exit 0, no inbox file/),
+      PLACES_CALL,
     ]);
 
     const again = run({}, ["--ingest-only"]);
     expect(again.status).toBe(0);
     expect(again.calls.slice(r.calls.length)).toEqual([
       `listings ingest ${z} --source zillow`,
+      PLACES_CALL,
     ]);
     expect(again.stdout).toMatch(/apartments_com: no inbox file for .*; nothing to ingest/);
   });
@@ -376,6 +383,7 @@ echo 'zillow: press-and-hold challenge on page 3' > "zillow-$TODAY.skipped.txt"`
       PLAN_CALL,
       `listings ingest ${z} --source zillow`,
       expect.stringMatching(/^listings ingest --skip apartments_com --reason Chrome or Claude unavailable: claude exit 1, no inbox file/),
+      PLACES_CALL,
     ]);
     // Kept, not deleted: each earlier file is in previous/ with a timestamp suffix.
     const previous = readdirSync(join(inbox, "previous")).sort();
@@ -390,7 +398,7 @@ echo 'zillow: press-and-hold challenge on page 3' > "zillow-$TODAY.skipped.txt"`
     // --ingest-only moves nothing: it ingests what is there now.
     const again = run({}, ["--ingest-only"]);
     expect(again.status).toBe(0);
-    expect(again.calls.slice(r.calls.length)).toEqual([`listings ingest ${z} --source zillow`]);
+    expect(again.calls.slice(r.calls.length)).toEqual([`listings ingest ${z} --source zillow`, PLACES_CALL]);
     expect(readdirSync(join(inbox, "previous"))).toHaveLength(4);
   });
 
@@ -438,7 +446,7 @@ sleep 60 & wait`,
       const r = run({ STUB_RAN: join(root, "ran"), CHROME_SCRAPE_DAYS: otherDay });
       expect(r.status).toBe(0);
       expect(existsSync(join(root, "ran"))).toBe(false);
-      expect(r.calls).toEqual(["listings:once"]);
+      expect(r.calls).toEqual(["listings:once", PLACES_CALL]);
       expect(r.stdout).toContain(
         `chrome step not scheduled today (${weekday}; CHROME_SCRAPE_DAYS=${otherDay})`,
       );
@@ -489,7 +497,7 @@ sleep 60 & wait`,
       writeFileSync(z, "[]");
       const r = run({ CHROME_SCRAPE_DAYS: otherDay }, ["--ingest-only"]);
       expect(r.status).toBe(0);
-      expect(r.calls).toEqual([`listings ingest ${z} --source zillow`]);
+      expect(r.calls).toEqual([`listings ingest ${z} --source zillow`, PLACES_CALL]);
     });
 
     it("rejects an unknown argument", () => {

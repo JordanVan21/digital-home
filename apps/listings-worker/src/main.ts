@@ -10,6 +10,7 @@
 //   pnpm listings dedupe [--dry-run] [--limit N]                  merge duplicate units (AGE-22)
 //   pnpm listings classify [--dry-run]                            office/land/parking/room ads out of the apartments (AGE-27)
 //   pnpm listings split [--dry-run] [--exclude-file <path>]                               split units holding unrelated ads (AGE-23)
+//   pnpm listings places-match [--limit N] [--dry-run] [--refresh-days 30] [--audit]       Google place id per apartment unit (AGE-47)
 // Runs on the Mac with the service-role key (never in a client). See README.md.
 // Exit codes: 0 ok; 1 a run was recorded as failed; 2 usage error (nothing recorded);
 // 3 crashed or hit the hard deadline (a run may not have been recorded).
@@ -27,6 +28,7 @@ import { acquireSourceLock } from "./lock";
 import { stamp, trimLog } from "./logs";
 import { readInputFile } from "./inputFile";
 import { hashPhotoUrl } from "./photoHash";
+import { runPlacesMatch } from "./placesMain";
 import { createSupabaseRepository } from "./repository";
 import { UsageError, execute, formatTable, parseArgs } from "./run";
 import { scrapeOwnerIdsFromEnv } from "./searchPolicy";
@@ -56,6 +58,17 @@ const finish = (code: number): never => {
   console.log(stamp(`listings end exit=${code} duration=${secs}s`));
   process.exit(code);
 };
+
+// places-match reads no listing site and takes no source lock: its own entry (AGE-47).
+if (process.argv[2] === "places-match") {
+  console.log(stamp(`listings start ${process.argv.slice(2).join(" ")}`));
+  try {
+    finish((await runPlacesMatch(process.argv.slice(3), process.env)).exitCode);
+  } catch (err) {
+    console.error(stamp(String((err as Error)?.stack ?? err)));
+    finish(3);
+  }
+}
 
 try {
   const cmd = parseArgs(process.argv.slice(2));

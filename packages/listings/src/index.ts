@@ -5,3 +5,4 @@ export * from "./fingerprint";
 export * from "./match";
 export * from "./facts";
 export * from "./classify";
+export * from "./places";

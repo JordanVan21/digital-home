@@ -21,6 +21,7 @@ pnpm listings classify [--dry-run]                  # label stored ads apartment
 pnpm listings dedupe [--dry-run] [--limit 50] [--exclude <unitId,unitId>]
 pnpm listings backfill-facts [--limit N]   # fill postings' own facts from stored data, no network
 pnpm listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]
+pnpm listings places-match [--limit N] [--dry-run] [--refresh-days 30] [--audit]   # Google place id per apartment unit (AGE-47)
 pnpm --filter @house/listings-worker seed-search [--email you@example.com]
 ```
 
@@ -181,6 +182,62 @@ the script logs "caffeinate not found; the Mac may sleep during this run" and ca
 Logs: `~/Library/Logs/digital-home/listings.log` (stdout: ISO-timestamped start and end lines with exit code and duration, plus the count table) and `listings.err.log` (stderr). Each is trimmed to its last 5,000 lines whenever the worker starts.
 
 **Deadline.** `once` and `ingest` accept `--deadline-minutes <n>` (default 360). If the run is still going then, the in-flight run is recorded `failed` with `deadline exceeded after <n> min`, no further runs start, and the exit code is 1. This keeps a hung run from blocking every later daily run.
+
+## Google Places: ratings and photos (AGE-47)
+
+Zillow and Apartments.com cards arrive without photos (AGE-44), so each apartment unit is
+matched to its Google place, and the app shows Google's rating and photos for it.
+
+**Terms of service.** The Google Maps Platform terms let us store a **place id**
+indefinitely, but not Google content such as ratings, reviews, photos or photo URLs
+(beyond short-lived caching). So:
+
+- `listing_place_matches` (migration `20261224160000`) holds only the place id and our own
+  match metadata: status, matched_by (`address` / `distance`), place_kind (`building` /
+  `address`), confidence, distance_m, reason, our query and matched_at. Google's place
+  name is not stored either: `display_name` is deprecated, always null and held null by a
+  check (migration `20261224170000`, AGE-47 fix round 1), and Text Search is not asked for it.
+- Ratings and photos are fetched on demand by the Supabase Edge Function `places`
+  (`supabase/functions/places`), which caches only in memory, for at most an hour.
+- The key (`GOOGLE_MAPS_API_KEY`) lives in the repo-root `.env` for this worker and as a
+  Supabase function secret. It is never in `apps/web` or the web bundle.
+
+**Matching** (`places-match`, pure rules in `packages/listings/src/places.ts`). For each
+apartment unit with no match row, or one older than `--refresh-days` (default 30): one
+Text Search (New) request, "<building name>, <street>, <city>, CA" (the building name
+comes from a Zillow / Apartments.com title such as "Beacon - Studio"), biased to 300 m
+around the unit's pin, field mask `id, formattedAddress, location, types`.
+A result is accepted when it is housing (apartment complex / building, condominium,
+premise, street address) and either has the same house number and street (canonical form,
+a missing suffix allowed) within 1 km of our pin, or is an apartment building within 75 m.
+A bare premise at another address is never accepted (that is the house next door).
+Otherwise a `no_match` row records why: `no_address` (no street with a house number and
+no building name: no request is made), `no_results`, `not_residential`,
+`address_mismatch` or `too_far`. Requests are spaced 200 ms apart, 429/5xx are retried
+with backoff, any other error stops the run without recording the unit. The output ends
+with the request count. `--dry-run` still makes the requests but writes nothing;
+`--audit` prints, per unit, our query and the place id or no_match reason (never Google's
+name or address).
+
+`daily-scrape.sh` runs `places-match --limit 200` at the end of every run, so new units get
+matched within a day. `--limit` caps units, not requests: a run searches at most 200 units,
+and a retried 429/5xx counts again (up to 4 requests per unit), so one run makes at most
+800 requests and usually about 200. A manual `--ingest-only` or `--chrome-now` run adds another.
+
+**The `places` function** (deployed with `supabase functions deploy places`; the gateway
+verifies the JWT and the function asks Supabase Auth too, so the anon key alone gets 401):
+
+- `GET /functions/v1/places/details?place_id=<id>` -> `{ placeId, rating, userRatingCount,
+  googleMapsUri, photos: [{ name, widthPx, heightPx, authorAttributions }] }` (first 6).
+- `GET /functions/v1/places/photo?name=<photo name>&maxWidthPx=800` -> 302 to Google's
+  short-lived image URL; add `&format=json` for `{ photoUri }` (an `<img>` cannot send the
+  Authorization header, so the web app fetches the URI and uses it as the `src`).
+- Only place ids present in `listing_place_matches` are served; 60 details and 300 photo
+  requests per user per minute (approximate: limits and caches are per Edge Function
+  isolate, and the platform may run several); CORS for `http://localhost:5173` plus any origins in the
+  `PLACES_ALLOWED_ORIGINS` secret.
+- Checks: `node --env-file=.env scripts/check-places-function.mjs` (live) and
+  `scripts/check-listing-place-matches.mjs` (table and RLS).
 
 ## Safety notes
 
