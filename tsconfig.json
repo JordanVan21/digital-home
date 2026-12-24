@@ -1,10 +1,13 @@
 {
   "extends": "./tsconfig.base.json",
   "include": [
+    "apps/listings-worker/src",
+    "apps/listings-worker/scripts",
     "apps/planner-server/src",
     "apps/web/src",
     "packages/aesthetic-planner/src",
     "packages/contracts/src",
+    "packages/listings/src",
     "packages/scene-engine/src",
     "vitest.config.ts",
     "playwright.config.ts",

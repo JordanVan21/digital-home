@@ -1,18 +1,110 @@
 import { useEffect, useRef, useState } from "react";
 import { CloudUpload, LogOut, UserRound } from "lucide-react";
-import { editor } from "../state/editor";
 import { loadCloudRooms, signOutCloud, supabase } from "../state/cloud";
+
+// Loaded on demand so the listings route never creates the editor.
+const loadEditor = () => import("../state/editor").then((m) => m.editor);
+
+const COPY = {
+  rooms: {
+    signedIn: "My scans",
+    signInLabel: "Sign in to open your scans",
+    title: "Open your scans",
+    body: "Sign in with the same account as the House iPhone app.",
+  },
+  listings: {
+    signedIn: "Account",
+    signInLabel: "Sign in",
+    title: "Sign in to House",
+    body: "Your search, likes and passes are saved to your account.",
+  },
+} as const;
+
+type Purpose = keyof typeof COPY;
+
+/** Email + password form; inline on the listings sign-in panel, or in the account menu. */
+export function CloudSignInForm({
+  purpose = "rooms",
+  onSignedIn,
+  showIntro = true,
+}: {
+  purpose?: Purpose;
+  onSignedIn: (email: string) => void | Promise<void>;
+  showIntro?: boolean;
+}) {
+  const copy = COPY[purpose];
+  const [form, setForm] = useState({ email: "", password: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const signIn = async () => {
+    setBusy(true);
+    setError(null);
+    const { data, error } = await supabase.auth.signInWithPassword(form);
+    if (error) {
+      setError(error.message);
+      setBusy(false);
+      return;
+    }
+    await onSignedIn(data.user.email ?? form.email);
+    setBusy(false);
+  };
+  return (
+    <form
+      className="cloud-signin"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void signIn();
+      }}
+    >
+      {showIntro && (
+        <>
+          <p className="cloud-title">{copy.title}</p>
+          <p>{copy.body}</p>
+        </>
+      )}
+      <input
+        type="email"
+        placeholder="Email"
+        aria-label="Email"
+        autoComplete="username"
+        value={form.email}
+        onChange={(e) => setForm({ ...form, email: e.target.value })}
+      />
+      <input
+        type="password"
+        placeholder="Password"
+        aria-label="Password"
+        autoComplete="current-password"
+        value={form.password}
+        onChange={(e) => setForm({ ...form, password: e.target.value })}
+      />
+      {error && <p className="cloud-error">{error}</p>}
+      <button
+        type="submit"
+        className="cloud-submit"
+        disabled={busy || !form.email || !form.password}
+      >
+        <span>{busy ? "Signing in…" : "Sign in"}</span>
+      </button>
+    </form>
+  );
+}
 
 /**
  * Sign in with the same account as the iPhone app to open its scanned rooms.
  * Signing in adds them to the room switcher and opens the newest one.
+ * With `purpose="listings"` the copy is about apartments and no rooms are loaded.
  */
-export function CloudAccount() {
+export function CloudAccount({
+  purpose = "rooms",
+  onSignedIn,
+}: {
+  purpose?: Purpose;
+  onSignedIn?: () => void;
+} = {}) {
+  const copy = COPY[purpose];
   const [email, setEmail] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ email: "", password: "" });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const container = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -33,44 +125,47 @@ export function CloudAccount() {
     return () => window.removeEventListener("pointerdown", close);
   }, [open]);
 
-  const signIn = async () => {
-    setBusy(true);
-    setError(null);
-    const { data, error } = await supabase.auth.signInWithPassword(form);
-    if (error) {
-      setError(error.message);
-      setBusy(false);
+  const signedIn = async (address: string) => {
+    setEmail(address);
+    if (purpose === "listings") {
+      setOpen(false);
+      onSignedIn?.();
       return;
     }
-    setEmail(data.user.email ?? form.email);
     const ids = await loadCloudRooms();
-    setBusy(false);
     setOpen(false);
+    const editor = await loadEditor();
     if (ids[0]) await editor.switchRoom(ids[0]);
     editor.notify(
       ids.length
         ? `Loaded ${ids.length} scanned room${ids.length === 1 ? "" : "s"}.`
         : "Signed in. No processed scans yet.",
     );
+    onSignedIn?.();
   };
 
   const signOut = async () => {
     setOpen(false);
     await signOutCloud();
     setEmail(null);
-    editor.notify("Signed out. Scanned rooms stay on the server.");
+    if (purpose === "rooms")
+      (await loadEditor()).notify("Signed out. Scanned rooms stay on the server.");
   };
 
   return (
     <div className="menu-container" ref={container}>
       <button
         className="room-switcher glass-inset"
-        aria-label={email ? `Account: ${email}` : "Sign in to open your scans"}
+        aria-label={email ? `Account: ${email}` : copy.signInLabel}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
-        {email ? <UserRound size={16} /> : <CloudUpload size={16} />}
-        <span>{email ? "My scans" : "Sign in"}</span>
+        {email || purpose === "listings" ? (
+          <UserRound size={16} />
+        ) : (
+          <CloudUpload size={16} />
+        )}
+        <span>{email ? copy.signedIn : "Sign in"}</span>
       </button>
       {open && (
         <div className="room-menu cloud-menu glass" role="dialog" aria-label="Account">
@@ -83,38 +178,7 @@ export function CloudAccount() {
               </button>
             </>
           ) : (
-            <form
-              className="cloud-signin"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void signIn();
-              }}
-            >
-              <p className="cloud-title">Open your scans</p>
-              <p>Sign in with the same account as the House iPhone app.</p>
-              <input
-                type="email"
-                placeholder="Email"
-                autoComplete="username"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-              />
-              <input
-                type="password"
-                placeholder="Password"
-                autoComplete="current-password"
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-              />
-              {error && <p className="cloud-error">{error}</p>}
-              <button
-                type="submit"
-                className="cloud-submit"
-                disabled={busy || !form.email || !form.password}
-              >
-                <span>{busy ? "Signing in…" : "Sign in"}</span>
-              </button>
-            </form>
+            <CloudSignInForm purpose={purpose} onSignedIn={signedIn} />
           )}
         </div>
       )}

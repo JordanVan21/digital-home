@@ -1,0 +1,430 @@
+# Listings worker
+
+Scrapes apartment listings (Craigslist directly; Zillow and Apartments.com through Claude in Chrome) into Supabase, deduplicates them into
+units, and records one `scrape_runs` row per attempt. Runs on the executive's Mac with
+the service-role key from the repo-root `.env` (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`);
+it exits with a clear message if either is missing.
+
+## Commands (from the repo root)
+
+```sh
+pnpm listings:once                 # every scraped search (see "Which searches") x traditional source, once
+pnpm listings:once --force         # ... even if that source already ran ok today
+pnpm listings ingest results.json --source zillow [--complete]
+pnpm listings ingest --skip zillow --reason "blocked by captcha"
+pnpm listings backfill-details [--limit 100] [--source craigslist]
+pnpm listings backfill-details --units-since 2026-12-23T09:46:53Z   # only units made since then
+pnpm listings backfill-details --missing-facts [--limit N]   # read pages of postings with no sourced beds, photos or not (AGE-24)
+pnpm listings backfill-details --recheck-counts [--limit N]   # re-read pages whose beds/baths may be wrong, correct them (AGE-26)
+pnpm listings fill-cities [--dry-run] [--limit N]   # city from the map pin for units with none; no listing site (AGE-26)
+pnpm listings classify [--dry-run]                  # label stored ads apartment / room / not_housing from title + housing type; no listing site (AGE-27)
+pnpm listings dedupe [--dry-run] [--limit 50] [--exclude <unitId,unitId>]
+pnpm listings backfill-facts [--limit N]   # fill postings' own facts from stored data, no network
+pnpm listings split [--dry-run] [--exclude <unitId,unitId>] [--exclude-file <path>]
+pnpm --filter @house/listings-worker seed-search [--email you@example.com]
+```
+
+`pnpm listings <args>` passes its arguments straight to the CLI (no `--` needed).
+
+- **once** prints one row per search x source: status, found, new, updated, merged,
+  filtered (sum), gaps (sum), parse failures, skipped details and duration. Exit code
+  is 1 if any run failed (2 for a usage error, 3 if the worker crashed). A search and source whose run for today (America/Los_Angeles)
+  already finished `ok` is skipped ("already ran ok today") unless `--force`.
+- **ingest `<file>` `--source`** takes a JSON array of listings (the `RawListing`
+  shape), for sources scraped outside the worker (e.g. through Chrome). Each element is
+  validated; invalid elements and elements whose `source` differs from `--source` are
+  counted as parse failures and never abort the run. It runs the normal pipeline
+  (dedup, staleness guard, gaps, run record) for every active search. Detail pages are
+  not fetched. It is not subject to the same-day skip: re-ingesting is idempotent.
+  Relative paths are resolved from where `pnpm` was run (`INIT_CWD`), not the package
+  directory. Units are marked possibly gone after the run **only with `--complete`**
+  (the file covers every result page); without it a partial file only adds and refreshes.
+- **ingest `--skip` `--reason`** records a `skipped` run (with the reason) for every
+  active search, so a source that could not be scraped today is visible, not silent.
+- **backfill-details** re-reads the detail pages of stored, non-fixture postings that
+  have no photos, oldest first, at the polite pace (≥ 2 s per host), up to `--limit`
+  (default 100). Photos found go on the posting; sqft, street, postal, location and the
+  primary photo (with its photo hash) fill the unit's missing fields and never overwrite.
+  It prints `selected / fetched / updated / no_photos / gone / failed / units_filled`.
+  Pages without photos are marked in the posting's `details_checked_at` and gone posts
+  (HTTP 404/410) in `gone_at`, so a rerun skips them; a gone post is never fetched again
+  by any backfill. The markers (`details_checked_at`, `facts_checked_at`,
+  `counts_checked_at`, `gone_at`) are columns that ingest never writes (AGE-26: kept in
+  `raw` they were wiped by every sighting and by each other); other failures are
+  retried next pass. Three failures in a row stop the pass (exit 1) as a likely block. No
+  `scrape_runs` row is written. Background (AGE-21): until the fix, a later run's
+  search-page sighting of a known posting replaced its stored photos with `[]`.
+- **dedupe** folds duplicate units into the units they duplicate (AGE-22: reposts
+  missing beds or baths, or a street without its suffix, used to become new units).
+  Every non-fixture unit, newest first, is compared with the older units exactly as
+  ingest compares a new posting (near-match lookup, then `matchScore`); the best match
+  at or above the threshold is kept and the newer unit merged into it by the
+  `merge_listing_units` SQL function (one transaction: postings with their price
+  history, search matches, reviews with each user's latest decision, missing fields
+  filled, then the unit deleted). It prints one line per pair, `score  kept <= merged`,
+  and the totals. `--dry-run` only prints; `--limit` caps the pairs. A real pass holds
+  every source's lock (it refuses while a scrape runs); a dry run takes none.
+- **backfill-facts** (AGE-24) stores the structured facts already in postings' `raw`
+  (JSON-LD or API attributes) as the postings' own facts (beds, baths, size, street, unit,
+  pin), with their source, without the network. Nothing from titles or from the unit's own
+  values. Ingest and `backfill-details` store structured facts the same way (beds/baths
+  read from a title never); `facts_source` records where each came from. A structured
+  value replaces one of unknown source and is never overwritten by null or a title.
+- **Beds/baths and city** (AGE-26). Craigslist's JSON-LD rounds half baths up (an ad
+  saying "2BR / 1.5Ba" carries `numberOfBathroomsTotal: 2`) and leaves out a studio's 0
+  bedrooms, so the detail page's "2BR / 1.5Ba" line wins over it and over the search page,
+  and a search-page JSON-LD bath count of 2 or more is not used (kept in `raw.ldBaths`).
+  `backfill-details --recheck-counts` re-reads the pages of postings whose counts may be
+  wrong (beds or baths unknown, or 2+ whole baths; not gone) and overwrites the posting's
+  beds/baths with the page's. The unit changes only by consensus of its ads: every ad
+  with an exact value (re-read, or not an ambiguous 2+ whole bath count) agrees and no ad
+  contradicts it; a half-bath consensus also waits until every ad still holding a whole
+  count that may be genuine has been read. Units whose ads disagree are left as they were
+  (`conflicts`); those with exact whole and half baths among their ads are printed as
+  merge suspects. Each posting gets `counts_checked_at`, so a rerun skips it. Any change
+  to a unit's beds, baths, street or unit recomputes its fingerprint; when another unit
+  already holds the new one, the old one is kept and the unit is printed as a dedupe
+  candidate. A posting with a
+  pin and no city gets the city the pin lies in (Census, Nominatim fallback, cached by
+  rounded pin) at ingest, but the address fingerprint keeps the ad's own locality;
+  `fill-cities` does the same for stored units (a dry run looks up but writes nothing).
+- **After a `--recheck-counts` pass** (runbook): run `pnpm listings split --dry-run` and
+  `pnpm listings dedupe --dry-run`, review the proposals (start with the printed merge
+  suspects and dedupe candidates), then run them for real.
+- **split** (AGE-23, AGE-24) re-checks every unit holding 2+ postings for unrelated ads.
+  The anchor is the oldest posting with the most data; every other posting must match the
+  anchor (or the anchor of a group formed so far) under the current `matchScore`; a
+  posting that matches none stays on the unit unless something it says contradicts the
+  unit's anchor (missing facts never do), and is judged
+  on its own facts where it has them (beds, baths, size, street, unit, pin, photo hash),
+  else its title's beds/baths, else the unit's. Photos are fetched and hashed only for
+  postings without a stored hash, and only when some posting of the unit has no street of
+  its own (images.craigslist.org, ≥ 1 s apart). Each other group becomes a new unit built
+  from its postings' facts, with search matches from `evaluateCriteria`. Reviews stay on
+  the kept unit. `--dry-run` prints the groups. Locks as `dedupe` does. Afterwards the
+  kept unit (and a merged unit after `dedupe`) fills unknown facts from its postings
+  (`unitFactsFromPostings`: majority beds/baths/size, most common house-numbered street,
+  centroid of pins); a known value every posting contradicts is logged and left.
+  `--exclude` and `--exclude-file` keep named units whole; `data/split-keep.txt` (units
+  a person kept after the AGE-23 dry run) is always read too.
+- **Merges need evidence (AGE-23).** `matchScore` caps a pair below the threshold unless
+  both streets are known and the same (suffix-tolerant), or the photos match (Hamming
+  ≤ 10) and the size agrees (equal known beds, or known sqft within 10%): a landlord's
+  building photo is often shared by every plan. Fingerprints are address keys only; a
+  map pin never is one. Ads without structured beds/baths take them from the title
+  ("2 BR", "1BD/1BA", "2x1", "Studio", "estudio"); detail pages fill them too.
+- **One Craigslist job at a time.** `once` (per search, for the Craigslist source) and
+  `backfill-details` take a cross-process lock, `~/Library/Caches/digital-home/craigslist.lock`
+  (`{pid, command, startedAt}`, created exclusively, removed on exit, error, SIGINT or
+  SIGTERM; a lock whose pid is dead is taken over), because the 2 s per-host spacing is
+  per process. If another live job holds it, the command exits 1 with
+  `Craigslist is busy: <command> pid <pid> since <time>`; `once` also records that
+  search's run as `skipped` with this reason. A file `ingest` holds its own source's lock
+  (`zillow.lock`, `apartments_com.lock`) the same way: a second ingest of that source
+  records `skipped` runs and exits 1, and a lock that can be taken proves no ingest is
+  live, so only then are that source's `running` rows closed early (else the 24 h
+  cutoff). A real `dedupe` or `split` holds every real source's lock.
+- **Which searches are scraped (AGE-32).** The Supabase project is shared, so any
+  account can save a search, but every scrape runs on this Mac, its IP and its Claude in
+  Chrome usage. `once`, `ingest` and the Chrome scrape plan (`scripts/active-searches.ts`)
+  all use the same policy (`src/searchPolicy.ts`):
+  - `LISTINGS_SCRAPE_USER_IDS` in the repo-root `.env` (comma-separated `auth.users` ids),
+    when set, keeps only those owners' searches. Others are left out with no row or log
+    line. Unset or blank: every account's active searches.
+  - Oldest first (`created_at`, then id), so the same searches win every day and the 6 h
+    deadline cuts the newest.
+  - A radius over 50 mi is skipped: a summary row and a `skipped` scrape run with
+    `radius N mi is over the 50 mi limit`, so the owner sees why.
+  - At most 5 searches per run; the newer ones are skipped the same way
+    (`over the 5-search limit per run`). A radius-skipped search does not use up a slot.
+  The plan script prints its skips on stderr; `ingest` of that file records them.
+  `split` still records matches for every active search (it scrapes nothing).
+- **Known values are never erased on update:** a sighting without photos keeps the
+  stored photos, and one without a parsed price keeps the stored price (and is not
+  flagged `price_unknown`).
+- **seed-search** inserts the default search ("Fremont 25 mi under $3,000", from
+  `DEFAULT_SEARCH`) for the user with `--email` (default `jeffrey.guo00703@gmail.com`),
+  unless that user already has an active search with that label.
+
+## Daily schedule (launchd)
+
+```sh
+apps/listings-worker/scripts/install.sh [path-to-main-checkout]   # default: this checkout
+apps/listings-worker/scripts/uninstall.sh
+```
+
+`install.sh` renders `launchd/com.digitalhome.listings.plist.template` to
+`~/Library/LaunchAgents/com.digitalhome.listings.plist` with absolute paths, unloads any
+existing copy (`launchctl bootout`), and loads it (`launchctl bootstrap gui/$UID`). It
+runs `scripts/daily-scrape.sh` (Craigslist via `pnpm listings:once`, then Zillow and
+Apartments.com through Claude in Chrome, see below) at 08:00 every day (the Chrome step only on Mondays and Thursdays) from the given checkout, so point it at the
+checkout that stays on the branch you want to run. `install.sh --render-only` renders
+without loading (set `PLIST_OUT_DIR` to render elsewhere).
+
+A sleeping Mac does not run launchd jobs on time (a missed job runs on wake). To wake it
+first, the executive runs once:
+
+```sh
+sudo pmset repeat wakeorpoweron MTWRFSU 07:55:00
+```
+
+**Power.** The wake schedule only wakes the Mac; it does not keep it awake. Once
+running, `daily-scrape.sh` re-runs itself under `caffeinate -i -s`, which keeps the Mac
+awake until the script ends, but `-s` only holds while the Mac is **on AC power**.
+(`caffeinate` keeps the script in the job's own PID and holds the assertion from a
+helper process, so launchd's TERM still reaches the script.) On
+battery a closed lid still sleeps the Mac within a minute, and the Chrome run dies with
+"Your computer went to sleep mid-response" (this happened in the AGE-16 validation run,
+AGE-41). So keep the Mac plugged in for the 08:00 run. Without `caffeinate` (not macOS)
+the script logs "caffeinate not found; the Mac may sleep during this run" and carries on.
+
+Logs: `~/Library/Logs/digital-home/listings.log` (stdout: ISO-timestamped start and end lines with exit code and duration, plus the count table) and `listings.err.log` (stderr). Each is trimmed to its last 5,000 lines whenever the worker starts.
+
+**Deadline.** `once` and `ingest` accept `--deadline-minutes <n>` (default 360). If the run is still going then, the in-flight run is recorded `failed` with `deadline exceeded after <n> min`, no further runs start, and the exit code is 1. This keeps a hung run from blocking every later daily run.
+
+## Safety notes
+
+- **Staleness guard.** After an `ok` run, units no source has shown recently become
+  `possibly_gone`: a Craigslist posting counts as recent for 3 days, a Zillow or
+  Apartments.com posting for 8 (they run twice a week, at most 4 days apart, so neither
+  that gap nor one missed run retires a unit they still show; AGE-42). This needs the
+  `mark_stale_units_by_source` function (migration `20261224130000`); until it is pushed
+  the worker logs that and sweeps with the 8-day window for every posting, which can only
+  mark fewer units, never more. A run that finds nothing, or fewer than half of the last ok run's
+  listings, is recorded as `failed` and changes no unit, so a blocked or broken scrape
+  never mass-retires listings.
+- **`markStale` is per source across all searches.** It looks at when any search last saw
+  a unit, not at one search's matches. With a single search that is exact; with several
+  searches for the same source, a unit still shown by a search that has not run lately
+  could be marked gone by another search's healthy run. Fine for now (one search).
+
+## Zillow and Apartments.com through Claude in Chrome (AGE-16)
+
+Both sites block traditional scrapers (see the spike below), so Claude Code drives the
+executive's own Chrome through the Claude in Chrome extension, on their Claude
+subscription.
+
+**The skill** `.claude/skills/scrape-listings/SKILL.md` (`/scrape-listings zillow apartments_com`):
+it reads the scrape plan with
+`pnpm --filter @house/listings-worker exec tsx scripts/active-searches.ts` (absolute inbox
+dir, today's local date, and each active search's center, radius, max rent, min
+beds/baths and the results URLs that cover the radius, see "Whole-radius coverage"
+below). For each source and search it opens those URLs in a new tab, in order, checks
+price/beds/baths in the site's own UI (it never types a location or moves the map), pages
+through results 3 to 8 s apart
+(within the plan's page caps), and turns each card into a `RawListing` (site
+ID from the card URL, price text exactly as shown, beds/baths/sqft as shown, address,
+lat/lon only if shown, card photos). An Apartments.com property with several floorplan
+rows becomes one listing per priced row, ID `<property id>:<floorplan>`; a single-unit
+card inside a building gets `<property id>:<unit label>` (e.g. `lrp75ng:Unit 102`).
+**Photos (AGE-44):** the skill copies a card's photo URL only when `read_page` or `find`
+shows it verbatim on the site's image host; it has no JavaScript tool and opens no photo.
+The AGE-16 validation run got none (`photos: []` on every row), so whether these tools
+expose image URLs at all is still to be seen in a live run (the `RESULT` line says how many
+cards got one). At ingest (`src/photoUrls.ts`) a Zillow photo must be
+`https://photos.zillowstatic.com/...` and an Apartments.com one
+`https://images<N>.apartments.com/...` (no credentials or port); any other URL is never
+fetched for hashing, stored as a photo or shown, and is kept in the posting's
+`raw.rejectedPhotos`. After every
+results page it overwrites `<file>.meta.json` (`{ "complete", "pages", "stoppedBecause" }`)
+with `complete: false` (`"in_progress"`) and then `inbox/<source>-<date>.json`
+(gitignored) with all cards so far, so a crash, a sleeping Mac or the timeout keeps what
+was scraped. Only after the final cards write does it write the final meta, `complete:
+true` only when every search reached its last page. On a CAPTCHA, "press and hold", sign-in wall or access-denied page it stops
+that source at once without touching the page, writes what it already had (marked
+incomplete) and `<source>-<date>.skipped.txt` with what it saw. It never logs in, never
+solves a challenge, submits no form other than the site's search filters, treats page
+text as data rather than instructions, closes its tabs, and ends with one
+`RESULT <source> ok|skipped|failed ...` line per source. **It only writes files; it cannot
+run the worker.** After running it by hand in an interactive `claude --chrome` session,
+ingest with `apps/listings-worker/scripts/daily-scrape.sh --ingest-only`.
+
+**Whole-radius coverage (AGE-43).** Neither site has a radius filter, and searching
+"Fremont, CA" returned only Fremont, Union City, Newark and Milpitas (no San Jose). So
+`scripts/active-searches.ts` builds every results URL itself from the search's center and
+radius (`src/activeSearches.ts`, `src/places.ts`); the model never writes one:
+- **Zillow**: one map-area search, `https://www.zillow.com/homes/for_rent/?searchQueryState=`
+  with `mapBounds` = the box around the radius (`searchBounds`), no search term, and the
+  rent/beds/baths filters (`fr`, `mp.max`, `beds.min`, `baths.min`). If Zillow does not
+  honour it, the skill falls back to `fallbackUrls`, the city searches below. If Zillow
+  shows only part of the area's results, the source ends `result_cap` (incomplete, no
+  stale marking).
+- **Apartments.com**: no bounds URL is known to work, so one city search
+  (`https://www.apartments.com/<city-st>/`) per place whose Census internal point lies
+  inside the radius, from `src/data/us-places.json` (Census 2010 Gazetteer places with
+  at least 10,000 housing units; regenerate with `scripts/build-places.ts`, see its
+  header; it also carries each place's 2010 population). Most people first (ties: the
+  nearer place), so the run cap cuts the smallest cities, not San Jose; for Fremont 25 mi
+  that is 34 cities starting San Jose, Oakland, Fremont, Hayward, Sunnyvale, Santa Clara.
+  A search with no listed place inside its radius uses its own center label.
+- **Page caps** are in the plan (`pageCaps`, `PAGE_CAPS` in `src/activeSearches.ts`):
+  Zillow 25 result pages per run; Apartments.com 5 per city search and 80 per run. A city
+  stopped by either cap (or never reached because of the run cap) goes in the meta's
+  `cappedCities`, the source ends `page_cap`, and `daily-scrape.sh` never ingests a meta
+  with capped cities as `--complete`.
+- The ingest radius filter still decides what is shown; city pages overlap at the edges
+  and are de-duplicated by site ID.
+A source is `complete` only if every one of its URLs reached its last page, so a run that
+hits the page cap does not mark that source's unseen units stale.
+
+**Twice a week (AGE-42).** Steps 2 and 3 (Zillow and Apartments.com) run only on the
+Pacific weekdays in `CHROME_SCRAPE_DAYS` (default `Mon,Thu`; comma or space separated,
+matched by their first three letters, case-insensitive; an unknown name is logged and
+ignored). Set it in the plist's `EnvironmentVariables` to change the days. On other days
+the script logs `chrome step not scheduled today (<day>; CHROME_SCRAPE_DAYS=...)` and records
+nothing for those sources (no skip rows, so the app's run summary shows no daily
+"skipped" noise; each source there shows its own last run, and a twice-weekly source is
+called out only when it missed a scheduled day). `daily-scrape.sh --chrome-now` forces the
+Chrome step on any day; `--ingest-only` ingests today's files on any day. Any other
+argument exits 2.
+
+**The daily flow** `scripts/daily-scrape.sh` (what launchd runs at 08:00):
+1. `pnpm listings:once` (Craigslist), every day. A failure is logged and the script carries on.
+2. Only on a scheduled day (above) or with `--chrome-now`. Today's inbox files left by an earlier run (`<src>-<date>.json`, `.meta.json`,
+   `.skipped.txt`, `*.recorded`, e.g. from a manual `/scrape-listings` or a retry) are
+   moved, not deleted, to `inbox/previous/<name>.<UTC timestamp>`, so an old
+   `complete: true` meta can never be ingested beside this run's partial cards.
+   `--ingest-only` moves nothing.
+   The script reads the scrape plan itself (the active-searches command), then runs
+   `claude -p --chrome` with the skill's text (from `SKILL.md`, frontmatter stripped, the
+   sources filled in) plus that plan as the prompt. The nested run is sandboxed because
+   listing pages are untrusted and could try to prompt-inject it:
+   - **cwd = `apps/listings-worker/inbox/`**, so the file tools Claude Code auto-allows in
+     its working directory see only the inbox, not the repo or `.env`;
+   - **no shell**: `--allowedTools` is only the Claude-in-Chrome tabs/navigate/computer/
+     read_page/find/form_input/get_page_text tools plus `Read` and `Edit` under the
+     inbox (an `Edit(path)` rule covers every file-editing tool, `Write` included; Claude
+     Code ignores a `Write(path)` rule and logs "Permission allow rule ... is not
+     matched"); `--disallowedTools` adds `Bash`, the Chrome JavaScript, batch, file-upload,
+     shortcut and browser-switching tools, `Read(.env*)` and `Read(**/.env*)`;
+   - **URL allowlist hook**: `scripts/chrome-url-guard.mjs`, wired as a PreToolUse hook
+     through a generated `--settings` file, lets the Chrome navigate and new-tab tools
+     open only `https://` `zillow.com`, `www.zillow.com`, `apartments.com` and
+     `www.apartments.com`, and denies everything else (`file:`, `chrome:`, `data:`,
+     `javascript:`, other hosts, history back/forward, unreadable input). Permission
+     rules cannot restrict MCP tool arguments, hence the hook. A hook that errors would
+     fail open, so before starting claude the script runs the exact wired hook command on
+     a `file:///etc/passwd` navigate (must be denied) and on `https://www.zillow.com/` (must
+     pass). If either check fails (guard or node missing, guard broken), claude is not
+     started and both sources get `--skip <src> --reason "URL guard self-test failed"`.
+
+   Claude runs in its own process group. After 90 min (`CLAUDE_TIMEOUT_SECS`) the group
+   gets TERM; anything still in the group after 30 s (`CLAUDE_KILL_GRACE_SECS`) gets
+   KILL, even if the claude process itself already exited. A TERM or INT to the script
+   (`launchctl bootout`, Ctrl-C) never reaches that group, so a trap does the same TERM,
+   then KILL, and the script exits 143 (TERM) or 130 (INT) without ingesting. The plist
+   sets `ExitTimeOut` to 60 s, longer than the 30 s grace, so launchd does not KILL the
+   script while it is still stopping the group. With no active searches, Chrome is not
+   started.
+3. For each source:
+   - an inbox file is ingested with `pnpm listings ingest <absolute path> --source <src>`,
+     adding `--complete` only if its meta says `"complete": true` (so a capped or
+     interrupted scrape never marks apartments possibly gone). Exit 1 means the worker
+     recorded a failed run itself (e.g. an empty or suspiciously small file), so nothing
+     more is recorded; any other non-zero exit (2 usage, 3 crash, so no run row) records
+     `--skip <src> --reason "ingest failed: exit <n>: <last error line>"`;
+   - a `.skipped.txt` is recorded as `--skip <src> --reason "<what was seen>"` (after any
+     partial ingest, so the day shows the skip), then renamed `.skipped.txt.recorded` so a
+     re-run does not record it twice;
+   - no file at all records `--skip <src> --reason "Chrome or Claude unavailable: ..."`
+     (with `--ingest-only` it is only logged).
+
+It prints timestamped start/end lines and Claude's reply into `listings.log`, and exits
+non-zero if Craigslist failed, Claude failed or timed out, an ingest failed, or a source
+produced nothing. `daily-scrape.sh --ingest-only` runs step 3 alone.
+
+**Requirements for the 08:00 run:**
+- The Mac is awake (see the `pmset` wake schedule above), **on AC power** (see Power
+  above: on battery a closed lid sleeps it mid-run), and the executive is logged in.
+- Google Chrome is open with the Claude in Chrome extension installed and connected,
+  signed in to the same claude.ai account and organization as Claude Code.
+- Exactly one browser is selected for Claude Code. If more than one Chrome (another Mac
+  or Chrome profile) has the extension signed in to the same account, an unattended run
+  cannot choose and fails with "Multiple Chrome browsers are connected to this account
+  and none has been selected for this session". Pick this Mac's Chrome once with `/chrome`
+  in an interactive `claude --chrome` session, or sign the extension out elsewhere.
+- Claude Code (`claude`, on the PATH `install.sh` writes into the plist) is logged in with
+  `/login` on the Claude subscription. `--chrome` does not work with an API key
+  (`ANTHROPIC_API_KEY`) or a `claude setup-token` token.
+- **One-time setup: set the extension's site access to "On specific sites"** with
+  exactly `https://*.zillow.com/*` and `https://*.apartments.com/*` (in
+  `chrome://extensions` > Claude > Details > Site access > "On specific sites" > Add a
+  new page; Craigslist is not needed, the worker fetches it directly). This is the
+  backstop for anything the URL hook cannot see, such as typing into the address bar.
+  Those two sites must also be allowed in the extension's
+  permissions (approve them once in an interactive `claude --chrome` session if the daily
+  run reports a site permission refusal).
+- **"Allow access to file URLs" stays off** for the extension (same Details page), so no
+  page or prompt can make it read local files such as `.env`. The URL hook also blocks
+  `file:` URLs, but keep both.
+
+**Cost.** `claude -p` runs draw on the subscription's usage (its Agent SDK / Claude Code
+allowance), not an API bill. A full run is a long browser session (up to 25 pages per
+site), so expect it to use a noticeable share of a daily allowance; lower the page cap in
+the skill if it crowds out other use.
+
+**How skips show up in the app.** Every skip is a `scrape_runs` row with status `skipped`
+and the reason, for every active search. The listings page's run summary shows it as
+"Skipped <day>: <reason>" for that source, so a day with no Zillow listings because of a
+CAPTCHA or a closed Chrome is visible, not silent. A skip never marks any apartment
+possibly gone.
+
+## Zillow and Apartments.com (AGE-15 spike, 2026-12-22)
+
+Question: can the executive's search (rentals within 25 miles of Fremont, CA, max
+$3,000/month) be scraped with traditional code, or does it need Claude in Chrome?
+Spike scripts: `spikes/spike-plain-fetch.ts` (plain `politeFetch`) and
+`spikes/spike-playwright.ts` (headless Playwright, persistent profile, default headless
+Chromium, no stealth). They are unmaintained one-offs, outside the worker and typecheck.
+No HTML is committed.
+
+URLs tried: Zillow `https://www.zillow.com/fremont-ca/rentals/` (no price filter and no
+radius or map bounds were applied) and Apartments.com
+`https://www.apartments.com/fremont-ca/max-3000/` (never seen on a loaded page, so the
+URL form is unvalidated).
+
+### What was tried, in order
+
+Zillow (7 requests in total):
+1. Plain `politeFetch`, one request: **200**, ~660 KB, `__NEXT_DATA__` and `searchResults`
+   present. Listing data was not inspected further.
+2. One `curl` straight after (seconds later, outside `politeFetch`): **403**, PerimeterX
+   `px-captcha` page.
+3. Three more plain requests, each a separate process, about 0.4 s apart (so `politeFetch`
+   spacing did not apply): all **403**, 586 B, PerimeterX. These went out after the first
+   403, which breaks the stop-on-block rule.
+4. One headless Playwright load: **403**, "Access to this page has been denied" (9.5 KB).
+   Stopped.
+
+Apartments.com (2 requests in total):
+1. One plain `politeFetch`: **403**, 406 B, Akamai "Access Denied".
+2. One headless Playwright load: **403**, "Access Denied". Stopped.
+
+### What this does and does not show
+
+- Apartments.com: a single plain request and a single headless load were both denied at
+  the first try. That is a clean result for "no traditional method without evasion".
+- Zillow: the plain-fetch verdict is **confounded**. The retries in steps 2 and 3 were
+  rapid and may themselves have triggered PerimeterX, so this does not show that a
+  *polite* plain fetch fails. The first request succeeding is a data point against a
+  blanket "always blocked". The headless Playwright 403 came after those requests from the
+  same IP, so it is also not a clean test.
+- Not tried: Claude in Chrome (a real Chrome session), any headed browser, any filtered
+  Zillow search URL, any validated Apartments.com URL. No 20-page durability run and no
+  data-quality numbers (listings per page, lat/lon, price, beds, baths, photos) exist.
+- Total requests per site were under ten. No evasion, no CAPTCHA solving, no headed mode.
+
+### Recommendation
+
+**Claude in Chrome (to be validated in AGE-16)** for both sites. This is a recommendation
+by elimination: no traditional method worked without evasion, which we will not do. It is
+unverified that Chrome works; AGE-16 will prove or disprove it. Do not file adapter issues
+yet.
+
+Follow-ups:
+- AGE-16: validate Claude in Chrome on both sites, including a Zillow URL with the price
+  filter and radius or map bounds, and the Apartments.com URL form.
+- Open question for Zillow: re-test a slow, cooled-down plain fetch (for example 5
+  requests 30 s apart after 24 h without traffic), since the first request returned 200
+  with `__NEXT_DATA__`. If it holds, a traditional adapter would parse
+  `__NEXT_DATA__` search results.

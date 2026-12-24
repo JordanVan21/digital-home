@@ -1,0 +1,84 @@
+[
+  {
+    "source": "apartments_com",
+    "sourceListingId": "k3x9mzq:S1",
+    "url": "https://www.apartments.com/avalon-fremont-fremont-ca/k3x9mzq/",
+    "title": "Avalon Fremont - S1",
+    "priceText": "$2,310",
+    "beds": "Studio",
+    "baths": "1 Bath",
+    "sqft": "540 sq ft",
+    "address": {
+      "street": "39410 Fremont Blvd",
+      "city": "Fremont",
+      "region": "CA",
+      "postal": "94538"
+    },
+    "lat": null,
+    "lon": null,
+    "photos": [
+      "https://images1.apartments.com/i2/abcDEF123/336/avalon-fremont-fremont-ca-primary-photo.jpg"
+    ]
+  },
+  {
+    "source": "apartments_com",
+    "sourceListingId": "k3x9mzq:A1",
+    "url": "https://www.apartments.com/avalon-fremont-fremont-ca/k3x9mzq/",
+    "title": "Avalon Fremont - A1",
+    "priceText": "$2,705 - $2,950",
+    "beds": "1 Bed",
+    "baths": "1 Bath",
+    "sqft": "710 - 760 sq ft",
+    "address": {
+      "street": "39410 Fremont Blvd",
+      "city": "Fremont",
+      "region": "CA",
+      "postal": "94538"
+    },
+    "lat": null,
+    "lon": null,
+    "photos": [
+      "https://images1.apartments.com/i2/abcDEF123/336/avalon-fremont-fremont-ca-primary-photo.jpg"
+    ]
+  },
+  {
+    "source": "apartments_com",
+    "sourceListingId": "k3x9mzq:B1",
+    "url": "https://www.apartments.com/avalon-fremont-fremont-ca/k3x9mzq/",
+    "title": "Avalon Fremont - B1",
+    "priceText": "$2,990",
+    "beds": "2 Beds",
+    "baths": "2 Baths",
+    "sqft": "1,020 sq ft",
+    "address": {
+      "street": "39410 Fremont Blvd",
+      "city": "Fremont",
+      "region": "CA",
+      "postal": "94538"
+    },
+    "lat": null,
+    "lon": null,
+    "photos": [
+      "https://images1.apartments.com/i2/abcDEF123/336/avalon-fremont-fremont-ca-primary-photo.jpg"
+    ]
+  },
+  {
+    "source": "apartments_com",
+    "sourceListingId": "k3x9mzq:C2",
+    "url": "https://www.apartments.com/avalon-fremont-fremont-ca/k3x9mzq/",
+    "title": "Avalon Fremont - C2",
+    "priceText": "Call for Rent",
+    "beds": "3 Beds",
+    "baths": "2 Baths",
+    "sqft": "1,310 sq ft",
+    "address": {
+      "street": "39410 Fremont Blvd",
+      "city": "Fremont",
+      "region": "CA",
+      "postal": "94538"
+    },
+    "lat": null,
+    "lon": null,
+    "photos": []
+  }
+]

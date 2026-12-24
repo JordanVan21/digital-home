@@ -1,0 +1,111 @@
+// Listings worker CLI.
+//   pnpm listings:once                          every active search x traditional source, once
+//   pnpm listings:once --force                  ... even if a source already ran ok today
+//   pnpm listings ingest <file.json> --source <src> [--complete]   (relative paths: from where pnpm ran)
+//   pnpm listings ingest --skip <src> --reason "<text>"
+//   pnpm listings backfill-details [--limit N] [--source <src>]   re-read detail pages of postings without photos
+//   pnpm listings backfill-details --recheck-counts [--limit N]   re-read pages whose beds/baths may be wrong, correct them (AGE-26)
+//   pnpm listings fill-cities [--dry-run] [--limit N]              city from the map pin for units with none (AGE-26)
+//   pnpm listings backfill-facts [--limit N]                      fill postings' own facts from stored data, no network (AGE-24)
+//   pnpm listings dedupe [--dry-run] [--limit N]                  merge duplicate units (AGE-22)
+//   pnpm listings classify [--dry-run]                            office/land/parking/room ads out of the apartments (AGE-27)
+//   pnpm listings split [--dry-run] [--exclude-file <path>]                               split units holding unrelated ads (AGE-23)
+// Runs on the Mac with the service-role key (never in a client). See README.md.
+// Exit codes: 0 ok; 1 a run was recorded as failed; 2 usage error (nothing recorded);
+// 3 crashed or hit the hard deadline (a run may not have been recorded).
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createClient } from "@supabase/supabase-js";
+import { formatBackfill } from "./backfill";
+import { formatClassify } from "./classifyPostings";
+import { formatFacts } from "./backfillFacts";
+import { formatDedupe } from "./dedupe";
+import { formatFillCities } from "./fillCities";
+import { formatSplit } from "./split";
+import { geocode, reverseGeocodeCity } from "./geocode";
+import { acquireSourceLock } from "./lock";
+import { stamp, trimLog } from "./logs";
+import { readInputFile } from "./inputFile";
+import { hashPhotoUrl } from "./photoHash";
+import { createSupabaseRepository } from "./repository";
+import { UsageError, execute, formatTable, parseArgs } from "./run";
+import { scrapeOwnerIdsFromEnv } from "./searchPolicy";
+import { craigslistAdapter } from "./sources/craigslist";
+
+const url = process.env.SUPABASE_URL;
+const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+if (!url || !serviceKey) {
+  // Still bracketed by timestamped lines, so the launchd log shows when it failed (review minor 10).
+  console.log(stamp(`listings start ${process.argv.slice(2).join(" ")}`));
+  console.error(
+    "Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in the repo-root .env",
+  );
+  console.log(stamp("listings end exit=2 duration=0.0s"));
+  process.exit(2);
+}
+
+// Keep the launchd logs bounded: they are append-only files that nothing else rotates.
+const logDir = join(homedir(), "Library", "Logs", "digital-home");
+await Promise.all(
+  ["listings.log", "listings.err.log"].map((f) => trimLog(join(logDir, f))),
+);
+
+const started = Date.now();
+const finish = (code: number): never => {
+  const secs = ((Date.now() - started) / 1000).toFixed(1);
+  console.log(stamp(`listings end exit=${code} duration=${secs}s`));
+  process.exit(code);
+};
+
+try {
+  const cmd = parseArgs(process.argv.slice(2));
+  console.log(stamp(`listings start ${process.argv.slice(2).join(" ")}`));
+  if (cmd.kind !== "skip") {
+    // Backstop for a hang the in-run deadline cannot interrupt (e.g. a stuck database call).
+    setTimeout(
+      () => {
+        console.error(stamp("hard deadline exceeded; exiting"));
+        finish(3);
+      },
+      cmd.deadlineMinutes * 60_000 + 60_000,
+    );
+  }
+  const db = createClient(url, serviceKey, { auth: { persistSession: false } });
+  const repo = createSupabaseRepository(db);
+  const scrapeOwnerIds = scrapeOwnerIdsFromEnv(process.env);
+  const { rows, exitCode, staleClosed, backfill, facts, dedupe, split, cities, classified } = await execute(cmd, {
+    repo,
+    adapters: [craigslistAdapter],
+    geocode,
+    reverseGeocodeCity,
+    hashPhoto: hashPhotoUrl,
+    readFile: readInputFile,
+    lock: (source, command) => acquireSourceLock(source, command),
+    // Only these owners' searches are scraped (AGE-32); unset: every account's.
+    ...(scrapeOwnerIds ? { scrapeOwnerIds } : {}),
+  });
+  if (staleClosed) console.log(`closed ${staleClosed} interrupted run(s) left running`);
+  if (backfill) console.log(formatBackfill(backfill));
+  else if (facts) console.log(formatFacts(facts));
+  else if (dedupe) console.log(formatDedupe(dedupe));
+  else if (split) console.log(formatSplit(split));
+  else if (cities) console.log(formatFillCities(cities));
+  else if (classified) console.log(formatClassify(classified));
+  else console.log(rows.length ? formatTable(rows) : "No active searches.");
+  // A unit whose recomputed fingerprint another unit holds kept its old one (AGE-26).
+  const taken = repo.fingerprintConflicts();
+  if (taken.length > 0)
+    console.log(`dedupe candidates (fingerprint taken by another unit): ${taken.join(", ")}`);
+  finish(exitCode);
+} catch (err) {
+  console.error(
+    stamp(
+      String(
+        err instanceof UsageError
+          ? err.message
+          : ((err as Error)?.stack ?? err),
+      ),
+    ),
+  );
+  finish(err instanceof UsageError ? 2 : 3);
+}

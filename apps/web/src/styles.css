@@ -1473,3 +1473,30 @@ kbd {
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+/* Listings entry in the top bar; icon-only on phones, where "Design my space" is hidden. */
+.listings-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 42px;
+  padding: 0 16px 0 14px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.listings-link:hover {
+  background: var(--glass-fill-strong);
+}
+@media (max-width: 760px) {
+  .listings-link {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+  .listings-link span,
+  .topbar .design-space {
+    display: none;
+  }
+}

@@ -8,6 +8,10 @@ export default defineConfig({
         replacement: file("./packages/contracts/src/index.ts"),
       },
       {
+        find: "@house/listings",
+        replacement: file("./packages/listings/src/index.ts"),
+      },
+      {
         find: "@house/scene-engine",
         replacement: file("./packages/scene-engine/src/index.ts"),
       },
@@ -33,7 +37,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ["packages/{aesthetic-planner,contracts,scene-engine}/**/*.test.ts", "apps/**/*.test.{ts,tsx}"],
+    include: ["packages/{aesthetic-planner,contracts,scene-engine,listings}/**/*.test.ts", "apps/**/*.test.{ts,tsx}"],
     environment: "node",
     restoreMocks: true,
     server: {

@@ -9,14 +9,15 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@house/aesthetic-planner": "workspace:*",
     "@fontsource/dm-sans": "5.2.8",
     "@fontsource/manrope": "5.2.8",
+    "@house/aesthetic-planner": "workspace:*",
     "@house/contracts": "workspace:*",
     "@house/scene-engine": "workspace:*",
     "@react-three/drei": "^10.7.6",
     "@react-three/fiber": "^9.4.0",
     "@supabase/supabase-js": "^2.118.0",
+    "leaflet": "1.9.4",
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -26,6 +27,7 @@
   },
   "devDependencies": {
     "@react-three/test-renderer": "^9.1.1",
+    "@types/leaflet": "1.9.12",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@types/three": "^0.180.0",
