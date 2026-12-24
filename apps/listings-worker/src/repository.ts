@@ -9,6 +9,7 @@ import {
   factRank,
   fingerprint,
   haversineMiles,
+  selectUnitPhotos,
   structuredFacts,
   type PostingFacts,
   type UnitCandidate,
@@ -201,6 +202,71 @@ export type TextEmbeddingRow = {
   model: string;
   sourceHash: string;
 };
+
+/** A photo the Codex tag job should tag (AGE-51): its row key, and where to download it. */
+export type TagPhoto = { photoUrl: string; fetchUrl: string };
+
+/** One photo's Codex tags, keyed like the embeddings by photo URL. */
+export type PhotoTagRow = { photoUrl: string; room: string; tags: string[]; caption: string; model: string };
+
+/** Private bucket of uploaded style references (collection items with `image_path`). */
+export const STYLE_REFERENCES_BUCKET = "style-references";
+
+/**
+ * The tag row key of an uploaded collection image: its Storage path, never the signed URL
+ * it is downloaded from (that changes every run).
+ */
+export const storagePhotoKey = (imagePath: string): string => `storage://${STYLE_REFERENCES_BUCKET}/${imagePath}`;
+
+/** A collection image: `key` is its tag row key (an upload's Storage key, else the pasted URL). */
+export type TagImage = { key: string; imagePath?: string };
+
+/** A search unit as the tag job orders it. */
+export type TagUnit = {
+  unitId: string;
+  /** The search owner's decision on it, if any. */
+  review: "like" | "pass" | null;
+  postings: { photos: string[]; photoHash: string | null; lastSeenAt: string }[];
+};
+
+/**
+ * What the tag job works on, in order (AGE-51), at most `limit`, none already tagged:
+ *   1. ready collection images (uploads, pasted links), oldest first;
+ *   2. the photos (`selectUnitPhotos`: at most 8 per unit) of units in a collection, then
+ *      of the active searches' units: unreviewed, then liked, then passed. Only embedded
+ *      photos: ranking uses those, so tags on any other would never count.
+ * `images` and `units` come in their own order (oldest item, newest match first).
+ */
+export function orderTagPhotos(input: {
+  images: TagImage[];
+  collectionUnits: TagUnit[];
+  searchUnits: TagUnit[];
+  embedded: ReadonlySet<string>;
+  tagged: ReadonlySet<string>;
+  limit: number;
+}): { photoUrl: string; imagePath?: string }[] {
+  const out: { photoUrl: string; imagePath?: string }[] = [];
+  const seen = new Set<string>();
+  const add = (photoUrl: string, imagePath?: string) => {
+    if (out.length >= input.limit || seen.has(photoUrl) || input.tagged.has(photoUrl)) return;
+    seen.add(photoUrl);
+    out.push(imagePath === undefined ? { photoUrl } : { photoUrl, imagePath });
+  };
+  for (const i of input.images) add(i.key, i.imagePath);
+  const rank = (u: TagUnit) => (u.review === null ? 0 : u.review === "like" ? 1 : 2);
+  const units = [
+    ...input.collectionUnits,
+    ...input.searchUnits.map((u, i) => ({ u, i })).sort((a, b) => rank(a.u) - rank(b.u) || a.i - b.i).map((x) => x.u),
+  ];
+  const done = new Set<string>();
+  for (const u of units) {
+    if (out.length >= input.limit) break;
+    if (done.has(u.unitId)) continue;
+    done.add(u.unitId);
+    for (const url of selectUnitPhotos(u.postings)) if (input.embedded.has(url)) add(url);
+  }
+  return out;
+}
 
 /** pgvector's text form, as PostgREST takes it: "[0.1,0.2,...]". */
 export const toVectorText = (v: Float32Array): string => `[${Array.from(v).join(",")}]`;
@@ -422,6 +488,14 @@ export interface ListingRepository {
   upsertTextEmbedding(row: TextEmbeddingRow): Promise<void>;
   /** Delete the unit's photo vectors whose URL is not in `keep` (photos no longer among its 8); returns how many. */
   prunePhotoEmbeddings(unitId: string, keep: string[]): Promise<number>;
+  /**
+   * Photos the Codex tag job should tag next, at most `limit`, in `orderTagPhotos` order
+   * for these searches (their owners' reviews decide unreviewed first). An uploaded
+   * collection image comes with a short-lived signed URL to download it from (AGE-51).
+   */
+  untaggedPhotos(opts: { limit: number; searches: { id: string; ownerId?: string }[] }): Promise<TagPhoto[]>;
+  /** Insert or replace photo tags, keyed by photo URL. */
+  upsertPhotoTags(rows: PhotoTagRow[]): Promise<void>;
   geocodeCache: GeocodeCache;
 }
 
@@ -990,6 +1064,121 @@ export function createSupabaseRepository(
         ),
       );
       return drop.length;
+    },
+
+    async untaggedPhotos({ limit, searches }) {
+      if (limit <= 0) return [];
+      type PostingRow = { unit_id: string; photos: string[] | null; photo_hash: string | null; last_seen_at: string };
+      const items = await allPages<{ unit_id: string | null; image_path: string | null; image_url: string | null }>(
+        "untaggedPhotos",
+        (from, to) =>
+          db
+            .from("listing_collection_items")
+            .select("unit_id, image_path, image_url")
+            .eq("status", "ready")
+            .order("added_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(from, to),
+      );
+      const searchIds = searches.map((x) => x.id);
+      const owners = [...new Set(searches.map((x) => x.ownerId).filter((o): o is string => !!o))];
+      const matches =
+        searchIds.length === 0
+          ? []
+          : await allPages<{ unit_id: string }>("untaggedPhotos", (from, to) =>
+              db
+                .from("search_matches")
+                .select("unit_id")
+                .in("search_id", searchIds)
+                .order("last_matched_at", { ascending: false })
+                .order("unit_id", { ascending: true })
+                .range(from, to),
+            );
+      const reviews =
+        owners.length === 0
+          ? []
+          : await allPages<{ unit_id: string; decision: "like" | "pass"; decided_at: string }>("untaggedPhotos", (from, to) =>
+              db
+                .from("listing_reviews")
+                .select("unit_id, decision, decided_at")
+                .in("user_id", owners)
+                .order("decided_at", { ascending: true })
+                .order("unit_id", { ascending: true })
+                .range(from, to),
+            );
+      const urlsOf = (table: string) =>
+        allPages<{ photo_url: string }>("untaggedPhotos", (from, to) =>
+          db.from(table).select("photo_url").order("photo_url", { ascending: true }).range(from, to),
+        ).then((rows) => new Set(rows.map((r) => r.photo_url)));
+      const [embedded, tagged] = await Promise.all([urlsOf("listing_photo_embeddings"), urlsOf("listing_photo_tags")]);
+      // A unit's photos need its postings; read them all (as the embed job does) and keep ours.
+      const wanted = new Set([...items.flatMap((i) => (i.unit_id ? [i.unit_id] : [])), ...matches.map((m) => m.unit_id)]);
+      const byUnit = new Map<string, TagUnit["postings"]>();
+      if (wanted.size > 0)
+        for (const p of await allPages<PostingRow>("untaggedPhotos", (from, to) =>
+          db
+            .from("listing_postings")
+            .select("unit_id, photos, photo_hash::text, last_seen_at")
+            .order("id", { ascending: true })
+            .range(from, to),
+        ))
+          if (wanted.has(p.unit_id))
+            byUnit.set(p.unit_id, [
+              ...(byUnit.get(p.unit_id) ?? []),
+              { photos: p.photos ?? [], photoHash: p.photo_hash, lastSeenAt: p.last_seen_at },
+            ]);
+      // The latest decision wins when several owners reviewed a unit.
+      const review = new Map(reviews.map((r) => [r.unit_id, r.decision]));
+      const unit = (unitId: string): TagUnit => ({ unitId, review: review.get(unitId) ?? null, postings: byUnit.get(unitId) ?? [] });
+      const picked = orderTagPhotos({
+        images: items.flatMap<TagImage>((i) =>
+          i.image_path
+            ? [{ key: storagePhotoKey(i.image_path), imagePath: i.image_path }]
+            : i.image_url
+              ? [{ key: i.image_url }]
+              : [],
+        ),
+        collectionUnits: items.flatMap((i) => (i.unit_id ? [unit(i.unit_id)] : [])),
+        searchUnits: matches.map((m) => unit(m.unit_id)),
+        embedded,
+        tagged,
+        limit,
+      });
+      const out: TagPhoto[] = [];
+      for (const p of picked) {
+        if (p.imagePath === undefined) {
+          out.push({ photoUrl: p.photoUrl, fetchUrl: p.photoUrl });
+          continue;
+        }
+        // Short-lived: collection images are first, downloaded within minutes.
+        const { data, error } = await db.storage.from(STYLE_REFERENCES_BUCKET).createSignedUrl(p.imagePath, 3600);
+        if (error || !data?.signedUrl) {
+          console.error(`untaggedPhotos: no signed URL for ${p.imagePath}: ${error?.message ?? "none returned"}`);
+          continue;
+        }
+        out.push({ photoUrl: p.photoUrl, fetchUrl: data.signedUrl });
+      }
+      return out;
+    },
+
+    async upsertPhotoTags(rows) {
+      if (rows.length === 0) return;
+      const taggedAt = new Date().toISOString();
+      ok(
+        await retry("upsertPhotoTags", () =>
+          db.from("listing_photo_tags").upsert(
+            rows.map((r) => ({
+              photo_url: r.photoUrl,
+              room: r.room,
+              tags: r.tags,
+              caption: r.caption,
+              model: r.model,
+              tagged_at: taggedAt,
+            })),
+            { onConflict: "photo_url" },
+          ),
+        ),
+      );
     },
 
     async activeSearches() {
@@ -1893,6 +2082,8 @@ export type MemoryState = {
   })[];
   photoEmbeddings: { photoUrl: string; postingId: string; unitId: string; model: string; dims: number }[];
   textEmbeddings: { unitId: string; model: string; sourceHash: string; dims: number }[];
+  photoTags: PhotoTagRow[];
+  collectionItems: MemCollectionItem[];
   priceHistory: { postingId: string; priceCents: number; observedAt: Date }[];
   matches: { searchId: string; unitId: string; distanceMiles: number | null }[];
   runs: {
@@ -1915,11 +2106,21 @@ export type MemoryState = {
   staleCalls: { source: ListingSource; notSeenSince: Date; bySource?: StaleCutoffs }[];
 };
 
+/** A collection item as the memory repository keeps it (one source of the three). */
+export type MemCollectionItem = {
+  unitId?: string;
+  imagePath?: string;
+  imageUrl?: string;
+  status?: "ready" | "pending" | "failed";
+};
+
 export type MemoryRepository = ListingRepository & {
   /** Snapshot of everything written (copies, not live references). */
   inspect(): MemoryState;
   /** Test helper: a fact value with no source label, as rows from before facts_source have. */
   writeUnsourcedFact(postingId: string, col: "beds" | "baths", value: number): void;
+  /** Test helper: a style-collection item (AGE-51 tag order). */
+  addCollectionItem(item: MemCollectionItem): void;
   /** Test helper: a user's Like/Pass on a unit, so ingest tests can check reviews survive merges. */
   addReview(
     userId: string,
@@ -1954,6 +2155,8 @@ export function createMemoryRepository(
   >();
   const photoEmbeddings = new Map<string, Omit<PhotoEmbeddingRow, "photoUrl">>();
   const textEmbeddings = new Map<string, TextEmbeddingRow>();
+  const photoTags = new Map<string, PhotoTagRow>();
+  const collectionItems: MemCollectionItem[] = [];
   const fixtureUnits = new Set<string>();
   const conflicts: string[] = [];
   /** As in Supabase: recompute after beds/baths/street/unit changed; a taken one is kept. */
@@ -2078,7 +2281,12 @@ export function createMemoryRepository(
           sourceHash: r.sourceHash,
           dims: r.embedding.length,
         })),
+        photoTags: [...photoTags.values()].map((r) => ({ ...r, tags: [...r.tags] })),
+        collectionItems: collectionItems.map((i) => ({ ...i })),
       };
+    },
+    addCollectionItem(item) {
+      collectionItems.push({ ...item });
     },
     writeUnsourcedFact(postingId, col, value) {
       const p = postings.get(postingId);
@@ -2352,6 +2560,54 @@ export function createMemoryRepository(
             return t && t.model === textModel ? t.sourceHash : null;
           })(),
         }));
+    },
+
+    async untaggedPhotos({ limit, searches }) {
+      const ids = new Set(searches.map((x) => x.id));
+      const owners = new Set(searches.map((x) => x.ownerId).filter(Boolean));
+      const unit = (unitId: string): TagUnit => {
+        const r = reviews
+          .filter((x) => x.unitId === unitId && owners.has(x.userId))
+          .sort((a, b) => a.decidedAt.getTime() - b.decidedAt.getTime())
+          .at(-1);
+        return {
+          unitId,
+          review: r?.decision ?? null,
+          postings: [...postings.values()]
+            .filter((p) => p.unitId === unitId)
+            .map((p) => ({
+              photos: [...postingMeta.get(p.id)!.photos],
+              photoHash: p.photoHash === null ? null : BigInt.asIntN(64, p.photoHash).toString(),
+              lastSeenAt: new Date(p.lastSeenAt).toISOString(),
+            })),
+        };
+      };
+      const ready = collectionItems.filter((i) => (i.status ?? "ready") === "ready");
+      return orderTagPhotos({
+        images: ready.flatMap<TagImage>((i) =>
+          i.imagePath
+            ? [{ key: storagePhotoKey(i.imagePath), imagePath: i.imagePath }]
+            : i.imageUrl
+              ? [{ key: i.imageUrl }]
+              : [],
+        ),
+        collectionUnits: ready.flatMap((i) => (i.unitId ? [unit(i.unitId)] : [])),
+        // Newest match first, as in Supabase (insertion order stands in for last_matched_at).
+        searchUnits: [...matches.values()]
+          .filter((m) => ids.has(m.searchId))
+          .reverse()
+          .map((m) => unit(m.unitId)),
+        embedded: new Set(photoEmbeddings.keys()),
+        tagged: new Set(photoTags.keys()),
+        limit,
+      }).map((p) => ({
+        photoUrl: p.photoUrl,
+        fetchUrl: p.imagePath === undefined ? p.photoUrl : `memory-signed://${STYLE_REFERENCES_BUCKET}/${p.imagePath}`,
+      }));
+    },
+
+    async upsertPhotoTags(rows) {
+      for (const r of rows) photoTags.set(r.photoUrl, { ...r, tags: [...r.tags] });
     },
 
     async upsertPhotoEmbeddings(rows) {

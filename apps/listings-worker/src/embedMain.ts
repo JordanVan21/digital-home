@@ -7,7 +7,7 @@ import { createFileFailureMemory, formatEmbed, parseEmbedArgs, runEmbedJob, type
 import { createSupabaseRepository } from "./repository";
 
 /** Photos that failed for good, so tomorrow's run does not fetch them again (AGE-50). */
-const FAILURES_FILE =
+export const FAILURES_FILE =
   process.env.EMBED_FAILURES_FILE ?? join(homedir(), ".cache", "digital-home", "embed-photo-failures.json");
 
 /**

@@ -12,9 +12,12 @@
 #   4. pnpm listings embed --limit 400 --deadline-minutes 150: vibe-search photo and ad-text vectors for units
 #      that miss them (AGE-50), every run, at most 400 units. Only on AC power; a failure
 #      is logged and never fails the scrape.
-#   5. pnpm listings places-match --limit 200: Google place ids for new apartment units
+#   5. pnpm listings tag-photos: Codex photo tags for vibe search (AGE-51) on the executive's
+#      ChatGPT plan, stopping once half the 5-hour window is used or the weekly one rose
+#      7 points. Only on AC power; a failure (limit, no login) is logged and never fails the scrape.
+#   6. pnpm listings places-match --limit 200: Google place ids for new apartment units
 #      (AGE-47), every run, at most 200 units searched (retries aside).
-#   daily-scrape.sh --ingest-only    steps 3 to 5 alone (after an interactive /scrape-listings)
+#   daily-scrape.sh --ingest-only    steps 3 to 6 alone (after an interactive /scrape-listings)
 #   daily-scrape.sh --chrome-now     every step, whatever the day (a manual run)
 # Exit code is non-zero if anything failed (2 for an unknown argument).
 set -euo pipefail
@@ -335,7 +338,15 @@ elif pnpm listings embed --limit 400 --deadline-minutes 150; then :; else
   stamp "embed failed (exit $?); continuing"
 fi
 
-# 5. Google place ids for new apartment units (AGE-47); idempotent, capped per day.
+# 5. Codex photo tags (AGE-51); idempotent, capped by Codex usage. It downloads photos
+# and runs Codex for up to two hours, so not on battery either. Best effort, as embed.
+if on_battery; then
+  stamp "tag-photos skipped: on battery power"
+elif pnpm listings tag-photos; then :; else
+  stamp "tag-photos failed (exit $?); continuing"
+fi
+
+# 6. Google place ids for new apartment units (AGE-47); idempotent, capped per day.
 if pnpm listings places-match --limit 200; then :; else
   stamp "places-match failed (exit $?)"
   failed=1

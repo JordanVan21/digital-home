@@ -7,3 +7,4 @@ export * from "./facts";
 export * from "./classify";
 export * from "./places";
 export * from "./unitPhotos";
+export * from "./photoTags";

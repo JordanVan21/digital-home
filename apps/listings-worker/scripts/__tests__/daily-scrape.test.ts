@@ -30,10 +30,11 @@ const weekday = new Intl.DateTimeFormat("en-US", {
 }).format(new Date());
 const otherDay = weekday === "Sun" ? "Mon" : "Sun";
 const ALL_DAYS = "Mon,Tue,Wed,Thu,Fri,Sat,Sun";
-/** The last steps of every run: vibe-search vectors (AGE-50), then place ids (AGE-47). */
+/** The last steps of every run: vibe-search vectors (AGE-50), Codex photo tags (AGE-51), then place ids (AGE-47). */
 const EMBED_CALL = "listings embed --limit 400 --deadline-minutes 150";
+const TAG_CALL = "listings tag-photos";
 const PLACES_CALL = "listings places-match --limit 200";
-const TAIL = [EMBED_CALL, PLACES_CALL];
+const TAIL = [EMBED_CALL, TAG_CALL, PLACES_CALL];
 const PLAN_CALL =
   "--filter @house/listings-worker exec tsx scripts/active-searches.ts";
 const plan = (n: number) =>
@@ -452,7 +453,7 @@ sleep 60 & wait`,
         `case "$*" in *embed*) echo "embed blew up" >&2; exit 3;; esac; exit 0`,
       );
       const r = run({ CHROME_SCRAPE_DAYS: otherDay });
-      expect(r.calls).toEqual(["listings:once", EMBED_CALL, PLACES_CALL]);
+      expect(r.calls).toEqual(["listings:once", EMBED_CALL, TAG_CALL, PLACES_CALL]);
       expect(r.stdout).toMatch(/embed failed \(exit 3\); continuing/);
       expect(r.status).toBe(0);
     });
@@ -463,6 +464,36 @@ sleep 60 & wait`,
       expect(r.calls).toEqual(["listings:once", PLACES_CALL]);
       expect(r.stdout).toMatch(/embed skipped: on battery power/);
       expect(r.status).toBe(0);
+    });
+  });
+
+  describe("tag-photos step (AGE-51)", () => {
+    it("runs after embed and before places-match; its failure is logged and never fails the scrape", () => {
+      const { run } = sandbox(
+        "exit 0",
+        `case "$*" in *tag-photos*) echo "codex usage limit" >&2; exit 1;; esac; exit 0`,
+      );
+      const r = run({ CHROME_SCRAPE_DAYS: otherDay });
+      expect(r.calls).toEqual(["listings:once", EMBED_CALL, TAG_CALL, PLACES_CALL]);
+      expect(r.stdout).toMatch(/tag-photos failed \(exit 1\); continuing/);
+      expect(r.status).toBe(0);
+    });
+
+    it("runs even when embed failed, and its success never hides another step's failure", () => {
+      const { run } = sandbox(
+        "exit 0",
+        `case "$*" in *embed*) exit 3;; *places-match*) exit 1;; esac; exit 0`,
+      );
+      const r = run({ CHROME_SCRAPE_DAYS: otherDay });
+      expect(r.calls).toEqual(["listings:once", EMBED_CALL, TAG_CALL, PLACES_CALL]);
+      expect(r.status).toBe(1);
+    });
+
+    it("is left out on battery power, with a log line", () => {
+      const { run } = sandbox("exit 0");
+      const r = run({ CHROME_SCRAPE_DAYS: otherDay, STUB_POWER: "Battery Power" });
+      expect(r.calls).not.toContain(TAG_CALL);
+      expect(r.stdout).toMatch(/tag-photos skipped: on battery power/);
     });
   });
 
