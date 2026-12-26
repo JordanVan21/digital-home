@@ -13,6 +13,7 @@ vi.mock("../data", () => data);
 const embed = vi.hoisted(() => ({
   embedTextInBrowser: vi.fn(),
   useModelStatus: vi.fn(),
+  LOAD_FAILED_MESSAGE: "Vibe search couldn't load. Try again",
 }));
 vi.mock("./useEmbed", () => embed);
 
@@ -91,10 +92,11 @@ describe("VibeView", () => {
   });
 
   it("a model that fails to load says so and can be tried again", async () => {
-    embed.embedTextInBrowser.mockRejectedValueOnce(new Error("offline"));
+    embed.embedTextInBrowser.mockRejectedValueOnce(new Error("Vibe search couldn't load. Try again"));
     setup();
     await search("high rise");
-    expect(await screen.findByText("Couldn't load the search model.")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Vibe search couldn't load." })).toBeTruthy();
+    expect(screen.queryByText("Details")).toBeNull(); // a stall has nothing more to say
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EmbedRequest, EmbedResponse } from "./embedProtocol";
 import { l2normalize, toQueryVector } from "./embedProtocol";
 import { createEmbedClient } from "./useEmbed";
@@ -82,6 +82,93 @@ describe("createEmbedClient", () => {
     second.reply({ id: 2, kind: "vector", vector: new Float32Array([1]) });
     await expect(q).resolves.toBeInstanceOf(Float32Array);
     expect(make).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("load watchdog", () => {
+  const OPTS = { stallMs: 30_000, maxMs: 180_000 };
+  const STALL_MSG = "Vibe search couldn't load. Try again";
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("gives up when download progress stops for 30 s, and stops the worker", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const f = fakeWorker();
+    const c = createEmbedClient(() => f.w as unknown as Worker, OPTS);
+    const p = c.embedText("secret phrase");
+    const failed = expect(p).rejects.toThrow(STALL_MSG);
+    f.reply({ kind: "progress", part: "text", loaded: 10e6, total: 99e6 });
+    vi.advanceTimersByTime(29_000);
+    f.reply({ kind: "progress", part: "text", loaded: 20e6, total: 99e6 }); // advanced: the clock restarts
+    vi.advanceTimersByTime(29_000);
+    expect(f.w.terminate).not.toHaveBeenCalled();
+    f.reply({ kind: "progress", part: "text", loaded: 20e6, total: 99e6 }); // no advance: doesn't count
+    vi.advanceTimersByTime(1_000);
+    await failed;
+    expect(f.w.terminate).toHaveBeenCalled();
+    expect(c.status("text")).toMatchObject({ state: "error", message: STALL_MSG });
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/no download progress for 30 s/));
+    // The reason only: never the phrase.
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("secret phrase");
+  });
+
+  it("Try again starts a fresh worker, which can succeed", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const first = fakeWorker();
+    const second = fakeWorker();
+    const make = vi.fn().mockReturnValueOnce(first.w).mockReturnValueOnce(second.w);
+    const c = createEmbedClient(make as unknown as () => Worker, OPTS);
+    const p = c.embedText("a");
+    const failed = expect(p).rejects.toThrow(STALL_MSG);
+    vi.advanceTimersByTime(30_000); // no progress at all
+    await failed;
+    const q = c.embedText("a");
+    expect(make).toHaveBeenCalledTimes(2);
+    expect(c.status("text").state).toBe("loading");
+    second.reply({ kind: "progress", part: "text", loaded: 99e6, total: 99e6 });
+    second.reply({ kind: "ready", part: "text" });
+    second.reply({ id: 2, kind: "vector", vector: new Float32Array([1]) });
+    await expect(q).resolves.toBeInstanceOf(Float32Array);
+    // Ready: the watchdog is off, so waiting longer changes nothing.
+    vi.advanceTimersByTime(OPTS.maxMs * 2);
+    expect(second.w.terminate).not.toHaveBeenCalled();
+    expect(c.status("text").state).toBe("ready");
+  });
+
+  it("gives up when the model isn't ready within 3 minutes, even while progress trickles in", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const f = fakeWorker();
+    const c = createEmbedClient(() => f.w as unknown as Worker, OPTS);
+    const p = c.embedText("a");
+    const failed = expect(p).rejects.toThrow(STALL_MSG);
+    for (let i = 1; i <= 7; i++) {
+      vi.advanceTimersByTime(25_000);
+      f.reply({ kind: "progress", part: "text", loaded: i * 1e6, total: 99e6 });
+    }
+    expect(f.w.terminate).not.toHaveBeenCalled(); // 175 s in
+    vi.advanceTimersByTime(5_000);
+    await failed;
+    expect(f.w.terminate).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/not ready after 180 s/));
+  });
+
+  it("a model already loaded gets no watchdog", async () => {
+    vi.useFakeTimers();
+    const f = fakeWorker();
+    const c = createEmbedClient(() => f.w as unknown as Worker, OPTS);
+    const p = c.embedText("a");
+    f.reply({ id: 1, kind: "vector", vector: new Float32Array([1]) });
+    await p;
+    const q = c.embedText("b");
+    vi.advanceTimersByTime(60_000);
+    f.reply({ id: 2, kind: "vector", vector: new Float32Array([1]) });
+    await expect(q).resolves.toBeInstanceOf(Float32Array);
+    expect(f.w.terminate).not.toHaveBeenCalled();
   });
 });
 

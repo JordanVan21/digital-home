@@ -7,7 +7,7 @@ import { saveDecision, seedDecision } from "../saveQueue";
 import { BuildButton, EmptyPanel, IncludeRoomsSwitch } from "../ui";
 import { blend } from "./embedProtocol";
 import { relevantTags, tagLabel } from "./tags";
-import { embedTextInBrowser, useModelStatus } from "./useEmbed";
+import { embedTextInBrowser, LOAD_FAILED_MESSAGE, useModelStatus } from "./useEmbed";
 
 /** A collection to rank by (Task 8 fills this in): its style vector and its photos' tag shares. */
 export type RankCollection = { id: string; vector: Float32Array; tagFreq?: Map<string, number> };
@@ -322,15 +322,17 @@ export function VibeView({
       {phase.kind === "embedding" && <ModelLoading />}
       {phase.kind === "model-error" && (
         <div className="listings-panel glass" role="alert">
-          <h2>Couldn't load the search model.</h2>
-          <p>Check your connection and try again.</p>
+          <h2>Vibe search couldn't load.</h2>
           <button className="glass-button pill-button" onClick={() => void submit()}>
             Try again
           </button>
-          <details className="run-details">
-            <summary>Details</summary>
-            <p>{phase.message}</p>
-          </details>
+          {/* A stall or timeout has nothing more to say than the heading. */}
+          {phase.message !== LOAD_FAILED_MESSAGE && (
+            <details className="run-details">
+              <summary>Details</summary>
+              <p>{phase.message}</p>
+            </details>
+          )}
         </div>
       )}
       {phase.kind === "rank-error" && (

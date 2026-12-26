@@ -567,7 +567,7 @@ Also touched: `main.tsx` (route), `components/TopBar.tsx` (Listings entry, phone
   - Ranking: 8 skeleton cards, as on the Shortlist.
   - Results: a muted line "Best matches for “high rise, large windows” · 50 of 124 ranked" (124 = apartments that could be ranked under the filters), then the shortlist grid (§5.3), best first.
   - Nothing ranked: with filters set, "No apartments match these filters." [ Clear filters ]; without, "**Nothing to rank yet**" "Apartments are ranked once their photos or ads have been looked at. More are added each night."
-  - Model failed to load: "**Couldn't load the search model.**" "Check your connection and try again." [ Try again ] + Details.
+  - Model failed to load, or its load stalled: "**Vibe search couldn't load.**" [ Try again ] + Details. A load is stopped when download progress hasn't moved for 30 s or the model isn't ready within 3 minutes; the worker is ended and Try again starts a fresh one (files already downloaded stay in the browser cache).
   - Ranking failed: "**Couldn't rank your apartments.**" "Check your connection and try again." [ Try again ] + Details.
   - Every match decided: "You've decided on every match. Try another description."
 - **Cards:** the shortlist card (photos, Google rating and photos, minimap, flags), with:
