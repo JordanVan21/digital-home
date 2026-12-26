@@ -54,6 +54,8 @@ export type DeckHandle = {
   reconcile: (card: UnitCard, server: Decision | null, message: string) => void;
   /** The decision the deck shows for an apartment (null: waiting to be reviewed). */
   decisionOf: (id: string) => Decision | null;
+  /** An apartment was decided on another tab (Vibe): it leaves the queue (null: it comes back). */
+  decidedElsewhere: (card: UnitCard, decision: Decision | null) => void;
 };
 
 const PHONE = "(max-width: 760px)";
@@ -700,6 +702,26 @@ export function ReviewDeck({
       },
       reconcile,
       decisionOf: (id) => shown.current.get(id) ?? null,
+      decidedElsewhere: (card, decision) => {
+        if (decision === null) {
+          if (!decided.current.has(card.id)) return;
+          decided.current.delete(card.id);
+          shown.current.set(card.id, null);
+          touch(card.id, false);
+          if (!queueRef.current.some((c) => c.id === card.id))
+            setQueue([...queueRef.current, { ...card, decision: null }]);
+          return;
+        }
+        decided.current.add(card.id);
+        shown.current.set(card.id, decision);
+        touch(card.id, true);
+        // Its deck decision (if any) can't be undone here any more; undoing would undo the other tab's.
+        setUndo(undoRef.current.filter((u) => u.card.id !== card.id));
+        if (queueRef.current.some((c) => c.id === card.id)) {
+          if (queueRef.current[0]?.id === card.id) setPhoto(0);
+          setQueue(queueRef.current.filter((c) => c.id !== card.id));
+        }
+      },
     }),
     [reconcile],
   );

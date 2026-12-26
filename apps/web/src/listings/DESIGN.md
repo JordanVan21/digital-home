@@ -549,3 +549,32 @@ Also touched: `main.tsx` (route), `components/TopBar.tsx` (Listings entry, phone
 - **States:** sites and cities load when the panel first opens ("Loading…" in each section); on failure one line "Couldn't load the sites and cities." + Try again. Minimums and Has photos work regardless.
 - **Behaviour:** all filters AND together and with the search. They apply on the server before anything else and reload the deck and the shortlist from the start, like Include rooms. They are shared by Review and Shortlist and remembered in this browser per account (`localStorage`, `listings.filters.<user id>`; damaged values are ignored and storage errors mean it just isn't remembered). The Shortlist tab's liked count stays unfiltered; the shortlist count reads "2 of 18 liked" while filters are set.
 - **Empty:** Review with nothing matching: "No apartments match these filters." [ Clear filters ]. Caught up while filtered: the usual panel plus "Only apartments that match your filters were shown." and a Clear filters button. The shortlist's "Clear filters" clears its own selects and the panel.
+
+## 14. Addendum: the Vibe tab (AGE-54)
+
+- **Tab:** a third tab "Vibe" after Review and Shortlist (no count). URL `?listings=vibe`. Once opened it stays mounted, so its matches survive a look at another tab; coming back re-ranks quietly so apartments decided on Review drop out.
+- **Search bar:** a 48 px `.glass-inset` pill with a `Search` icon and the box "Describe the place you want, e.g. high rise, large windows" (`type="search"`, accessible name "Describe the place you want"), then a `.glass-button` pill "Find matches" (Enter also submits; neutral, since warm is for Like). 44 px at ≤760 px.
+- **Controls row** (wraps on phone, no sideways scroll):
+  1. A slot for the "Rank by collection" picker (Task 8, AGE-55).
+  2. "Top 20 / Top 50 / Top 100" select (`aria-label="How many matches"`, default 50). Changing it ranks again with the vibe already worked out.
+  3. The shared Filters button (§13) and its panel under the row. The same rule filters as Review and Shortlist; vibe_rank has no max rent or distance filters.
+  4. "Show liked" switch, off by default: liked apartments are on the Shortlist, so they're left out unless asked for.
+  5. "Include rooms" (§11), the same shared value.
+- **States:**
+  - Nothing searched yet: panel "**Find apartments by feel**", "Describe what you want in a few words, like “high rise, large windows”. The closest matches come first, judged from their photos and ads." and, muted, "Like and Pass work as usual and never change the order."
+  - Blank box and no collection: the line "Describe the place you want, or pick a collection" under the controls. Nothing is sent.
+  - First use: panel "**Getting vibe search ready**", "The search model runs on this device. The first time, it downloads once: 42 of 99 MB." and a thin neutral progress bar (`role="progressbar"`, "Downloading the search model"). The model runs in a Web Worker and is kept in the browser's cache, so later visits skip the download.
+  - Ranking: 8 skeleton cards, as on the Shortlist.
+  - Results: a muted line "Best matches for “high rise, large windows” · 50 of 124 ranked" (124 = apartments that could be ranked under the filters), then the shortlist grid (§5.3), best first.
+  - Nothing ranked: with filters set, "No apartments match these filters." [ Clear filters ]; without, "**Nothing to rank yet**" "Apartments are ranked once their photos or ads have been looked at. More are added each night."
+  - Model failed to load: "**Couldn't load the search model.**" "Check your connection and try again." [ Try again ] + Details.
+  - Ranking failed: "**Couldn't rank your apartments.**" "Check your connection and try again." [ Try again ] + Details.
+  - Every match decided: "You've decided on every match. Try another description."
+- **Cards:** the shortlist card (photos, Google rating and photos, minimap, flags), with:
+  - the best-matching photo first in the carousel;
+  - under the rating, "Matched: city view, high rise": the vocabulary tags found on its photos, in plain words ("floor-to-ceiling windows", "in-unit laundry", "living room");
+  - for an apartment whose photos have no vectors yet, a neutral inset chip "Ranked on ad text" (title: "Its photos haven't been looked at yet, so it was matched on its ad's words.");
+  - two equal buttons, Pass (glass) and Like (warm), 40 px. A liked card (with "Show liked") reads "Liked", pressed.
+  - Like or Pass: the card slides 40 px right/left and fades (180 ms), then leaves the list. The Shortlist count and the Review deck follow. If the save fails, the card comes back in its place with the toast "Couldn't save that. The apartment is back. Try again." No undo stack here; the Shortlist is where a decision is changed.
+- **No keyboard shortcuts** on this tab (it has a text box, and L/X would be ambiguous in a grid).
+- **Icons:** `Search` in the box. No new colours: the progress bar is `--ink-soft`; only Like uses `--like`.

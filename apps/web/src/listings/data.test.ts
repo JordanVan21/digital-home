@@ -38,6 +38,7 @@ import {
   listUnits,
   saveSearch,
   setDecision,
+  vibeRank,
 } from "./data";
 
 const row = (over: Record<string, unknown> = {}) => ({
@@ -377,5 +378,88 @@ describe("listFilterOptions", () => {
   it("throws the RPC error", async () => {
     h.rpc.mockResolvedValue({ data: null, error: { message: "boom" } });
     await expect(listFilterOptions("s1", false)).rejects.toThrow("boom");
+  });
+});
+
+describe("vibeRank", () => {
+  const q = { vector: new Float32Array([0.5, -0.25]), tags: ["high_rise", "large_windows"], k: 50 as const };
+
+  it("sends the vector as text, the tags, K and the rule filters, and drops what vibe_rank lacks", async () => {
+    h.rpc.mockResolvedValue({ data: [], error: null });
+    await vibeRank("s1", { ...q, showLiked: true }, {
+      decision: "unreviewed",
+      city: "Fremont",
+      maxPriceCents: 300000,
+      maxMiles: 5,
+      includeRooms: true,
+      sources: ["craigslist"],
+      cities: [" San Jose "],
+      minBeds: 2,
+      minBaths: 1,
+      minSqft: 700,
+      hasPhotos: true,
+    });
+    expect(h.rpc).toHaveBeenCalledWith("vibe_rank", {
+      p_search_id: "s1",
+      p_query: "[0.5,-0.25]",
+      p_tags: ["high_rise", "large_windows"],
+      p_k: 50,
+      p_show_liked: true,
+      p_collection_id: null,
+      p_include_rooms: true,
+      p_sources: ["craigslist"],
+      p_cities: ["San Jose"],
+      p_min_beds: 2,
+      p_min_baths: 1,
+      p_min_sqft: 700,
+      p_has_photos: true,
+    });
+  });
+
+  it("defaults: liked hidden, no collection, no rooms, no rule filters", async () => {
+    h.rpc.mockResolvedValue({ data: [], error: null });
+    const out = await vibeRank("s1", q, {});
+    expect(h.rpc.mock.calls[0][1]).toEqual({
+      p_search_id: "s1",
+      p_query: "[0.5,-0.25]",
+      p_tags: ["high_rise", "large_windows"],
+      p_k: 50,
+      p_show_liked: false,
+      p_collection_id: null,
+      p_include_rooms: false,
+    });
+    expect(out).toEqual({ units: [], total: 0 });
+  });
+
+  it("refuses a K other than 20, 50 or 100 without calling the server", async () => {
+    await expect(vibeRank("s1", { ...q, k: 30 as never }, {})).rejects.toThrow(/20, 50 or 100/);
+    expect(h.rpc).not.toHaveBeenCalled();
+  });
+
+  it("cards lead with the best-matching photo and carry score, matched tags and what they were ranked on", async () => {
+    h.rpc.mockResolvedValue({
+      data: [
+        row({ id: "p", score: 0.91, best_photo_url: "c.jpg", matched_tags: ["city_view", "high_rise"], ranked_on: "photos", total_count: 12 }),
+        row({ id: "t", score: 0.4, best_photo_url: null, matched_tags: null, ranked_on: "text", total_count: 12 }),
+      ],
+      error: null,
+    });
+    const { units, total } = await vibeRank("s1", q, {});
+    expect(total).toBe(12);
+    expect(units[0]).toMatchObject({
+      id: "p",
+      score: 0.91,
+      bestPhotoUrl: "c.jpg",
+      matchedTags: ["city_view", "high_rise"],
+      rankedOn: "photos",
+      photos: ["c.jpg", "a.jpg", "b.jpg"],
+      street: "1 Main St",
+    });
+    expect(units[1]).toMatchObject({ rankedOn: "text", bestPhotoUrl: null, matchedTags: [], photos: ["a.jpg", "b.jpg", "c.jpg"] });
+  });
+
+  it("passes on the server's message", async () => {
+    h.rpc.mockResolvedValue({ data: null, error: { message: "boom" } });
+    await expect(vibeRank("s1", q, {})).rejects.toThrow("boom");
   });
 });

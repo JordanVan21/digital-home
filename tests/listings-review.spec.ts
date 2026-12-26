@@ -388,3 +388,99 @@ test("filters by site, city, size and photos, remembered across a reload (AGE-52
   await expect(left).toHaveText("5 left to review");
   expect(errors).toEqual([]);
 });
+
+test("Vibe: describe a place, get the top matches, Like takes one out (model worker and vibe_rank mocked; AGE-54)", async ({ page }) => {
+  fixture("reset-reviews");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text());
+  });
+  // The model worker: reports a download, then answers every request with a fixed unit vector.
+  await page.route("**/embedWorker.ts*", (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `self.onmessage = (e) => {
+        const r = e.data;
+        self.postMessage({ kind: "progress", part: r.kind, loaded: 50e6, total: 99e6 });
+        setTimeout(() => {
+          self.postMessage({ kind: "ready", part: r.kind });
+          const v = new Float32Array(768); v[0] = 1;
+          self.postMessage({ id: r.id, kind: "vector", vector: v });
+        }, 800);
+      };`,
+    }),
+  );
+  // vibe_rank: three real fixture apartments (so Like saves), dressed as ranked results.
+  const asked: Record<string, unknown>[] = [];
+  await page.route("**/rest/v1/rpc/vibe_rank*", async (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+    asked.push(body);
+    const url = route.request().url().replace("/rpc/vibe_rank", "/rpc/my_listing_units");
+    const res = await route.fetch({
+      url,
+      postData: JSON.stringify({ p_search_id: body.p_search_id, p_decision: "unreviewed", p_limit: 50 }),
+    });
+    type Row = { street: string; primary_photo: string | null; postings: { photos: string[] }[] };
+    const rows = ((await res.json()) as Row[]).filter((r) => ["101 Fixture Ave", "202 Fixture St", "303 Fixture Blvd"].includes(r.street));
+    rows.sort((a, b) => a.street.localeCompare(b.street));
+    const ranked = rows.map((r, i) => {
+      const photos = [...new Set([r.primary_photo, ...r.postings.flatMap((p) => p.photos)].filter(Boolean))] as string[];
+      return {
+        ...r,
+        total_count: 3,
+        score: 0.9 - i * 0.1,
+        best_photo_url: i < 2 ? (photos[1] ?? photos[0] ?? null) : null,
+        matched_tags: i === 0 ? ["city_view", "high_rise"] : [],
+        ranked_on: i < 2 ? "photos" : "text",
+      };
+    });
+    await route.fulfill({ json: ranked });
+  });
+
+  await page.goto("/?listings=vibe");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.getByLabel("Email").first().fill(EMAIL);
+  await page.getByLabel("Password").first().fill(PASSWORD!);
+  await page.getByRole("button", { name: "Sign in" }).last().click();
+  await expect(page.getByRole("tab", { name: "Vibe" })).toHaveAttribute("aria-selected", "true");
+
+  // Blank: no ranking, a prompt instead.
+  const box = page.getByRole("searchbox", { name: "Describe the place you want" });
+  await box.fill("   ");
+  await page.getByRole("button", { name: "Find matches" }).click();
+  await expect(page.getByText("Describe the place you want, or pick a collection")).toBeVisible();
+  expect(asked).toHaveLength(0);
+
+  await box.fill("high rise, large windows");
+  await box.press("Enter");
+  await expect(page.getByText("Getting vibe search ready")).toBeVisible();
+  await expect(page.getByText(/50 of 99 MB/)).toBeVisible();
+  const cards = page.getByRole("tabpanel", { name: "Vibe" }).getByRole("article");
+  await expect(cards).toHaveCount(3);
+  expect(asked[0]).toMatchObject({ p_k: 50, p_tags: ["high_rise", "large_windows"], p_show_liked: false, p_collection_id: null });
+  expect(String(asked[0]!.p_query)).toMatch(/^\[1,0,0,/);
+  expect(asked[0]).not.toHaveProperty("p_city");
+  const first = cards.first();
+  await expect(first).toHaveAttribute("aria-label", "101 Fixture Ave");
+  await expect(first.getByText("Matched: city view, high rise")).toBeVisible();
+  await expect(cards.nth(2).getByText("Ranked on ad text")).toBeVisible();
+  await expect(page.getByText(/Best matches for “high rise, large windows” · 3 of 3 ranked/)).toBeVisible();
+
+  // K: ranks again with the kept vector.
+  await page.getByRole("combobox", { name: "How many matches" }).selectOption("20");
+  await expect.poll(() => asked.at(-1)?.p_k).toBe(20);
+
+  // Like takes the card out, counts on the Shortlist tab, and leaves the Review deck.
+  await first.getByRole("button", { name: "Like" }).click();
+  await expect(cards).toHaveCount(2);
+  await expect(page.getByRole("tab", { name: /^Shortlist/ })).toContainText("1");
+  await expect.poll(() => fixture("list-reviews"), { timeout: 15000 }).toBe("like");
+  await page.getByRole("tab", { name: /^Review/ }).click();
+  await expect(page).toHaveURL(/\?listings$/);
+  await expect(page.getByText(/\d+ left to review/)).toHaveText("5 left to review");
+  await expect(page.getByRole("tabpanel", { name: "Review" }).getByText("101 Fixture Ave")).toHaveCount(0);
+  expect(errors).toEqual([]);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

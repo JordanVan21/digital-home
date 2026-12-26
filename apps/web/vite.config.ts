@@ -16,4 +16,6 @@ export default defineConfig({
     },
   },
   build: { chunkSizeWarningLimit: 1500 },
+  // The vibe model worker (src/listings/vibe/embedWorker.ts) is an ES module that code-splits.
+  worker: { format: "es" },
 });

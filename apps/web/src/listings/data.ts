@@ -9,6 +9,7 @@ import {
 } from "@house/contracts";
 import { supabase } from "../state/cloud";
 import { searchPhoton } from "./photon";
+import { toQueryVector } from "./vibe/embedProtocol";
 
 export type UnitCard = {
   id: string;
@@ -345,6 +346,77 @@ export async function listUnits(
       rows.length > 0 && rows.length >= limit
         ? { sort: rows[rows.length - 1].sort_key, id: rows[rows.length - 1].id }
         : null,
+  };
+}
+
+/** The vibe deck's sizes (vibe_rank accepts only these). */
+export const VIBE_KS = [20, 50, 100] as const;
+export type VibeK = (typeof VIBE_KS)[number];
+export type VibeQuery = {
+  /** The query vector, L2-normalized, EMBED_DIM long. */
+  vector: Float32Array;
+  /** Relevant vocabulary tags (relevantTags), at most 12. */
+  tags: string[];
+  k: VibeK;
+  /** Also rank liked apartments (they are on the Shortlist, so hidden by default). */
+  showLiked?: boolean;
+  /** Rank by this collection (Task 8); its items are left out as the examples. */
+  collectionId?: string | null;
+};
+/** A ranked apartment: the card, with why it ranked where it did. */
+export type VibeCard = UnitCard & {
+  score: number;
+  /** The photo closest to the vibe; first in `photos`. Null when ranked on ad text. */
+  bestPhotoUrl: string | null;
+  /** The query's tags found on this apartment's photos. */
+  matchedTags: string[];
+  /** "text": its photos have no vectors yet, so it was ranked on its ad text and tags. */
+  rankedOn: "photos" | "text";
+};
+type VibeRow = UnitRow & {
+  score: number | string;
+  best_photo_url: string | null;
+  matched_tags: string[] | null;
+  ranked_on: "photos" | "text";
+};
+
+/**
+ * The top K apartments for a vibe (vibe_rank, AGE-53), best first, with the same rule filters as
+ * the deck. Passed apartments never appear; liked ones only with `showLiked`. vibe_rank has no
+ * city, max rent or distance parameters, so those UnitFilters fields are not sent.
+ */
+export async function vibeRank(
+  searchId: string,
+  q: VibeQuery,
+  f: Partial<UnitFilters>,
+): Promise<{ units: VibeCard[]; total: number }> {
+  if (!(VIBE_KS as readonly number[]).includes(q.k)) throw new Error(`Show 20, 50 or 100 matches, not ${q.k}.`);
+  const { data, error } = await supabase.rpc("vibe_rank", {
+    p_search_id: searchId,
+    p_query: toQueryVector(q.vector),
+    p_tags: q.tags,
+    p_k: q.k,
+    p_show_liked: q.showLiked ?? false,
+    p_collection_id: q.collectionId ?? null,
+    p_include_rooms: f.includeRooms ?? false,
+    ...ruleArgs({ decision: "all", ...f }),
+  });
+  if (error) throw new Error(error.message);
+  const rows = (data ?? []) as VibeRow[];
+  return {
+    units: rows.map((r) => {
+      const card = toCard(r);
+      const best = r.best_photo_url;
+      return {
+        ...card,
+        photos: best ? [best, ...card.photos.filter((p) => p !== best)] : card.photos,
+        score: Number(r.score),
+        bestPhotoUrl: best,
+        matchedTags: r.matched_tags ?? [],
+        rankedOn: r.ranked_on === "text" ? "text" : "photos",
+      };
+    }),
+    total: rows.length ? Number(rows[0].total_count) : 0,
   };
 }
 

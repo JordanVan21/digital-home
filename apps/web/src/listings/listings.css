@@ -1480,3 +1480,146 @@
   color: var(--ink-soft);
   white-space: nowrap;
 }
+
+/* ---------- Vibe (AGE-54) ---------- */
+.vibe-bar {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.vibe-input {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px;
+  color: var(--ink-soft);
+}
+.vibe-input input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 15px;
+  color: var(--ink);
+  height: 100%;
+  outline: none;
+}
+.vibe-input:focus-within {
+  outline: 2px solid var(--ink-soft);
+  outline-offset: 2px;
+}
+.vibe-go {
+  height: 48px;
+  padding: 0 22px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.vibe-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.vibe-prompt {
+  margin: 0 0 16px;
+  color: var(--ink-soft);
+}
+.vibe-summary {
+  margin: 0 0 14px;
+}
+.vibe-model {
+  max-width: 460px;
+}
+.vibe-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--glass-inset);
+  overflow: hidden;
+  margin-top: 14px;
+}
+.vibe-progress span {
+  display: block;
+  height: 100%;
+  background: var(--ink-soft);
+  border-radius: inherit;
+  transition: width 0.2s ease-out;
+}
+.vibe-why {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 8px;
+}
+.vibe-matched {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink);
+}
+.vibe-decide {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 10px;
+}
+.vibe-decide .glass-button,
+.vibe-decide .like-button {
+  height: 40px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.vibe-decide .like-button[aria-pressed="true"] {
+  filter: saturate(0.8);
+}
+.short-card.leaving-like,
+.short-card.leaving-pass {
+  opacity: 0;
+  transition:
+    opacity 0.18s ease-out,
+    transform 0.18s ease-out;
+}
+.short-card.leaving-like {
+  transform: translateX(40px);
+}
+.short-card.leaving-pass {
+  transform: translateX(-40px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .short-card.leaving-like,
+  .short-card.leaving-pass {
+    transform: none;
+  }
+}
+@media (max-width: 760px) {
+  .vibe-input,
+  .vibe-go {
+    height: 44px;
+  }
+  .vibe-go {
+    padding: 0 16px;
+  }
+  .vibe-controls {
+    gap: 6px;
+  }
+  .vibe-controls .filter-pill {
+    height: 36px;
+  }
+}
+@media (max-width: 420px) {
+  /* Three tabs (Review, Shortlist, Vibe) share the phone header. */
+  .listings-tabs button {
+    padding: 0 4px;
+    font-size: 12.5px;
+  }
+}

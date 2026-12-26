@@ -11,6 +11,7 @@ import { SearchEditor, SearchForm } from "./SearchEditor";
 import { RunStatus, useRuns } from "./RunSummary";
 import { ErrorPanel, IncludeRoomsSwitch, Toast } from "./ui";
 import { useIncludeRooms } from "./useIncludeRooms";
+import { VibeView } from "./vibe/VibeView";
 import {
   FiltersButton,
   FiltersPanel,
@@ -21,14 +22,14 @@ import {
 } from "./FiltersPanel";
 import "./listings.css";
 
-type Tab = "review" | "shortlist";
-const readTab = (): Tab =>
-  new URLSearchParams(window.location.search).get("listings") === "shortlist"
-    ? "shortlist"
-    : "review";
+type Tab = "review" | "shortlist" | "vibe";
+const readTab = (): Tab => {
+  const t = new URLSearchParams(window.location.search).get("listings");
+  return t === "shortlist" || t === "vibe" ? t : "review";
+};
 const writeTab = (tab: Tab) => {
   const url = new URL(window.location.href);
-  url.search = tab === "shortlist" ? "?listings=shortlist" : "?listings";
+  url.search = tab === "review" ? "?listings" : `?listings=${tab}`;
   history.replaceState(null, "", url);
 };
 
@@ -159,9 +160,12 @@ function Main({
   setMessage: (m: string) => void;
 }) {
   const [tab, setTabState] = useState<Tab>(readTab);
+  // The Vibe tab stays mounted once opened, so its matches survive a look at another tab.
+  const [vibeOpened, setVibeOpened] = useState(tab === "vibe");
   const setTab = (t: Tab) => {
     setTabState(t);
     writeTab(t);
+    if (t === "vibe") setVibeOpened(true);
   };
   const [left, setLeft] = useState<number | null>(null);
   const [liked, setLiked] = useState<number | null>(null);
@@ -242,6 +246,13 @@ function Main({
               Shortlist
               {liked !== null && <span className="tab-count">{liked.toLocaleString("en-US")}</span>}
             </button>
+            <button
+              role="tab"
+              aria-selected={tab === "vibe"}
+              onClick={() => setTab("vibe")}
+            >
+              Vibe
+            </button>
           </div>
           <span className="spacer" />
           <SearchEditor
@@ -302,6 +313,28 @@ function Main({
               onLikedDelta={likedDelta}
               onReviewAgain={reviewAgain}
               onStartReviewing={() => setTab("review")}
+            />
+          </div>
+        )}
+        {vibeOpened && (
+          <div hidden={tab !== "vibe"} role="tabpanel" aria-label="Vibe">
+            <VibeView
+              key={reloadKey}
+              searchId={search.id}
+              centerLabel={search.center.label}
+              center={search.center}
+              active={tab === "vibe"}
+              includeRooms={includeRooms}
+              onIncludeRooms={setIncludeRooms}
+              filters={rule}
+              filtersButton={filtersButton("filters-vibe")}
+              filtersPanel={filtersPanel("filters-vibe")}
+              onClearFilters={clearRuleFilters}
+              // Task 8: collectionPicker={<CollectionPicker …/>} collection={chosen}
+              onDecided={(card, d) => deck.current?.decidedElsewhere(card, d)}
+              onLikedDelta={likedDelta}
+              onToast={setToast}
+              announce={setMessage}
             />
           </div>
         )}
