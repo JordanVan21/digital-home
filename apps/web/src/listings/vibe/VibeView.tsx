@@ -3,7 +3,7 @@ import { Heart, Search, X } from "lucide-react";
 import { VIBE_KS, vibeRank, type UnitCard, type UnitFilters, type VibeCard, type VibeK } from "../data";
 import { CardShell, SourceLink } from "../CardShell";
 import { heading } from "../format";
-import { saveDecision, seedDecision } from "../saveQueue";
+import { pendingDecision, saveDecision, seedDecision } from "../saveQueue";
 import { BuildButton, EmptyPanel, IncludeRoomsSwitch } from "../ui";
 import { blend } from "./embedProtocol";
 import { relevantTags, tagLabel } from "./tags";
@@ -24,16 +24,22 @@ type Phase =
 
 const MB = (bytes: number) => Math.round(bytes / 1e6);
 
-/** The first-use download: the text model is ~99 MB, then it stays in the browser's cache. */
+/** The first-use load: the text model is ~99 MB, then it stays in the browser's cache. */
 function ModelLoading() {
   const s = useModelStatus("text");
-  const pct = s.total > 0 ? Math.min(100, Math.round((s.loaded / s.total) * 100)) : 0;
+  const downloading = !s.phase || s.phase === "downloading-model";
+  const pct = !downloading ? 100 : s.total > 0 ? Math.min(100, Math.round((s.loaded / s.total) * 100)) : 0;
   return (
     <div className="listings-panel glass vibe-model" aria-busy="true">
       <h2>Getting vibe search ready</h2>
       <p>
-        The search model runs on this device. The first time, it downloads once
-        {s.total > 0 ? `: ${MB(s.loaded)} of ${MB(s.total)} MB.` : "."}
+        {downloading
+          ? `The search model runs on this device. The first time, it downloads once${
+              s.total > 0 ? `: ${MB(s.loaded)} of ${MB(s.total)} MB.` : "."
+            }`
+          : s.phase === "loading-runtime"
+            ? "Starting the search model…"
+            : "Almost ready…"}
       </p>
       <div
         className="vibe-progress"
@@ -43,7 +49,7 @@ function ModelLoading() {
         aria-valuemax={100}
         aria-valuenow={pct}
       >
-        <span style={{ width: `${s.total > 0 ? pct : 8}%` }} />
+        <span style={{ width: `${downloading && s.total === 0 ? 8 : pct}%` }} />
       </div>
     </div>
   );
@@ -153,6 +159,7 @@ export function VibeView({
   onToast: (msg: string) => void;
   announce: (msg: string) => void;
 }) {
+  const model = useModelStatus("text");
   const [text, setText] = useState("");
   const [k, setK] = useState<VibeK>(50);
   const [showLiked, setShowLiked] = useState(false);
@@ -164,6 +171,8 @@ export function VibeView({
   const filtersKey = JSON.stringify({ ...filters, ...(includeRooms ? { includeRooms: true } : {}) });
   const filtered = Object.keys(filters).length > 0;
   const gen = useRef(0);
+  /** Cards Liked or Passed on this tab this session (a failed save takes one back out). */
+  const decidedHere = useRef(new Set<string>());
 
   const rank = useCallback(
     async (q: Query, quiet = false) => {
@@ -179,7 +188,15 @@ export function VibeView({
         if (g !== gen.current) return;
         for (const u of r.units) seedDecision(u.id, u.decision);
         setRanked(r);
-        setOut(new Map());
+        // The server may not have a decision yet (its save is still queued), and one made here
+        // stays made for this session: neither comes back with a fresh ranking.
+        const gone = new Map<string, "gone">();
+        for (const id of decidedHere.current) gone.set(id, "gone");
+        for (const u of r.units) {
+          const pending = pendingDecision(u.id);
+          if (pending === "like" || pending === "pass") gone.set(u.id, "gone");
+        }
+        setOut(gone);
         setPhase({ kind: "ready" });
       } catch (e) {
         if (g !== gen.current) return;
@@ -235,11 +252,13 @@ export function VibeView({
     if (likes) onLikedDelta(likes);
     onDecided(card, d);
     announce(`${d === "like" ? "Liked" : "Passed"} ${heading(card)}.`);
+    decidedHere.current.add(card.id);
     setOut((m) => new Map(m).set(card.id, d));
     setTimeout(() => setOut((m) => (m.get(card.id) === d ? new Map(m).set(card.id, "gone") : m)), 180);
     void saveDecision(card.id, d).then((r) => {
       if (r.outcome !== "failed" || !r.final || r.confirmed === d) return;
       // Not saved: the card comes back where it was, as the server has it.
+      decidedHere.current.delete(card.id);
       setOut((m) => {
         const n = new Map(m);
         n.delete(card.id);
@@ -319,7 +338,7 @@ export function VibeView({
           <p className="muted">Like and Pass work as usual and never change the order.</p>
         </EmptyPanel>
       )}
-      {phase.kind === "embedding" && <ModelLoading />}
+      {phase.kind === "embedding" && model.state !== "ready" && <ModelLoading />}
       {phase.kind === "model-error" && (
         <div className="listings-panel glass" role="alert">
           <h2>Vibe search couldn't load.</h2>
@@ -348,7 +367,7 @@ export function VibeView({
           </details>
         </div>
       )}
-      {phase.kind === "ranking" && (
+      {(phase.kind === "ranking" || (phase.kind === "embedding" && model.state === "ready")) && (
         <div className="short-grid" aria-busy="true" aria-label="Finding matches">
           {Array.from({ length: 8 }, (_, i) => (
             <div key={i} className="short-card glass skeleton-card">

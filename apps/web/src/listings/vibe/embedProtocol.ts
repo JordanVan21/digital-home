@@ -3,6 +3,12 @@
 /** The worker runs two models: the text encoder (typed vibes) and the image encoder (reference photos). */
 export type ModelPart = "text" | "image";
 
+/**
+ * Where a model load is. Only `downloading-model` reports bytes; the runtime (onnxruntime's wasm)
+ * and session creation report nothing until they finish, then `ready`.
+ */
+export type LoadPhase = "downloading-model" | "loading-runtime" | "creating-session" | "ready";
+
 export type EmbedRequest =
   | { id: number; kind: "text"; text: string }
   | { id: number; kind: "image"; image: Blob };
@@ -10,6 +16,7 @@ export type EmbedRequest =
 export type EmbedResponse =
   /** Bytes of the part's model files fetched so far (from the network or the browser cache). */
   | { kind: "progress"; part: ModelPart; loaded: number; total: number }
+  | { kind: "phase"; part: ModelPart; phase: Exclude<LoadPhase, "ready"> }
   | { kind: "ready"; part: ModelPart }
   | { id: number; kind: "vector"; vector: Float32Array }
   /** With `part`, that model failed to load; without, only this request failed. */

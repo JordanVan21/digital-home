@@ -30,7 +30,7 @@ export const TAG_SYNONYMS: Record<string, readonly string[]> = {
   dark: ["dark room", "dark apartment", "dim", "not much light", "little light", "dark and cozy"],
   modern: ["modern", "contemporary", "sleek", "minimalist", "minimal"],
   updated: ["updated", "renovated", "remodeled", "remodelled", "newly renovated", "upgraded", "new kitchen"],
-  dated: ["dated", "outdated", "old fashioned", "old school", "needs updating", "retro"],
+  dated: ["dated", "outdated", "old fashioned", "old school", "needs updating"],
   hardwood: ["hardwood", "wood floor", "wooden floor", "wood flooring", "parquet"],
   wood_look_flooring: ["wood look", "vinyl plank", "laminate", "lvp", "luxury vinyl"],
   carpet: ["carpet", "carpeted", "carpeting"],

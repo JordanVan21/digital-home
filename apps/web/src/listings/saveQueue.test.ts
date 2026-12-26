@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const data = vi.hoisted(() => ({ setDecision: vi.fn() }));
 vi.mock("./data", () => data);
 
-import { confirmedDecision, resetSaveQueue, saveDecision, seedDecision, settled } from "./saveQueue";
+import { confirmedDecision, pendingDecision, resetSaveQueue, saveDecision, seedDecision, settled } from "./saveQueue";
 
 function deferred() {
   let resolve!: () => void;
@@ -77,5 +77,26 @@ describe("saveDecision", () => {
     expect(data.setDecision).toHaveBeenCalledWith("f", "pass");
     slow.resolve();
     await settled();
+  });
+});
+
+describe("pendingDecision", () => {
+  it("is the latest decision asked for while saves are queued, then undefined", async () => {
+    const first = deferred();
+    data.setDecision.mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+    expect(pendingDecision("a")).toBeUndefined();
+    void saveDecision("a", "like");
+    void saveDecision("a", "pass");
+    expect(pendingDecision("a")).toBe("pass");
+    first.resolve();
+    await settled();
+    expect(pendingDecision("a")).toBeUndefined();
+  });
+  it("is cleared after a failed save too", async () => {
+    data.setDecision.mockRejectedValueOnce(new Error("offline"));
+    void saveDecision("a", "like");
+    expect(pendingDecision("a")).toBe("like");
+    await settled();
+    expect(pendingDecision("a")).toBeUndefined();
   });
 });

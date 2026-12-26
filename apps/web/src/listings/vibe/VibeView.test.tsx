@@ -18,7 +18,7 @@ const embed = vi.hoisted(() => ({
 vi.mock("./useEmbed", () => embed);
 
 import { VibeView } from "./VibeView";
-import { resetSaveQueue, settled } from "../saveQueue";
+import { resetSaveQueue, saveDecision, settled } from "../saveQueue";
 
 const vibe = (over: Partial<VibeCard> = {}): VibeCard => ({
   ...makeCard(),
@@ -89,6 +89,22 @@ describe("VibeView", () => {
     expect(bar.getAttribute("aria-valuenow")).toBe("40");
     expect(screen.getByText(/40 of 99 MB/)).toBeTruthy();
     expect(data.vibeRank).not.toHaveBeenCalled();
+  });
+
+  it("phases after the download read in plain words", async () => {
+    embed.useModelStatus.mockReturnValue({ state: "loading", phase: "loading-runtime", loaded: 99e6, total: 99e6 });
+    embed.embedTextInBrowser.mockReturnValue(new Promise(() => undefined));
+    setup();
+    await search("high rise");
+    expect(screen.getByText("Starting the search model…")).toBeTruthy();
+  });
+
+  it("with the model already loaded, a new phrase shows the card skeleton, not the model panel", async () => {
+    embed.embedTextInBrowser.mockReturnValue(new Promise(() => undefined));
+    setup();
+    await search("high rise");
+    expect(screen.queryByText("Getting vibe search ready")).toBeNull();
+    expect(screen.getByLabelText("Finding matches")).toBeTruthy();
   });
 
   it("a model that fails to load says so and can be tried again", async () => {
@@ -198,6 +214,60 @@ describe("VibeView", () => {
     expect(vi.mocked(props.onLikedDelta).mock.calls).toEqual([[1], [-1]]);
     expect(props.onDecided).toHaveBeenLastCalledWith(expect.objectContaining({ id: "a" }), null);
     expect(props.onToast).toHaveBeenCalledWith("Couldn't save that. The apartment is back. Try again.");
+  });
+
+  it("a re-rank before the save lands doesn't bring the liked card back or count it twice", async () => {
+    let finish!: () => void;
+    data.setDecision.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)));
+    // The server hasn't seen the Like yet, so every ranking still returns "a" unreviewed.
+    data.vibeRank.mockResolvedValue({
+      units: [vibe({ id: "a", street: "1 A St" }), vibe({ id: "b", street: "2 B St" })],
+      total: 2,
+    });
+    const { props } = setup();
+    await search("high rise");
+    fireEvent.click(within(await screen.findByRole("article", { name: "1 A St" })).getByRole("button", { name: "Like" }));
+    await act(async () => {
+      fireEvent.change(screen.getByRole("combobox", { name: "How many matches" }), { target: { value: "20" } });
+    });
+    expect(data.vibeRank).toHaveBeenLastCalledWith("s1", expect.objectContaining({ k: 20 }), {});
+    await screen.findByRole("article", { name: "2 B St" });
+    expect(screen.queryByRole("article", { name: "1 A St" })).toBeNull();
+    expect(screen.getByText(/· 1 of 2 ranked/)).toBeTruthy();
+    // Saved now; another re-rank (Show liked on returns it as liked) still leaves it out this session.
+    await act(async () => {
+      finish();
+      await settled();
+    });
+    data.vibeRank.mockResolvedValue({
+      units: [vibe({ id: "a", street: "1 A St", decision: "like" }), vibe({ id: "b", street: "2 B St" })],
+      total: 2,
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("switch", { name: "Show liked" }));
+    });
+    await screen.findByRole("article", { name: "2 B St" });
+    expect(screen.queryByRole("article", { name: "1 A St" })).toBeNull();
+    expect(vi.mocked(props.onLikedDelta).mock.calls).toEqual([[1]]);
+    expect(props.onDecided).toHaveBeenCalledTimes(1);
+  });
+
+  it("a card with a save still pending from another tab is left out of a ranking", async () => {
+    let finish!: () => void;
+    data.setDecision.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)));
+    void saveDecision("a", "pass"); // e.g. passed on Review a moment ago
+    data.vibeRank.mockResolvedValue({
+      units: [vibe({ id: "a", street: "1 A St" }), vibe({ id: "b", street: "2 B St" })],
+      total: 2,
+    });
+    setup();
+    await search("high rise");
+    await screen.findByRole("article", { name: "2 B St" });
+    expect(screen.queryByRole("article", { name: "1 A St" })).toBeNull();
+    await act(async () => {
+      finish();
+      await settled();
+    });
   });
 
   it("nothing ranked: says so; with filters set, offers to clear them", async () => {

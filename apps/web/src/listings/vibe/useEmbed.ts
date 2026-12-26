@@ -4,10 +4,12 @@
  * its files stay in the browser's cache after the first download.
  */
 import { useSyncExternalStore } from "react";
-import type { EmbedRequest, EmbedResponse, ModelPart } from "./embedProtocol";
+import type { EmbedRequest, EmbedResponse, LoadPhase, ModelPart } from "./embedProtocol";
 
 export type ModelStatus = {
   state: "idle" | "loading" | "ready" | "error";
+  /** While loading: which step (only downloading reports bytes). */
+  phase?: LoadPhase;
   /** Bytes fetched so far and in all (0 until the first progress report). */
   loaded: number;
   total: number;
@@ -22,16 +24,18 @@ type Pending = { resolve: (v: Float32Array) => void; reject: (e: Error) => void;
 export const LOAD_FAILED_MESSAGE = "Vibe search couldn't load. Try again";
 
 export type LoadLimits = {
-  /** Give up when download progress hasn't advanced for this long. */
+  /** While the model files download: give up when progress hasn't advanced for this long. */
   stallMs: number;
-  /** Give up when the model isn't ready this long after its load began. */
+  /** Give up when the model isn't ready this long after its load began (covers every phase). */
   maxMs: number;
 };
-const LIMITS: LoadLimits = { stallMs: 30_000, maxMs: 180_000 };
+const LIMITS: LoadLimits = { stallMs: 30_000, maxMs: 300_000 };
 
 /**
  * One lazily started worker shared by every caller. `makeWorker` is injectable for tests.
- * While a model loads, a watchdog stops the worker if progress stalls or the load runs too long;
+ * While a model loads, a watchdog stops the worker if the model download stalls (no new bytes for
+ * 30 s) or the whole load runs past 5 minutes. Fetching the runtime and creating the session report
+ * no bytes, so only the overall limit applies to them.
  * the next request then starts a fresh worker (files already downloaded stay in the browser cache).
  */
 export function createEmbedClient(makeWorker: () => Worker, limits: LoadLimits = LIMITS) {
@@ -45,13 +49,18 @@ export function createEmbedClient(makeWorker: () => Worker, limits: LoadLimits =
     for (const l of [...listeners]) l();
   };
 
-  type Watch = { overall: ReturnType<typeof setTimeout>; stall: ReturnType<typeof setTimeout>; loaded: number };
+  type Watch = {
+    overall: ReturnType<typeof setTimeout>;
+    /** Running only while the model files download. */
+    stall: ReturnType<typeof setTimeout> | null;
+    loaded: number;
+  };
   const watches = new Map<ModelPart, Watch>();
   const unwatch = (part: ModelPart) => {
     const w = watches.get(part);
     if (!w) return;
     clearTimeout(w.overall);
-    clearTimeout(w.stall);
+    if (w.stall) clearTimeout(w.stall);
     watches.delete(part);
   };
   const giveUp = (part: ModelPart, reason: string) => {
@@ -72,26 +81,37 @@ export function createEmbedClient(makeWorker: () => Worker, limits: LoadLimits =
   /** Progress that moved forward restarts the stall clock; a repeat of the same bytes doesn't. */
   const progressed = (part: ModelPart, loaded: number) => {
     const w = watches.get(part);
-    if (!w || loaded <= w.loaded) return;
+    if (!w || !w.stall || loaded <= w.loaded) return;
     w.loaded = loaded;
     clearTimeout(w.stall);
     w.stall = stallTimer(part);
+  };
+  /** The stall clock runs only while downloading; the runtime and session phases have no bytes to count. */
+  const phased = (part: ModelPart, phase: LoadPhase) => {
+    const w = watches.get(part);
+    if (!w) return;
+    if (w.stall) clearTimeout(w.stall);
+    w.stall = phase === "downloading-model" ? stallTimer(part) : null;
   };
 
   const onMessage = (m: EmbedResponse) => {
     if (m.kind === "progress") {
       progressed(m.part, m.loaded);
-      setStatus(m.part, { state: "loading", loaded: m.loaded, total: m.total });
+      setStatus(m.part, { ...statuses[m.part], state: "loading", loaded: m.loaded, total: m.total });
+    } else if (m.kind === "phase") {
+      phased(m.part, m.phase);
+      setStatus(m.part, { ...statuses[m.part], state: "loading", phase: m.phase });
     } else if (m.kind === "ready") {
       unwatch(m.part);
-      setStatus(m.part, { ...statuses[m.part], state: "ready", message: undefined });
+      setStatus(m.part, { ...statuses[m.part], state: "ready", phase: "ready", message: undefined });
     } else {
       const p = pending.get(m.id);
       if (!p) return;
       pending.delete(m.id);
       if (m.kind === "vector") {
         unwatch(p.part);
-        if (statuses[p.part].state !== "ready") setStatus(p.part, { ...statuses[p.part], state: "ready" });
+        if (statuses[p.part].state !== "ready")
+          setStatus(p.part, { ...statuses[p.part], state: "ready", phase: "ready" });
         p.resolve(m.vector);
       } else {
         if (m.part) {
@@ -130,7 +150,7 @@ export function createEmbedClient(makeWorker: () => Worker, limits: LoadLimits =
       const id = ++seq;
       pending.set(id, { resolve, reject, part });
       if (statuses[part].state !== "ready") {
-        setStatus(part, { ...statuses[part], state: "loading", message: undefined });
+        setStatus(part, { ...statuses[part], state: "loading", phase: "downloading-model", message: undefined });
         watch(part);
       }
       w.postMessage({ ...req, id } as EmbedRequest);

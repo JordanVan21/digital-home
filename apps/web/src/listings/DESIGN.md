@@ -563,11 +563,15 @@ Also touched: `main.tsx` (route), `components/TopBar.tsx` (Listings entry, phone
 - **States:**
   - Nothing searched yet: panel "**Find apartments by feel**", "Describe what you want in a few words, like “high rise, large windows”. The closest matches come first, judged from their photos and ads." and, muted, "Like and Pass work as usual and never change the order."
   - Blank box and no collection: the line "Describe the place you want, or pick a collection" under the controls. Nothing is sent.
-  - First use: panel "**Getting vibe search ready**", "The search model runs on this device. The first time, it downloads once: 42 of 99 MB." and a thin neutral progress bar (`role="progressbar"`, "Downloading the search model"). The model runs in a Web Worker and is kept in the browser's cache, so later visits skip the download.
+  - First use: panel "**Getting vibe search ready**" with a thin neutral progress bar (`role="progressbar"`, "Downloading the search model"). The line under the title follows the load phase the worker reports:
+    - downloading the model: "The search model runs on this device. The first time, it downloads once: 42 of 99 MB." (the only phase with bytes);
+    - loading the runtime: "Starting the search model…" (bar full);
+    - creating the session: "Almost ready…" (bar full).
+    The model runs in a Web Worker and is kept in the browser's cache, so later visits skip the download. With the model already loaded, a new phrase shows the card skeleton instead (no panel flash).
   - Ranking: 8 skeleton cards, as on the Shortlist.
   - Results: a muted line "Best matches for “high rise, large windows” · 50 of 124 ranked" (124 = apartments that could be ranked under the filters), then the shortlist grid (§5.3), best first.
   - Nothing ranked: with filters set, "No apartments match these filters." [ Clear filters ]; without, "**Nothing to rank yet**" "Apartments are ranked once their photos or ads have been looked at. More are added each night."
-  - Model failed to load, or its load stalled: "**Vibe search couldn't load.**" [ Try again ] + Details. A load is stopped when download progress hasn't moved for 30 s or the model isn't ready within 3 minutes; the worker is ended and Try again starts a fresh one (files already downloaded stay in the browser cache).
+  - Model failed to load, or its load stalled: "**Vibe search couldn't load.**" [ Try again ] + Details. A load is stopped when the model download's progress hasn't moved for 30 s (the stall rule covers only that phase; the runtime and session phases report no bytes) or the model isn't ready within 5 minutes overall. The worker is ended and Try again starts a fresh one; files already downloaded stay in the browser cache. The 5-minute cap means a first load (about 126 MB with the runtime) needs roughly 3.5 Mbps or better.
   - Ranking failed: "**Couldn't rank your apartments.**" "Check your connection and try again." [ Try again ] + Details.
   - Every match decided: "You've decided on every match. Try another description."
 - **Cards:** the shortlist card (photos, Google rating and photos, minimap, flags), with:
@@ -577,4 +581,6 @@ Also touched: `main.tsx` (route), `components/TopBar.tsx` (Listings entry, phone
   - two equal buttons, Pass (glass) and Like (warm), 40 px. A liked card (with "Show liked") reads "Liked", pressed.
   - Like or Pass: the card slides 40 px right/left and fades (180 ms), then leaves the list. The Shortlist count and the Review deck follow. If the save fails, the card comes back in its place with the toast "Couldn't save that. The apartment is back. Try again." No undo stack here; the Shortlist is where a decision is changed.
 - **No keyboard shortcuts** on this tab (it has a text box, and L/X would be ambiguous in a grid).
+- **Where the files come from:** the model files from the Hugging Face Hub (pinned commit). The onnxruntime-web runtime (`ort-wasm-simd-threaded*.wasm` / `.mjs`, pinned exactly to the version transformers.js 4.3.2 uses) is served from our own origin by Vite in dev and in the build, never from jsdelivr. The asyncify wasm is 26.9 MB (the plain one, used on Safari below 26 without WebGPU, is 14.3 MB). **For later:** some static hosts cap file size (Cloudflare Pages: 25 MiB per file), which the asyncify wasm exceeds; pick a host without that limit, or serve those two files from a bucket/CDN on our own domain.
+- A re-rank (K, filters, Show liked, rooms, coming back to the tab) never brings back a card decided here this session, or one whose Like/Pass from any tab is still being saved.
 - **Icons:** `Search` in the box. No new colours: the progress bar is `--ink-soft`; only Like uses `--like`.

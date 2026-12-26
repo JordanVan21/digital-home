@@ -13,6 +13,8 @@ export type SaveResult = {
 const chains = new Map<string, Promise<SaveResult>>();
 const latest = new Map<string, number>();
 const confirmed = new Map<string, Decision>();
+/** The latest decision asked for, per apartment, while its saves are still queued or in flight. */
+const intents = new Map<string, Decision>();
 let seq = 0;
 
 /** Records what the server says about an apartment the first time it's seen. */
@@ -34,6 +36,7 @@ export const confirmedDecision = (unitId: string): Decision =>
 export function saveDecision(unitId: string, decision: Decision): Promise<SaveResult> {
   const mine = ++seq;
   latest.set(unitId, mine);
+  intents.set(unitId, decision);
   const result = (outcome: SaveResult["outcome"]): SaveResult => ({
     outcome,
     confirmed: confirmedDecision(unitId),
@@ -54,11 +57,21 @@ export function saveDecision(unitId: string, decision: Decision): Promise<SaveRe
   const run = before ? before.then(write) : write();
   chains.set(unitId, run);
   void run.then(() => {
-    if (chains.get(unitId) === run) chains.delete(unitId);
+    if (chains.get(unitId) === run) {
+      chains.delete(unitId);
+      intents.delete(unitId);
+    }
     if (chains.size === 0) for (const cb of [...idleListeners]) cb();
   });
   return run;
 }
+
+/**
+ * The decision still being saved for an apartment (the latest one asked for), or undefined when
+ * nothing is queued for it. A list loaded meanwhile may not show it yet.
+ */
+export const pendingDecision = (unitId: string): Decision | undefined =>
+  chains.has(unitId) ? intents.get(unitId) : undefined;
 
 const idleListeners = new Set<() => void>();
 
@@ -81,4 +94,5 @@ export function resetSaveQueue(): void {
   chains.clear();
   latest.clear();
   confirmed.clear();
+  intents.clear();
 }

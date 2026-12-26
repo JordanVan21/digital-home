@@ -86,7 +86,7 @@ describe("createEmbedClient", () => {
 });
 
 describe("load watchdog", () => {
-  const OPTS = { stallMs: 30_000, maxMs: 180_000 };
+  const OPTS = { stallMs: 30_000, maxMs: 300_000 };
   const STALL_MSG = "Vibe search couldn't load. Try again";
   afterEach(() => {
     vi.useRealTimers();
@@ -139,22 +139,71 @@ describe("load watchdog", () => {
     expect(c.status("text").state).toBe("ready");
   });
 
-  it("gives up when the model isn't ready within 3 minutes, even while progress trickles in", async () => {
+  it("gives up when the model isn't ready within 5 minutes, even while progress trickles in", async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const f = fakeWorker();
     const c = createEmbedClient(() => f.w as unknown as Worker, OPTS);
     const p = c.embedText("a");
     const failed = expect(p).rejects.toThrow(STALL_MSG);
-    for (let i = 1; i <= 7; i++) {
+    for (let i = 1; i <= 11; i++) {
       vi.advanceTimersByTime(25_000);
       f.reply({ kind: "progress", part: "text", loaded: i * 1e6, total: 99e6 });
     }
-    expect(f.w.terminate).not.toHaveBeenCalled(); // 175 s in
-    vi.advanceTimersByTime(5_000);
+    expect(f.w.terminate).not.toHaveBeenCalled(); // 275 s in
+    vi.advanceTimersByTime(25_000);
     await failed;
     expect(f.w.terminate).toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/not ready after 180 s/));
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/not ready after 300 s/));
+  });
+
+  it("the stall rule is only for the model download: a slow runtime phase with no progress for 60 s is not killed", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const f = fakeWorker();
+    const c = createEmbedClient(() => f.w as unknown as Worker, OPTS);
+    const p = c.embedText("a");
+    f.reply({ kind: "phase", part: "text", phase: "downloading-model" });
+    expect(c.status("text").phase).toBe("downloading-model");
+    f.reply({ kind: "progress", part: "text", loaded: 99e6, total: 99e6 });
+    f.reply({ kind: "phase", part: "text", phase: "loading-runtime" });
+    expect(c.status("text")).toMatchObject({ state: "loading", phase: "loading-runtime", loaded: 99e6 });
+    vi.advanceTimersByTime(60_000);
+    f.reply({ kind: "phase", part: "text", phase: "creating-session" });
+    expect(c.status("text").phase).toBe("creating-session");
+    vi.advanceTimersByTime(60_000);
+    f.reply({ kind: "ready", part: "text" });
+    f.reply({ id: 1, kind: "vector", vector: new Float32Array([1]) });
+    await expect(p).resolves.toBeInstanceOf(Float32Array);
+    expect(f.w.terminate).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(c.status("text")).toMatchObject({ state: "ready", phase: "ready" });
+  });
+
+  it("the overall cap still covers the runtime phases", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const f = fakeWorker();
+    const c = createEmbedClient(() => f.w as unknown as Worker, OPTS);
+    const failed = expect(c.embedText("a")).rejects.toThrow(STALL_MSG);
+    f.reply({ kind: "phase", part: "text", phase: "creating-session" });
+    vi.advanceTimersByTime(299_000);
+    expect(f.w.terminate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    await failed;
+  });
+
+  it("going back to downloading restarts the stall rule", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const f = fakeWorker();
+    const c = createEmbedClient(() => f.w as unknown as Worker, OPTS);
+    const failed = expect(c.embedText("a")).rejects.toThrow(STALL_MSG);
+    f.reply({ kind: "phase", part: "text", phase: "loading-runtime" });
+    vi.advanceTimersByTime(40_000);
+    f.reply({ kind: "phase", part: "text", phase: "downloading-model" });
+    vi.advanceTimersByTime(30_000);
+    await failed;
   });
 
   it("a model already loaded gets no watchdog", async () => {
