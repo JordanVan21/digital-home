@@ -12,6 +12,7 @@ pnpm listings:once                 # every scraped search (see "Which searches")
 pnpm listings:once --force         # ... even if that source already ran ok today
 pnpm listings ingest results.json --source zillow [--complete]
 pnpm listings ingest --skip zillow --reason "blocked by captcha"
+pnpm listings ingest zillow-gallery-2026-12-25.json --source zillow --gallery   # photo galleries (AGE-58)
 pnpm listings backfill-details [--limit 100] [--source craigslist]
 pnpm listings backfill-details --units-since 2026-12-23T09:46:53Z   # only units made since then
 pnpm listings backfill-details --missing-facts [--limit N]   # read pages of postings with no sourced beds, photos or not (AGE-24)
@@ -43,6 +44,13 @@ pnpm --filter @house/listings-worker seed-search [--email you@example.com]
   (the file covers every result page); without it a partial file only adds and refreshes.
 - **ingest `--skip` `--reason`** records a `skipped` run (with the reason) for every
   active search, so a source that could not be scraped today is visible, not silent.
+- **ingest `<file>` `--source zillow|apartments_com` `--gallery`** merges a gallery file
+  (`[{ "url", "photos" }]`, see "Full photo galleries" below) into the postings at each
+  URL. It holds the source's lock, writes **no** `scrape_runs` row and **never** marks
+  anything stale; `--complete` and `--skip` are refused with it. It prints `entries /
+  postings_updated / photos_added / units_filled / empty / marked_no_photos / unknown_urls
+  / refused_pages / rejected_photos / parse_failures`. Exit 1 only if the source was busy
+  or the deadline passed, 2 for an unreadable file.
 - **backfill-details** re-reads the detail pages of stored, non-fixture postings that
   have no photos, oldest first, at the polite pace (≥ 2 s per host), up to `--limit`
   (default 100). Photos found go on the posting; sqft, street, postal, location and the
@@ -332,7 +340,8 @@ lat/lon only if shown, card photos). An Apartments.com property with several flo
 rows becomes one listing per priced row, ID `<property id>:<floorplan>`; a single-unit
 card inside a building gets `<property id>:<unit label>` (e.g. `lrp75ng:Unit 102`).
 **Photos (AGE-44):** the skill copies a card's photo URL only when `read_page` or `find`
-shows it verbatim on the site's image host; it has no JavaScript tool and opens no photo.
+shows it verbatim on the site's image host, and opens no photo. Full galleries come from a
+separate phase that runs one fixed snippet (AGE-58, "Full photo galleries" below).
 The AGE-16 validation run got none (`photos: []` on every row), so whether these tools
 expose image URLs at all is still to be seen in a live run (the `RESULT` line says how many
 cards got one). At ingest (`src/photoUrls.ts`) a Zillow photo must be
@@ -406,20 +415,27 @@ argument exits 2.
    - **cwd = `apps/listings-worker/inbox/`**, so the file tools Claude Code auto-allows in
      its working directory see only the inbox, not the repo or `.env`;
    - **no shell**: `--allowedTools` is only the Claude-in-Chrome tabs/navigate/computer/
-     read_page/find/form_input/get_page_text tools plus `Read` and `Edit` under the
+     read_page/find/form_input/get_page_text tools, the JavaScript tool (AGE-58; only the
+     fixed snippet gets through the hook below) plus `Read` and `Edit` under the
      inbox (an `Edit(path)` rule covers every file-editing tool, `Write` included; Claude
      Code ignores a `Write(path)` rule and logs "Permission allow rule ... is not
-     matched"); `--disallowedTools` adds `Bash`, the Chrome JavaScript, batch, file-upload,
+     matched"); `--disallowedTools` adds `Bash`, the Chrome batch, file-upload,
      shortcut and browser-switching tools, `Read(.env*)` and `Read(**/.env*)`;
    - **URL allowlist hook**: `scripts/chrome-url-guard.mjs`, wired as a PreToolUse hook
      through a generated `--settings` file, lets the Chrome navigate and new-tab tools
      open only `https://` `zillow.com`, `www.zillow.com`, `apartments.com` and
      `www.apartments.com`, and denies everything else (`file:`, `chrome:`, `data:`,
-     `javascript:`, other hosts, history back/forward, unreadable input). Permission
+     `javascript:`, other hosts, history back/forward, unreadable input). It lets the
+     JavaScript tool run only code that is byte-identical to a file in
+     `scripts/chrome-snippets/` (or that file without its final newline), with `action:
+     "javascript_exec"` and no argument the tool does not define; anything else, and every
+     JavaScript call when that folder is missing, is denied. Permission
      rules cannot restrict MCP tool arguments, hence the hook. A hook that errors would
      fail open, so before starting claude the script runs the exact wired hook command on
-     a `file:///etc/passwd` navigate (must be denied) and on `https://www.zillow.com/` (must
-     pass). If either check fails (guard or node missing, guard broken), claude is not
+     a `file:///etc/passwd` navigate (must be denied), on `https://www.zillow.com/` (must
+     pass), on the gallery snippet exactly (must pass), on the snippet with one character
+     changed (must be denied) and on `document.cookie` (must be denied). If any check fails
+     (guard, node or snippet missing, guard broken), claude is not
      started and both sources get `--skip <src> --reason "URL guard self-test failed"`.
 
    Claude runs in its own process group. After 90 min (`CLAUDE_TIMEOUT_SECS`) the group
@@ -441,7 +457,13 @@ argument exits 2.
      partial ingest, so the day shows the skip), then renamed `.skipped.txt.recorded` so a
      re-run does not record it twice;
    - no file at all records `--skip <src> --reason "Chrome or Claude unavailable: ..."`
-     (with `--ingest-only` it is only logged).
+     (with `--ingest-only` it is only logged);
+   - then `<src>-gallery-<date>.json`, if there is one, is ingested with `--gallery`. A
+     failure is logged and fails the script but records no skip, and a
+     `<src>-gallery-<date>.skipped.txt` (a block page in the gallery phase) is only logged
+     (`gallery phase stopped: ...`) and renamed `.recorded`: the search run already
+     recorded the source's day, and a gallery is not a search run. Earlier-run gallery
+     files for today are moved to `inbox/previous/` with the others.
 
 It prints timestamped start/end lines and Claude's reply into `listings.log`, and exits
 non-zero if Craigslist failed, Claude failed or timed out, an ingest failed, or a source
@@ -475,7 +497,81 @@ produced nothing. `daily-scrape.sh --ingest-only` runs step 3 alone.
 **Cost.** `claude -p` runs draw on the subscription's usage (its Agent SDK / Claude Code
 allowance), not an API bill. A full run is a long browser session (up to 25 pages per
 site), so expect it to use a noticeable share of a daily allowance; lower the page cap in
-the skill if it crowds out other use.
+the skill if it crowds out other use. The gallery phase adds up to
+`GALLERY_CAP_PER_SOURCE` detail pages per source (see below).
+
+### Full photo galleries (AGE-58)
+
+The executive needs every photo of a listing to shortlist it, and the AGE-44 read tools
+captured none (0 of 418). So after all search pages the run reads the galleries of
+listings that have no photos yet, with one fixed, reviewed JavaScript snippet.
+
+- **Plan.** `scripts/active-searches.ts` adds `gallery` to the plan: `snippet` (the text of
+  `scripts/chrome-snippets/gallery-photos.js`, without its final newline), `capPerSource`
+  and, per source, `sources.<source>`: the detail-page URLs of real postings with no photos,
+  not gone, not already found empty, on active units, newest posting first, each URL once
+  (a building's floorplans share one), only `https://(www.)zillow.com` /
+  `(www.)apartments.com` pages, at most `GALLERY_CAP_PER_SOURCE` per source (default 150;
+  `0` turns galleries off; an invalid value is logged and 150 used; set it in the plist's
+  `EnvironmentVariables`). The plan is read before the run, so listings first seen today
+  get their gallery on the next run.
+- **Skill.** For each URL, in order: navigate, pause 3 to 8 s, check for a block page, run
+  the snippet, and append `{"url", "photos"}` as one line to
+  `inbox/<source>-gallery-<date>.json` (a JSON array, one entry per line, appended with
+  `Edit` so the file is never rewritten whole). A block page stops that source's gallery
+  phase and writes `<source>-gallery-<date>.skipped.txt`; the search files are never
+  touched in this phase. It ends with a `RESULT <source>-gallery ...` line.
+- **Ingest** (`--gallery`). Photos go only to postings whose stored URL is the entry's URL
+  exactly. Each photo must pass the Chrome photo-host allowlist (`src/photoUrls.ts`:
+  `https://photos.zillowstatic.com/...`, `https://images<N>.apartments.com/...`). The
+  posting keeps every photo it had, first; new ones are added (another size of a stored
+  Zillow photo counts as the same photo) up to 40 photos per posting. A posting that had
+  none gets its first photo's hash, and a unit with no lead photo gets that photo (never
+  overwritten). A page whose snippet found nothing is marked checked
+  (`details_checked_at`) so it is not listed again, but only when some other page in the
+  same file had photos: a file of only empty pages more likely means the snippet broke, so
+  those stay listed. A malformed line is skipped and counted; the rest is read. No run row,
+  no stale marking. Embedding, tagging, photos-first sorting and the card carousel pick the
+  photos up from the postings as they do any others.
+
+**Why a fixed snippet is safe, and what it still cannot prevent.** Page text is untrusted
+and may try to prompt-inject the run, and arbitrary page JavaScript would let an injected
+run read the page's cookies or storage, make requests as the executive's signed-in browser,
+click, or change the page. The guard closes that: the JavaScript tool runs nothing but the
+reviewed file, compared byte for byte (a one-character change is denied, and the daily
+self-test proves it before every run). The run cannot change the allowed code: the snippets
+live in the repo, outside the inbox, and the run has no shell and can edit files only in
+the inbox. The snippet itself only reads `document.documentElement.outerHTML` and the
+`src`/`srcset`/`data-src`/`currentSrc` of `img`/`source` elements; it makes no request,
+sets no timer, clicks nothing and writes nothing to the page, and returns at most 40 URLs
+on the two photo hosts (a jsdom test checks the page is unchanged and the code contains
+none of those calls). What it does **not** prevent:
+- **The page itself.** The snippet runs in the page's context, so a hostile page could
+  have replaced built-ins it calls (`String.prototype.split`, `JSON.stringify`,
+  `document.querySelectorAll`) and make it return chosen strings. The output is data,
+  never instructions to follow, and only URLs on the two photo hosts survive ingest.
+- **What the page shows.** A listing page can include other listings' photos (similar
+  homes); the snippet keeps page order and caps at 40, so the listing's own gallery
+  should come first, but it cannot know which photo belongs to which home.
+- **Photo fetches.** Ingest fetches a gallery's first photo to hash it, and the app shows
+  the photos, so the photo hosts see those requests (as with any card photo).
+- **The rest of the session.** The allowlist does not make the other allowed tools safer:
+  `computer`, `find`, `form_input` and navigation within the two sites are as before, and
+  the extension's site access ("On specific sites") stays the backstop.
+- **A reviewed snippet that is wrong.** Byte-for-byte matching proves the code is the
+  reviewed one, not that the review was right: a change to `chrome-snippets/` needs the
+  same review as a change to the guard.
+
+**Usage expectations.** Each gallery page costs a navigate, a wait, one JavaScript call
+(the snippet text is sent every time, about 1.3 KB) and one file append carrying up to 40
+URLs. The first backfill of about 1,300 listings takes at least 5 runs at 150 per source (2.5
+weeks at Mon/Thu; more if one source holds most of them); after that only new listings
+need one. 150 pages per source at 3 to 8 s
+plus the model's own turns may not fit in the 90 min `CLAUDE_TIMEOUT_SECS` beside the
+search pages: a timeout keeps every file written so far (searches first, so search
+freshness never waits for galleries) but makes the run exit non-zero. Measure the usage per
+50 galleries on the first live run and lower `GALLERY_CAP_PER_SOURCE` (or raise the
+timeout) to fit.
 
 **How skips show up in the app.** Every skip is a `scrape_runs` row with status `skipped`
 and the reason, for every active search. The listings page's run summary shows it as

@@ -113,6 +113,17 @@ describe("scrapePlan", () => {
     });
   });
 
+  it("carries the gallery phase when given (AGE-58): the snippet and the pages per source", () => {
+    const gallery = {
+      capPerSource: 150,
+      snippet: "(() => 1)()",
+      sources: { zillow: ["https://www.zillow.com/homedetails/1_zpid/"], apartments_com: [] },
+    };
+    const plan = scrapePlan([SEARCH], { inboxDir: "/x", today: "2026-12-22" }, gallery);
+    expect(plan.gallery).toEqual(gallery);
+    expect(Object.keys(plan)).toEqual(["inboxDir", "today", "pageCaps", "searches", "gallery"]);
+  });
+
   it("carries the page caps per source (orchestrator ruling on AGE-43)", () => {
     expect(PAGE_CAPS).toEqual({
       zillow: { perRun: 25 },

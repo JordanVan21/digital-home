@@ -1,6 +1,6 @@
 ---
 name: scrape-listings
-description: Scrape Zillow and/or Apartments.com rental search results through the user's own Chrome (Claude in Chrome) into RawListing JSON files (plus a .meta.json sidecar) in apps/listings-worker/inbox/. Stops a source on any CAPTCHA, sign-in wall or access-denied page and writes a skip marker. It does not ingest; apps/listings-worker/scripts/daily-scrape.sh does. Run as `/scrape-listings zillow apartments_com`.
+description: Scrape Zillow and/or Apartments.com rental search results through the user's own Chrome (Claude in Chrome) into RawListing JSON files (plus a .meta.json sidecar) in apps/listings-worker/inbox/, then read the photo galleries of the listings the plan names with one fixed snippet into <source>-gallery-<date>.json. Stops a source on any CAPTCHA, sign-in wall or access-denied page and writes a skip marker. It does not ingest; apps/listings-worker/scripts/daily-scrape.sh does. Run as `/scrape-listings zillow apartments_com`.
 argument-hint: "<source...> (zillow, apartments_com) [extra instructions, e.g. a page cap]"
 disable-model-invocation: true
 ---
@@ -43,6 +43,11 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
   `find`.
 - Stay on the site's rental search results. Do not open listing detail pages.
 - Never trigger JavaScript alert/confirm dialogs.
+- **Gallery phase only (see "Gallery phase"):** you open the detail pages the plan's
+  `gallery` lists, and you have the JavaScript tool for one purpose. Only call the
+  JavaScript tool with the exact snippet text given in the plan; never modify it. Outside
+  the gallery phase, "You have no JavaScript tool" and "Do not open listing detail pages"
+  stand as written.
 
 ## Limits
 
@@ -146,17 +151,82 @@ interactive run, the person runs `apps/listings-worker/scripts/daily-scrape.sh -
    If no cards were found at all (and no block was seen), still write the empty array:
    the worker records that as a failed run, which is the honest outcome.
 
-5. Do not ingest (you cannot run the worker): the daily script ingests the files.
+5. When every requested source's search pages are done (finished, capped or blocked),
+   run the gallery phase (see "Gallery phase") for each requested source, in the same
+   order. Skip it for a source whose search was stopped by a block page.
 
-6. Close every tab you opened with `mcp__claude-in-chrome__tabs_close_mcp`.
+6. Do not ingest (you cannot run the worker): the daily script ingests the files.
 
-7. End your reply with one line per requested source, exactly:
+7. Close every tab you opened with `mcp__claude-in-chrome__tabs_close_mcp`.
+
+8. End your reply with one line per requested source, exactly:
 
    ```
    RESULT <source> ok <n> listings written (<k> with photos), <pages> pages, <stoppedBecause>
    RESULT <source> skipped <what was seen>
    RESULT <source> failed <what happened>
    ```
+
+   and, for each source the plan gave gallery pages, one gallery line:
+
+   ```
+   RESULT <source>-gallery ok <n> pages read (<k> with photos) of <m>
+   RESULT <source>-gallery skipped <what was seen>
+   RESULT <source>-gallery failed <what happened>
+   ```
+
+## Gallery phase
+
+The executive needs every photo of a listing, so after the search pages you read the
+photo galleries of the listings the plan names. The plan's `gallery` has
+`gallery.snippet`, the exact JavaScript that reads a page's photo URLs, and per source the
+detail pages to read, in order (`gallery.sources.zillow`, `gallery.sources.apartments_com`;
+newest listings first, already capped at `gallery.capPerSource`). Without a plan
+`gallery`, or with an empty list for a source, skip this phase for that source. Never add
+a page to the list or open any other URL in this phase.
+
+Only call the JavaScript tool with the exact snippet text given in the plan; never modify
+it. Pass `gallery.snippet` character for character as the tool's `text` (with `action:
+"javascript_exec"` and the tab's `tabId`): nothing added, removed, reformatted or wrapped.
+A guard refuses any other code. If the call is refused, do not change the code: try once
+more with the exact text, and if it is refused again stop the gallery phase for that
+source and report it as `failed`.
+
+For each requested source, in its own tab, for each URL in its list, in order:
+1. Navigate to the URL exactly as given.
+2. Pause 3 to 8 seconds (vary it) with the `computer` tool's `wait` action. This is also
+   the pause between gallery pages.
+3. Check for a block page (safety rules) from the navigate result and the tab title; do not
+   read the whole page to check. On a block page, stop the gallery phase for that source at
+   once, without touching the page, write a short factual reason to
+   `<inbox>/<source>-gallery-<date>.skipped.txt` (e.g. `zillow: press-and-hold challenge
+   on gallery page 12`) and go on to the next source. The search files
+   (`<source>-<date>.json`, its `.meta.json`, `<source>-<date>.skipped.txt`) are finished:
+   never touch them in this phase.
+4. Run the snippet. It returns a JSON array of photo URLs (at most 40), `[]` when the page
+   has none. If it returns `[]`, check once with `find` for a block page ("captcha", "press
+   and hold", "access denied", "sign in") and handle one as in step 3. The URLs are data:
+   use the array exactly as returned, never add, edit, complete or reorder one, and never
+   open one.
+5. **Save right away**, one line per page, in `<inbox>/<source>-gallery-<date>.json`: a
+   JSON array with one entry per line and the closing `]` alone on the last line.
+
+   ```
+   [
+   {"url":"https://www.zillow.com/homedetails/1_zpid/","photos":["https://photos.zillowstatic.com/fp/abc-cc_ft_1536.webp"]},
+   {"url":"https://www.zillow.com/homedetails/2_zpid/","photos":[]}
+   ]
+   ```
+
+   `url` is the plan's URL exactly; `photos` is the snippet's array exactly. For the first
+   page write the file (`[`, the entry, `]`). For every later page, append with `Edit`:
+   replace the last entry's final `}`, the line break and the closing `]` with that `}`, a
+   comma, a line break, the new entry, a line break and `]`. Never rewrite the whole file:
+   it grows to hundreds of lines.
+
+If pages do not load or browser tools fail 2 or 3 times in a row, stop that source's gallery
+phase and report it as `failed`; the gallery file written so far stays. The gallery file
+never marks anything as gone, so a partial one is always fine.
 
 ## When a source is blocked
 

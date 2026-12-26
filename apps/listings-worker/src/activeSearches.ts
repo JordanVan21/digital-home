@@ -1,3 +1,4 @@
+import type { GalleryPlan } from "./gallery";
 import { citiesWithin, searchBounds, type Bounds, type NearbyCity } from "./places";
 import type { SearchWithId } from "./repository";
 
@@ -60,13 +61,24 @@ export type ScrapePlan = {
   today: string;
   pageCaps: PageCaps;
   searches: ScrapeSearch[];
+  /**
+   * The gallery phase (AGE-58), after every source's search pages: the exact snippet the
+   * JavaScript tool may run, and per source the detail pages to open, in order.
+   */
+  gallery?: GalleryPlan;
 };
 
 export function scrapePlan(
   searches: SearchWithId[],
   where: { inboxDir: string; today: string },
+  gallery?: GalleryPlan,
 ): ScrapePlan {
-  return { ...where, pageCaps: PAGE_CAPS, searches: toScrapeSearches(searches) };
+  return {
+    ...where,
+    pageCaps: PAGE_CAPS,
+    searches: toScrapeSearches(searches),
+    ...(gallery ? { gallery } : {}),
+  };
 }
 
 /** Zillow's map zoom for a box `lonSpan` degrees wide in a ~800 px map. */

@@ -51,6 +51,9 @@ export type PostingWithoutPhotos = {
 
 export type DetailsCheckOutcome = "no_photos" | "gone";
 
+/** A posting at a gallery page's URL (AGE-58), with the photos it already has. */
+export type GalleryPosting = PostingWithoutPhotos & { photos: string[] };
+
 /**
  * When a backfill last checked a posting's page, in dedicated columns (AGE-26 fix round 1:
  * kept in `raw`, they were wiped by every sighting and by each other). Ingest never sets them.
@@ -385,6 +388,19 @@ export interface ListingRepository {
   setPostingDescription(postingId: string, description: string): Promise<void>;
   /** Store the photos a detail page showed (a non-empty list). */
   setPostingPhotos(postingId: string, photos: string[]): Promise<void>;
+  /**
+   * Detail pages for the gallery phase (AGE-58): URLs of real `source` postings with no
+   * photos, not gone, not marked checked (`details_checked_at`), not `not_housing`, on
+   * active units; newest posting first, each URL once, only those `allow` accepts, at
+   * most `limit`.
+   */
+  galleryTargets(opts: {
+    source: ListingSource;
+    limit: number;
+    allow?: (url: string) => boolean;
+  }): Promise<string[]>;
+  /** The real postings of `source` whose URL is exactly `url`, with their photos. */
+  postingsAtUrl(source: ListingSource, url: string): Promise<GalleryPosting[]>;
   /**
    * Record that the posting's detail page was checked and had no photos
    * (`details_checked_at`), or that the post is gone (`gone_at`: never fetched again).
@@ -1526,6 +1542,81 @@ export function createSupabaseRepository(
           db.from("listing_postings").update({ photos }).eq("id", postingId),
         ),
       );
+    },
+
+    async galleryTargets({ source, limit, allow = () => true }) {
+      const PAGE = 1000;
+      const urls: string[] = [];
+      const seen = new Set<string>();
+      for (let from = 0; urls.length < limit; from += PAGE) {
+        const batch = ok(
+          await retry("galleryTargets", () =>
+            db
+              .from("listing_postings")
+              .select("url, listing_units!inner(is_fixture, status)")
+              .eq("source", source)
+              .eq("photos", "[]")
+              .is("gone_at", null)
+              .is("details_checked_at", null)
+              .neq("kind", "not_housing")
+              .not("url", "is", null)
+              .eq("listing_units.is_fixture", false)
+              .eq("listing_units.status", "active")
+              .order("first_seen_at", { ascending: false })
+              .order("id", { ascending: true })
+              .range(from, from + PAGE - 1),
+          ),
+        ) as unknown as { url: string }[];
+        for (const { url } of batch) {
+          if (seen.has(url)) continue;
+          seen.add(url);
+          if (allow(url)) urls.push(url);
+          if (urls.length >= limit) break;
+        }
+        if (batch.length < PAGE) break;
+      }
+      return urls;
+    },
+
+    async postingsAtUrl(source, url) {
+      type Row = {
+        id: string;
+        unit_id: string;
+        source: ListingSource;
+        source_listing_id: string;
+        url: string;
+        title: string | null;
+        raw: unknown;
+        photos: string[] | null;
+        listing_units: { primary_photo: string | null } | { primary_photo: string | null }[];
+      };
+      const rows = ok(
+        await retry("postingsAtUrl", () =>
+          db
+            .from("listing_postings")
+            .select(
+              "id, unit_id, source, source_listing_id, url, title, raw, photos, listing_units!inner(primary_photo, is_fixture)",
+            )
+            .eq("source", source)
+            .eq("url", url)
+            .eq("listing_units.is_fixture", false)
+            .order("id", { ascending: true }),
+        ),
+      ) as unknown as Row[];
+      return rows.map((r) => {
+        const u = Array.isArray(r.listing_units) ? r.listing_units[0] : r.listing_units;
+        return {
+          id: r.id,
+          unitId: r.unit_id,
+          source: r.source,
+          sourceListingId: r.source_listing_id,
+          url: r.url,
+          title: r.title ?? "",
+          raw: r.raw,
+          photos: r.photos ?? [],
+          unitNeedsPhoto: (u?.primary_photo ?? null) === null,
+        };
+      });
     },
 
     async markCountsChecked(posting) {
@@ -2708,6 +2799,56 @@ export function createMemoryRepository(
       const meta = postingMeta.get(postingId);
       if (!meta) throw new Error(`unknown posting ${postingId}`);
       if (photos.length > 0) meta.photos = [...photos];
+    },
+
+    async galleryTargets({ source, limit, allow = () => true }) {
+      // Newest first; Map order breaks ties (a later insert is newer).
+      const candidates = [...postings.values()]
+        .map((p, i) => ({ p, i }))
+        .filter(({ p }) => {
+          const meta = postingMeta.get(p.id)!;
+          return (
+            p.source === source &&
+            meta.photos.length === 0 &&
+            meta.url !== "" &&
+            p.checks.goneAt === null &&
+            p.checks.detailsCheckedAt === null &&
+            p.kind !== "not_housing" &&
+            !fixtureUnits.has(p.unitId) &&
+            units.get(p.unitId)?.status === "active"
+          );
+        })
+        .sort((a, b) => b.p.firstSeenAt - a.p.firstSeenAt || b.i - a.i);
+      const urls: string[] = [];
+      const seen = new Set<string>();
+      for (const { p } of candidates) {
+        if (urls.length >= limit) break;
+        const url = postingMeta.get(p.id)!.url;
+        if (seen.has(url)) continue;
+        seen.add(url);
+        if (allow(url)) urls.push(url);
+      }
+      return urls;
+    },
+
+    async postingsAtUrl(source, url) {
+      const out: GalleryPosting[] = [];
+      for (const p of postings.values()) {
+        const meta = postingMeta.get(p.id)!;
+        if (p.source !== source || meta.url !== url || fixtureUnits.has(p.unitId)) continue;
+        out.push({
+          id: p.id,
+          unitId: p.unitId,
+          source: p.source,
+          sourceListingId: p.sourceListingId,
+          url: meta.url,
+          title: meta.title,
+          raw: structuredClone(meta.raw),
+          photos: [...meta.photos],
+          unitNeedsPhoto: units.get(p.unitId)?.primaryPhoto == null,
+        });
+      }
+      return out;
     },
 
     async markCountsChecked(posting) {

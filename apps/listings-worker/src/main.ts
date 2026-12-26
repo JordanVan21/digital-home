@@ -3,6 +3,7 @@
 //   pnpm listings:once --force                  ... even if a source already ran ok today
 //   pnpm listings ingest <file.json> --source <src> [--complete]   (relative paths: from where pnpm ran)
 //   pnpm listings ingest --skip <src> --reason "<text>"
+//   pnpm listings ingest <gallery.json> --source <zillow|apartments_com> --gallery   photo galleries, no run row (AGE-58)
 //   pnpm listings backfill-details [--limit N] [--source <src>]   re-read detail pages of postings without photos
 //   pnpm listings backfill-details --recheck-counts [--limit N]   re-read pages whose beds/baths may be wrong, correct them (AGE-26)
 //   pnpm listings fill-cities [--dry-run] [--limit N]              city from the map pin for units with none (AGE-26)
@@ -25,6 +26,7 @@ import { formatClassify } from "./classifyPostings";
 import { formatFacts } from "./backfillFacts";
 import { formatDedupe } from "./dedupe";
 import { formatFillCities } from "./fillCities";
+import { formatGallery } from "./gallery";
 import { formatSplit } from "./split";
 import { geocode, reverseGeocodeCity } from "./geocode";
 import { acquireSourceLock } from "./lock";
@@ -137,7 +139,7 @@ try {
   const db = createClient(url, serviceKey, { auth: { persistSession: false } });
   const repo = createSupabaseRepository(db);
   const scrapeOwnerIds = scrapeOwnerIdsFromEnv(process.env);
-  const { rows, exitCode, staleClosed, backfill, facts, dedupe, split, cities, classified } = await execute(cmd, {
+  const { rows, exitCode, staleClosed, backfill, facts, dedupe, split, cities, classified, gallery } = await execute(cmd, {
     repo,
     adapters: [craigslistAdapter],
     geocode,
@@ -155,6 +157,7 @@ try {
   else if (split) console.log(formatSplit(split));
   else if (cities) console.log(formatFillCities(cities));
   else if (classified) console.log(formatClassify(classified));
+  else if (gallery) console.log(formatGallery(gallery));
   else console.log(rows.length ? formatTable(rows) : "No active searches.");
   // A unit whose recomputed fingerprint another unit holds kept its old one (AGE-26).
   const taken = repo.fingerprintConflicts();

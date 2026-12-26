@@ -18,6 +18,13 @@ import { emptySplitCounts, spaced, splitUnits, type SplitResult } from "./split"
 import { SourceBusyError, type SourceLock } from "./lock";
 import { selectScrapeSearches } from "./searchPolicy";
 import { guardPhotos } from "./photoUrls";
+import {
+  GALLERY_SOURCES,
+  emptyGalleryCounts,
+  ingestGallery,
+  parseGalleryFile,
+  type GalleryResult,
+} from "./gallery";
 import { RunFailedError, runSource, type IngestContext } from "./ingest";
 import {
   emptyRunCounts,
@@ -42,6 +49,13 @@ export type Command =
       deadlineMinutes: number;
     }
   | { kind: "skip"; source: ListingSource; reason: string }
+  | {
+      /** A gallery file (AGE-58): photos merged into known postings; no run row, no stale marking. */
+      kind: "gallery";
+      file: string;
+      source: ListingSource;
+      deadlineMinutes: number;
+    }
   | {
       kind: "backfill";
       /** Most postings to look at in this pass. */
@@ -119,6 +133,7 @@ export const USAGE = `Usage:
   listings once [--force] [--deadline-minutes <n>]
   listings ingest <file.json> --source <source> [--complete] [--force] [--deadline-minutes <n>]
   listings ingest --skip <source> --reason "<text>"
+  listings ingest <gallery.json> --source <zillow|apartments_com> --gallery [--deadline-minutes <n>]
   listings backfill-details [--limit <n>] [--source <source>] [--units-since <iso>] [--missing-facts | --recheck-counts | --descriptions [--dry-run]] [--deadline-minutes <n>]
   listings classify [--dry-run]
   listings fill-cities [--dry-run] [--limit <n>]
@@ -151,6 +166,7 @@ export function parseArgs(argv: string[]): Command {
     if (a === "--force") flags.set("force", true);
     else if (a === "--dry-run") flags.set("dry-run", true);
     else if (a === "--complete") flags.set("complete", true);
+    else if (a === "--gallery") flags.set("gallery", true);
     else if (a === "--missing-facts") flags.set("missing-facts", true);
     else if (a === "--recheck-counts") flags.set("recheck-counts", true);
     else if (a === "--descriptions") flags.set("descriptions", true);
@@ -183,6 +199,12 @@ export function parseArgs(argv: string[]): Command {
   if (complete && (name !== "ingest" || flags.has("skip")))
     throw new UsageError("--complete is only for ingest <file>");
   flags.delete("complete");
+
+  const gallery = flags.has("gallery");
+  if (gallery && name !== "ingest") throw new UsageError("--gallery is only for ingest <file>");
+  if (gallery && flags.has("skip")) throw new UsageError("--gallery takes a file, not --skip");
+  if (gallery && complete) throw new UsageError("--gallery never marks anything stale: drop --complete");
+  flags.delete("gallery");
 
   const descriptions = flags.has("descriptions");
   if (descriptions && name !== "backfill-details")
@@ -339,6 +361,12 @@ export function parseArgs(argv: string[]): Command {
     }
     if (positional.length !== 1)
       throw new UsageError("ingest needs exactly one file");
+    if (gallery) {
+      const source = flags.get("source");
+      if (typeof source !== "string" || !(GALLERY_SOURCES as readonly string[]).includes(source))
+        throw new UsageError(`--gallery needs --source ${GALLERY_SOURCES.join(" or ")} (one of: ${GALLERY_SOURCES.join(", ")})`);
+      return { kind: "gallery", file: positional[0]!, source: source as ListingSource, deadlineMinutes };
+    }
     return {
       kind: "ingest",
       file: positional[0]!,
@@ -398,6 +426,8 @@ export type RunResult = {
   cities?: FillCitiesResult;
   /** Only for `classify`. */
   classified?: ClassifyResult;
+  /** Only for `ingest --gallery`. */
+  gallery?: GalleryResult;
 };
 
 const sum = (o: Record<string, number | undefined>) =>
@@ -719,6 +749,45 @@ const splitLocked = (cmd: Extract<Command, { kind: "split" }>, deps: RunDeps) =>
     },
   );
 
+/**
+ * `ingest <file> --gallery` (AGE-58): merge a gallery file's photos into the postings at
+ * each URL. It writes postings, so it holds the source's lock like a file ingest, but it
+ * records no scrape run (a gallery is not a search: it must not move the run baseline or
+ * show as the source's run) and never marks anything stale.
+ */
+async function galleryLocked(
+  cmd: Extract<Command, { kind: "gallery" }>,
+  deps: RunDeps,
+): Promise<RunResult> {
+  let parsed;
+  try {
+    parsed = parseGalleryFile(await deps.readFile(cmd.file));
+  } catch (err) {
+    throw new UsageError(
+      `Cannot read ${cmd.file} as a gallery file: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  let lock: SourceLock | undefined;
+  try {
+    lock = deps.lock ? await deps.lock(cmd.source, "ingest --gallery") : undefined;
+  } catch (err) {
+    if (!(err instanceof SourceBusyError)) throw err;
+    return { rows: [], exitCode: 1, gallery: { counts: emptyGalleryCounts(), stopped: err.message } };
+  }
+  try {
+    const clock = deps.clock ?? Date.now;
+    const gallery = await ingestGallery(
+      { repo: deps.repo, hashPhoto: deps.hashPhoto, clock },
+      cmd.source,
+      parsed,
+      { deadlineAt: clock() + cmd.deadlineMinutes * 60_000 },
+    );
+    return { rows: [], exitCode: gallery.stopped ? 1 : 0, gallery };
+  } finally {
+    await lock?.release();
+  }
+}
+
 /** A `running` row this old is dead whatever deadline its process had: nothing legitimately runs 24 h. */
 export const STALE_RUN_AFTER_MS = 24 * 60 * 60_000;
 
@@ -793,6 +862,7 @@ async function executeCommand(cmd: Command, deps: RunDeps): Promise<RunResult> {
     );
     return { rows: [], exitCode: cities.stopped ? 1 : 0, cities };
   }
+  if (cmd.kind === "gallery") return galleryLocked(cmd, deps);
   if (cmd.kind === "dedupe") return dedupeLocked(cmd, deps);
   if (cmd.kind === "split") return splitLocked(cmd, deps);
   // Which searches this run works on: allowlisted owners, oldest first, at most 5, none
