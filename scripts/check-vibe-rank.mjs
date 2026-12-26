@@ -57,11 +57,11 @@ const P_TAGS = ['high_rise', 'city_view']
 const SPEC = [
   { key: 'P1', photos: [0.9, 0.2], text: 0.1, tags: { 0: { tags: ['high_rise'] } } },
   { key: 'P2', photos: [0.7], text: 0.9, tags: { 0: { tags: ['high_rise', 'city_view', 'modern'] } } },
-  { key: 'P3', photos: [0.5, 0.6], text: 0.5 },
+  { key: 'P3', photos: [0.5, 0.6], text: 0.5, lat: 37.05 }, // pinned ~3.5 mi from the centre
   // photo 1's tag is a collection image's (owned): it never counts for a listing unit.
-  { key: 'P4', photos: [0.3, 0.1], tags: { 0: { tags: ['city_view', 'balcony'] }, 1: { tags: ['high_rise'], owned: true } } },
+  { key: 'P4', photos: [0.3, 0.1], beds: 1, tags: { 0: { tags: ['city_view', 'balcony'] }, 1: { tags: ['high_rise'], owned: true } } },
   { key: 'T1', text: 0.8, extra: 1, tags: { 0: { tags: ['high_rise'] } } },
-  { key: 'T2', text: 0.2 },
+  { key: 'T2', text: 0.2, craigslist: true },
   { key: 'N', extra: 1, tags: { 0: { tags: ['high_rise', 'city_view'] } } }, // no vectors at all
   { key: 'OLD', oldText: 0.99, oldPhoto: 0.99 }, // only stale-model vectors: no vectors
   { key: 'L', photos: [0.95], text: 0.3, decision: 'like' },
@@ -69,7 +69,12 @@ const SPEC = [
   { key: 'C', photos: [0.8], text: 0.4 }, // in the caller's collection
   { key: 'NC', photos: [0.85], city: null }, // no city: fails any cities filter
   ...Array.from({ length: 18 }, (_, i) => ({ key: `F${i + 1}`, photos: [0.05 + 0.01 * i] })),
-]
+].map((s) => ({
+  ...s,
+  ...(s.key === 'F3' ? { craigslist: true } : {}),
+  ...(s.key === 'F5' ? { lat: 38.0, far: true } : {}), // ~69 mi out: outside the search radius
+  ...(s.key === 'F6' ? { price: 1000000, pricey: true } : {}), // over the search's max rent
+}))
 const photoUrl = (key, i) => `${BASE}/${key}-${i}.jpg`
 const postingPhotos = (s) => {
   const n = (s.photos?.length ?? 0) + (s.oldPhoto ? 1 : 0) + (s.extra ?? 0)
@@ -79,7 +84,8 @@ const postingPhotos = (s) => {
 // The formula, mirrored in JS. Normalisation runs over the rule-filtered units that have vectors,
 // whatever the caller's decisions or collection, so a Like never rescales the others.
 function expected({ cities = null, showLiked = false, excludeCollection = true } = {}) {
-  const pool = SPEC.filter((s) => (cities ? s.city !== null && cities.includes('Fixtureville') : true))
+  const pool = SPEC.filter((s) => !s.far && !s.pricey)
+    .filter((s) => (cities ? s.city !== null && cities.includes('Fixtureville') : true))
     .filter((s) => s.photos?.length || s.text !== undefined)
   const rows = pool.map((s) => {
     const matched = new Set()
@@ -103,8 +109,16 @@ function expected({ cities = null, showLiked = false, excludeCollection = true }
     .sort((a, b) => b.score - a.score)
 }
 
-let owner, other, searchId, timingSearchId, colA
+let owner, other, searchId, search2Id, timingSearchId, colA
 const unitIds = new Map()
+const bigIds = []
+const medianMs = async (n, fn) => {
+  const t = []
+  for (let i = 0; i < n; i++) { const t0 = performance.now(); const r = await fn(); t.push(performance.now() - t0); if (r?.error) throw new Error(r.error.message) }
+  t.sort((x, y) => x - y)
+  return t[Math.floor(t.length / 2)]
+}
+let perPhotoMs = null
 try {
   owner = await findTestUser(admin)
   if (!owner) throw new Error('test user missing: run listings-fixture seed first')
@@ -123,6 +137,7 @@ try {
   const units = must(await admin.from('listing_units').insert(SPEC.map((s, i) => ({
     fingerprint: `vibe-rank-check-${STAMP}-${s.key}`, street: `${s.key} Vibe Rank St`,
     city: s.city === null ? null : 'Fixtureville', region: 'CA', is_fixture: true,
+    lat: s.lat ?? null, lon: s.lat ? -122.0 : null, price_cents: s.price ?? null, beds: s.beds ?? null,
     first_seen_at: new Date(Date.now() - i * 60e3).toISOString(),
   }))).select('id, fingerprint'), 'fixture units')
   for (const u of units) unitIds.set(u.fingerprint.split('-').pop(), u.id)
@@ -133,6 +148,10 @@ try {
     title: `${s.key} vibe rank`, photos: postingPhotos(s), flags: [],
   }))).select('id, unit_id'), 'fixture postings')
   const postingOf = new Map(posts.map((p) => [p.unit_id, p.id]))
+  must(await admin.from('listing_postings').insert(SPEC.filter((s) => s.craigslist).map((s) => ({
+    unit_id: id(s.key), source: 'craigslist', source_listing_id: `vibe-rank-check-${STAMP}-${s.key}-cl`,
+    title: `${s.key} vibe rank (cl)`, photos: [], flags: [],
+  }))), 'craigslist postings')
   must(await admin.from('search_matches').insert(SPEC.map((s) => ({ search_id: searchId, unit_id: id(s.key) }))), 'matches')
   const photoRows = SPEC.flatMap((s) => [
     ...(s.photos ?? []).map((c, i) => ({ photo_url: photoUrl(s.key, i), posting_id: postingOf.get(id(s.key)), unit_id: id(s.key), embedding: vecCos(c, 1 + i), model: PHOTO_MODEL })),
@@ -214,6 +233,12 @@ try {
   r = await rank(a, { p_tags: [] })
   check('no tags: tag component is 0 for all, matched_tags empty', !r.error && r.data.length > 0 && r.data.every((x) => (x.matched_tags ?? []).length === 0), r.error?.message)
 
+  const padded = await rank(a, { p_tags: [' high_rise ', 'city_view', 'city_view', '  '] })
+  const plain = await rank(a)
+  check('p_tags are trimmed and deduplicated (same ranking and tags as the clean list)', !padded.error
+    && JSON.stringify(padded.data?.map((x) => [x.id, x.score, x.matched_tags])) === JSON.stringify(plain.data?.map((x) => [x.id, x.score, x.matched_tags])),
+    padded.error?.message ?? 'differs')
+
   // p_k
   r = await rank(a, { p_k: 20 })
   check('p_k = 20 returns the top 20', r.data?.length === 20 && keys(r).join() === exp.slice(0, 20).map((e) => e.key).join(), `${r.data?.length} ${r.error?.message ?? ''}`)
@@ -233,7 +258,9 @@ try {
     !keys(r).includes('NC') && keys(r).join() === expected({ cities: ['Fixtureville'] }).map((e) => e.key).join(), keys(r).join())
   check('no cities filter: unit with no city ranked', keys(await rank(a)).includes('NC'))
   r = await rank(a, { p_sources: ['craigslist'] })
-  check('sources filter applies (no fixture ad is from craigslist)', !r.error && r.data.length === 0, r.error?.message ?? keys(r).join())
+  check('sources filter applies (only T2 and F3 have a craigslist ad)', !r.error && [...keys(r)].sort().join() === 'F3,T2', r.error?.message ?? keys(r).join())
+  check('radius and max rent apply (far F5, pricey F6 not ranked; pinned-in P3 ranked)',
+    !keys(await rank(a)).some((k) => k === 'F5' || k === 'F6') && keys(await rank(a)).includes('P3'))
   const ncRow = must(await admin.from('listing_units').select('*').eq('id', id('NC')).single(), 'nc row')
   const pf = await a.rpc('listing_unit_passes_filters', { p_unit: ncRow, p_cities: ['Fixtureville'] })
   check('listing_unit_passes_filters: no city + cities filter is false, not NULL', !pf.error && pf.data === false,
@@ -261,6 +288,82 @@ try {
   check("another user ranking the owner's search sees nothing", !r.error && r.data.length === 0, r.error?.message ?? `got ${r.data?.length}`)
   r = await rank(b, { p_collection_id: null, p_show_liked: true })
   check("another user's view does not see the owner's decisions", !r.error && r.data.length === 0)
+
+  // Deck parity (review Important 2): vibe_rank (K=100, show liked, no collection) returns exactly
+  // my_listing_units' deck for the same search and filters, less Passed units and units without
+  // vectors.
+  const hasVec = new Set(SPEC.filter((x) => x.photos?.length || x.text !== undefined).map((x) => id(x.key)))
+  const passed = new Set(SPEC.filter((x) => x.decision === 'pass').map((x) => id(x.key)))
+  const parity = async (label, f) => {
+    const v = await rank(a, { p_k: 100, p_show_liked: true, p_collection_id: null, ...f })
+    const m = await a.rpc('my_listing_units', { p_search_id: searchId, p_decision: 'all', p_limit: 1000, ...f })
+    const vs = (v.data ?? []).map((x) => keyOf.get(x.id)).sort().join()
+    const ms = (m.data ?? []).filter((x) => hasVec.has(x.id) && !passed.has(x.id)).map((x) => keyOf.get(x.id)).sort().join()
+    check(`deck parity with my_listing_units: ${label} (${v.data?.length ?? 0} units)`, !v.error && !m.error && vs === ms,
+      v.error?.message ?? m.error?.message ?? `vibe ${vs} | mlu ${ms}`)
+    return v
+  }
+  await parity('no filters', {})
+  await parity('cities', { p_cities: ['FIXTUREVILLE'] })
+  await parity('sources', { p_sources: ['craigslist'] })
+  await parity('sources + cities', { p_sources: ['fixture', 'craigslist'], p_cities: ['fixtureville'] })
+  await parity('min beds', { p_min_beds: 2 })
+  await parity('min baths + min sqft', { p_min_baths: 1, p_min_sqft: 500 })
+  await parity('has photos', { p_has_photos: true })
+  await parity('rooms included', { p_include_rooms: true })
+  must(await a.from('listing_searches').update({ radius_miles: 2 }).eq('id', searchId), 'shrink radius')
+  const small = await parity('radius 2 mi', {})
+  check('radius 2 mi drops the pinned P3 (~3.5 mi)', !(small.data ?? []).some((x) => x.id === id('P3')))
+  await parity('radius 2 mi + cities', { p_cities: ['Fixtureville'] })
+  must(await a.from('listing_searches').update({ radius_miles: 25 }).eq('id', searchId), 'restore radius')
+
+  // Exact scoring at scale (review Important 1): 2,100 filler photos (300 units x 7) all nearer the
+  // query than TT's best photo. TT has the best text and every tag, so it must still be ranked
+  // (an HNSW pool of 2,000 photos would have dropped it).
+  search2Id = must(await a.from('listing_searches').insert({
+    label: `__fixture__ vibe-rank big ${STAMP}`, center_lat: 37.0, center_lon: -122.0, radius_miles: 25,
+    max_rent_cents: 900000, active: false,
+  }).select('id').single(), 'big search').id
+  const BIG = [{ key: 'TT', photos: [0.3], text: 0.95 }, { key: 'ANCHOR', photos: [0.9] },
+    ...Array.from({ length: 300 }, (_, j) => ({ key: `B${j}`, photos: Array.from({ length: 7 }, (_, i) => 0.31 + 0.00005 * (j * 7 + i)), text: j < 10 ? 0.1 : undefined }))]
+  const bigUnits = must(await admin.from('listing_units').insert(BIG.map((x) => ({
+    fingerprint: `vibe-rank-check-${STAMP}-big-${x.key}`, street: `${x.key} Vibe Big St`, city: 'Fixtureville', region: 'CA', is_fixture: true,
+  }))).select('id, fingerprint'), 'big units')
+  const bigId = new Map(bigUnits.map((u) => [u.fingerprint.split('-').pop(), u.id]))
+  bigIds.push(...bigId.values())
+  const bigPosts = must(await admin.from('listing_postings').insert(BIG.map((x) => ({
+    unit_id: bigId.get(x.key), source: 'fixture', source_listing_id: `vibe-rank-check-${STAMP}-big-${x.key}`,
+    title: `${x.key} vibe big`, photos: x.photos.map((_, i) => `${BASE}/big-${x.key}-${i}.jpg`), flags: [],
+  }))).select('id, unit_id'), 'big postings')
+  const bigPost = new Map(bigPosts.map((p) => [p.unit_id, p.id]))
+  must(await admin.from('search_matches').insert(BIG.map((x) => ({ search_id: search2Id, unit_id: bigId.get(x.key) }))), 'big matches')
+  const bigPhotos = BIG.flatMap((x) => x.photos.map((c, i) => ({
+    photo_url: `${BASE}/big-${x.key}-${i}.jpg`, posting_id: bigPost.get(bigId.get(x.key)), unit_id: bigId.get(x.key),
+    embedding: vecCos(c, 1 + i), model: PHOTO_MODEL,
+  })))
+  for (let o = 0; o < bigPhotos.length; o += 300) must(await admin.from('listing_photo_embeddings').insert(bigPhotos.slice(o, o + 300)), 'big photos')
+  must(await admin.from('listing_text_embeddings').insert(BIG.filter((x) => x.text !== undefined).map((x) => ({
+    unit_id: bigId.get(x.key), embedding: vecCos(x.text, 9), model: TEXT_MODEL, source_hash: 'fixture' }))), 'big texts')
+  must(await admin.from('listing_photo_tags').insert({ photo_url: `${BASE}/big-TT-0.jpg`, room: 'living', tags: P_TAGS, caption: 'fixture', model: TAG_MODEL }), 'big tag')
+  const fillerNearer = bigPhotos.filter((x) => !x.photo_url.includes('big-TT-')).length
+  const big = await a.rpc('vibe_rank', { p_search_id: search2Id, p_query: QUERY, p_tags: P_TAGS, p_k: 20 })
+  const ttAt = (big.data ?? []).findIndex((x) => x.id === bigId.get('TT'))
+  check(`unit behind ${fillerNearer} nearer photos, with best text + every tag, is ranked (top 20)`, !big.error && ttAt >= 0,
+    big.error?.message ?? `TT not in top 20`)
+  check('...and ranks 2nd, right after the 0.9 anchor (0.40 vs <= 0.25 for fillers)', ttAt === 1 && big.data[0].id === bigId.get('ANCHOR'), `TT at ${ttAt}`)
+  check('every filtered unit with a vector is counted (302)', Number(big.data?.[0]?.total_count) === BIG.length, String(big.data?.[0]?.total_count))
+  // Per-photo cost: the big deck (2,101 photos) against the small one (~40 photos).
+  const smallPhotos = photoRows.filter((x) => x.model === PHOTO_MODEL).length
+  const tSmall = await medianMs(7, () => rank(a, { p_k: 100 }))
+  const tBig = await medianMs(7, () => a.rpc('vibe_rank', { p_search_id: search2Id, p_query: QUERY, p_tags: P_TAGS, p_k: 100 }))
+  // Same 302 units with 1 photo each: the difference is the cost of the 1,800 extra photos alone.
+  const extra = bigPhotos.filter((x) => /-[1-6]\.jpg$/.test(x.photo_url)).map((x) => x.photo_url)
+  for (let o = 0; o < extra.length; o += 200) must(await admin.from('listing_photo_embeddings').delete().in('photo_url', extra.slice(o, o + 200)), 'drop extra photos')
+  const tBig1 = await medianMs(7, () => a.rpc('vibe_rank', { p_search_id: search2Id, p_query: QUERY, p_tags: P_TAGS, p_k: 100 }))
+  perPhotoMs = Math.max(0, (tBig - tBig1) / extra.length)
+  console.log(`INFO  scale: small deck ${smallPhotos} photos ${tSmall.toFixed(0)} ms; big deck ${BIG.length} units with ${bigPhotos.length} photos`
+    + ` ${tBig.toFixed(0)} ms, with ${bigPhotos.length - extra.length} photos ${tBig1.toFixed(0)} ms;`
+    + ` ${(perPhotoMs * 1000).toFixed(1)} us per extra photo; ${((tBig1 - tSmall) / (BIG.length - 30) * 1000).toFixed(0)} us per extra unit`)
 
   // Timing on live data.
   if (!process.argv.includes('--no-timing')) {
@@ -301,6 +404,16 @@ try {
       const by = (last.data ?? []).reduce((m, x) => ((m[x.ranked_on] = (m[x.ranked_on] ?? 0) + 1), m), {})
       console.log(`INFO  timing: ${matched.length} matched units; ranked ${last.data?.[0]?.total_count ?? 0}; returned ${JSON.stringify(by)};`
         + ` calls ms ${times.map((x) => x.toFixed(0)).join(', ')}; network round trip (1-row select) ${rtt.toFixed(0)} ms`)
+      const liveIds = matched.map((m) => m.unit_id)
+      let livePhotos = 0
+      for (let o = 0; o < liveIds.length; o += 200) {
+        const c = await admin.from('listing_photo_embeddings').select('photo_url', { count: 'exact', head: true }).eq('model', PHOTO_MODEL).in('unit_id', liveIds.slice(o, o + 200))
+        livePhotos += c.count ?? 0
+      }
+      if (perPhotoMs !== null) {
+        const est = median + perPhotoMs * (17600 - livePhotos)
+        console.log(`INFO  live deck has ${livePhotos} photo vectors; estimate at 17,600: ${median.toFixed(0)} + ${(perPhotoMs * 1000).toFixed(1)} us x ${17600 - livePhotos} = ${est.toFixed(0)} ms`)
+      }
       check('vibe_rank on live data succeeds', !last.error, last.error?.message)
       check('vibe_rank on live data under 1 s (warm median, incl. network)', median < 1000, `${median?.toFixed(0)} ms`)
     }
@@ -311,14 +424,17 @@ try {
 } finally {
   if (timingSearchId) await admin.from('listing_searches').delete().eq('id', timingSearchId)
   if (searchId) await admin.from('listing_searches').delete().eq('id', searchId)
+  if (search2Id) await admin.from('listing_searches').delete().eq('id', search2Id)
+  for (let o = 0; o < bigIds.length; o += 100) await admin.from('listing_units').delete().in('id', bigIds.slice(o, o + 100)).eq('is_fixture', true)
   if (colA) await admin.from('listing_collections').delete().eq('id', colA)
   if (owner && unitIds.size) await admin.from('listing_reviews').delete().eq('user_id', owner.id).in('unit_id', [...unitIds.values()])
   if (unitIds.size) await admin.from('listing_units').delete().in('id', [...unitIds.values()]).eq('is_fixture', true)
   await admin.from('listing_photo_tags').delete().like('photo_url', `${BASE}/%`)
   if (other) await admin.auth.admin.deleteUser(other)
   const left = await admin.from('listing_units').select('id', { count: 'exact', head: true }).like('fingerprint', `vibe-rank-check-${STAMP}-%`)
+  const leftCols = owner ? await admin.from('listing_collections').select('id', { count: 'exact', head: true }).like('name', '__fixture__ vibe-rank%') : { count: 0 }
   const leftTags = await admin.from('listing_photo_tags').select('photo_url', { count: 'exact', head: true }).like('photo_url', `${BASE}/%`)
-  console.log(`cleanup: ${left.count ?? '?'} fixture units, ${leftTags.count ?? '?'} fixture tags left`)
+  console.log(`cleanup: ${left.count ?? '?'} fixture units, ${leftTags.count ?? '?'} fixture tags, ${leftCols.count ?? '?'} fixture collections left`)
 }
 console.log(failures ? `\n${failures} FAILED` : '\nall passed')
 process.exit(failures ? 1 : 0)
