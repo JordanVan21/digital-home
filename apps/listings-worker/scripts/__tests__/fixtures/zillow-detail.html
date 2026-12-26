@@ -1,0 +1,30 @@
+<!doctype html>
+<!--
+  SYNTHETIC fixture (AGE-58): hand-written to mimic the ways a Zillow detail page carries
+  photo URLs (srcset sizes, data-src, Next.js inline JSON with escaped slashes, a style
+  background). It is NOT a saved Zillow page: plain fetches get 403, and no live page was
+  saved. The live --chrome-now run must confirm the real page carries its gallery this way.
+-->
+<html>
+  <head>
+    <title>39800 Fremont Blvd #214, Fremont, CA 94538 | Zillow</title>
+    <meta property="og:image" content="https://photos.zillowstatic.com/fp/aaa111-cc_ft_960.jpg" />
+  </head>
+  <body>
+    <div class="media-stream">
+      <picture>
+        <source type="image/webp" srcset="https://photos.zillowstatic.com/fp/aaa111-cc_ft_384.webp 384w, https://photos.zillowstatic.com/fp/aaa111-cc_ft_1536.webp 1536w" />
+        <img src="https://photos.zillowstatic.com/fp/aaa111-cc_ft_576.jpg" alt="Living room" />
+      </picture>
+      <img data-src="https://photos.zillowstatic.com/fp/ddd444-p_e.jpg" alt="Kitchen" />
+      <div style="background-image: url(&quot;https://photos.zillowstatic.com/fp/eee555-cc_ft_768.jpg&quot;)"></div>
+    </div>
+    <!-- Not listing photos: an agent headshot, a map tile, a Zillow logo. -->
+    <img src="https://photos.zillowstatic.com/h_g/ISagent123.jpg" alt="Agent" />
+    <img src="https://maps.googleapis.com/maps/api/staticmap?center=37.5,-121.9" alt="Map" />
+    <img src="https://www.zillowstatic.com/static/logo.svg" alt="Zillow" />
+    <script id="__NEXT_DATA__" type="application/json">
+      {"props":{"pageProps":{"gdpClientCache":"{\"property\":{\"responsivePhotos\":[{\"url\":\"https:\\/\\/photos.zillowstatic.com\\/fp\\/bbb222-uncropped_scaled_within_1536_1152.jpg\"},{\"url\":\"https:\\/\\/photos.zillowstatic.com\\/fp\\/bbb222-cc_ft_384.jpg\"},{\"url\":\"https:\\u002F\\u002Fphotos.zillowstatic.com\\u002Ffp\\u002Fccc333-cc_ft_1152.jpg\"},{\"url\":\"https:\\/\\/photos.zillowstatic.com\\/fp\\/ddd444-cc_ft_960.jpg\"}]}}"}}}
+    </script>
+  </body>
+</html>

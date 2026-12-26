@@ -42,6 +42,11 @@ export default tseslint.config(
     },
   },
   {
+    // Page code the Chrome scrape may run byte for byte (AGE-58): it sees only the page.
+    files: ["apps/listings-worker/scripts/chrome-snippets/*.js"],
+    languageOptions: { sourceType: "script", globals: { document: "readonly" } },
+  },
+  {
     files: ["scripts/*.mjs", "eslint.config.js"],
     languageOptions: {
       globals: {

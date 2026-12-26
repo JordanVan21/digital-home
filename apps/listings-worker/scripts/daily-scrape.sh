@@ -7,7 +7,9 @@
 #      (see below). The skill only writes inbox files; it cannot run the worker.
 #   3. This script ingests each inbox file (--complete only if its .meta.json says so)
 #      and records a `skipped` run for any source with no file, a failed ingest, or a
-#      challenge. A source is never silent.
+#      challenge. A source is never silent. A source's gallery file (AGE-58: full photo
+#      galleries of listings that have none, read by a fixed snippet) is ingested with
+#      --gallery after it: photos only, never a run row, never stale marking.
 #      On other days steps 2 and 3 are left out: nothing is recorded for those sources.
 #   4. pnpm listings embed --limit 400 --deadline-minutes 150: vibe-search photo and ad-text vectors for units
 #      that miss them (AGE-50), every run, at most 400 units. Only on AC power; a failure
@@ -61,7 +63,8 @@ INBOX="$REPO/apps/listings-worker/inbox"
 # - only the browser read/navigate tools plus Read/Edit under the inbox (an Edit rule
 #   covers every file-editing tool, Write included; a Write(...) rule is ignored);
 # - a PreToolUse hook (chrome-url-guard.mjs, via --settings) limits navigate and new
-#   tabs to https://(www.)zillow.com and https://(www.)apartments.com.
+#   tabs to https://(www.)zillow.com and https://(www.)apartments.com, and lets the
+#   JavaScript tool run only a reviewed snippet from chrome-snippets/, byte for byte (AGE-58).
 ALLOWED_TOOLS=(
   "mcp__claude-in-chrome__tabs_context_mcp"
   "mcp__claude-in-chrome__tabs_create_mcp"
@@ -72,12 +75,12 @@ ALLOWED_TOOLS=(
   "mcp__claude-in-chrome__find"
   "mcp__claude-in-chrome__form_input"
   "mcp__claude-in-chrome__get_page_text"
+  "mcp__claude-in-chrome__javascript_tool"
   "Read(/$INBOX/**)"
   "Edit(/$INBOX/**)"
 )
 DISALLOWED_TOOLS=(
   "Bash"
-  "mcp__claude-in-chrome__javascript_tool"
   "mcp__claude-in-chrome__browser_batch"
   "mcp__claude-in-chrome__file_upload"
   "mcp__claude-in-chrome__shortcuts_execute"
@@ -86,7 +89,9 @@ DISALLOWED_TOOLS=(
   "Read(.env*)"
   "Read(**/.env*)"
 )
-URL_GUARD_TOOLS="mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__claude-in-chrome__browser_batch"
+URL_GUARD_TOOLS="mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__claude-in-chrome__browser_batch|mcp__claude-in-chrome__javascript_tool"
+# The snippet the gallery phase runs (the plan carries its text); the self-test runs it.
+GALLERY_SNIPPET="$HERE/chrome-snippets/gallery-photos.js"
 
 stamp() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
 
@@ -180,7 +185,9 @@ elif [ "$INGEST_ONLY" = 0 ]; then
   moved_at="$(date -u +%Y%m%dT%H%M%SZ)"
   for src in "${SOURCES[@]}"; do
     for f in "$INBOX/$src-$TODAY.json" "$INBOX/$src-$TODAY.json.meta.json" \
-             "$INBOX/$src-$TODAY.skipped.txt" "$INBOX/$src-$TODAY"*.recorded; do
+             "$INBOX/$src-$TODAY.skipped.txt" "$INBOX/$src-$TODAY"*.recorded \
+             "$INBOX/$src-gallery-$TODAY.json" "$INBOX/$src-gallery-$TODAY.skipped.txt" \
+             "$INBOX/$src-gallery-$TODAY"*.recorded; do
       [ -e "$f" ] || continue
       mkdir -p "$INBOX/previous"
       dest="$INBOX/previous/${f##*/}.$moved_at"
@@ -216,19 +223,29 @@ $plan"
       "$(command -v node)" "$HERE/chrome-url-guard.mjs" "$URL_GUARD_TOOLS" >"$settings" || true
 
     # Fail closed: a hook that errors (guard or node missing) would let calls through, so
-    # run the exact wired command once on a file: URL and once on zillow before starting.
+    # run the exact wired command before starting: a file: URL (must be denied), zillow
+    # (must pass), the gallery snippet exactly (must pass), the snippet with one character
+    # changed and arbitrary JavaScript (both must be denied; AGE-58).
     hook_cmd="$(node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(s.hooks.PreToolUse[0].hooks[0].command)' "$settings" 2>/dev/null || true)"
-    guard_verdict() { # <url> -> deny | allow | error
+    guard_verdict() { # <hook input JSON> -> deny | allow | error
       local o rc=0
-      o="$(printf '{"hook_event_name":"PreToolUse","tool_name":"mcp__claude-in-chrome__navigate","tool_input":{"url":"%s","tabId":1}}' "$1" |
-        /bin/bash -c "$hook_cmd" 2>/dev/null)" || rc=$?
+      o="$(printf '%s' "$1" | /bin/bash -c "$hook_cmd" 2>/dev/null)" || rc=$?
       if [ "$rc" -eq 2 ] || printf '%s' "$o" | grep -q '"permissionDecision":"deny"'; then echo deny
       elif [ "$rc" -eq 0 ] && [ -z "$o" ]; then echo allow
       else echo error; fi
     }
+    navigate_input() { # <url>
+      printf '{"hook_event_name":"PreToolUse","tool_name":"mcp__claude-in-chrome__navigate","tool_input":{"url":"%s","tabId":1}}' "$1"
+    }
+    script_input() { # exact | changed | other -> a JavaScript tool call (empty if the snippet is unreadable)
+      node -e 'const [file, mode] = process.argv.slice(1); let t = require("fs").readFileSync(file, "utf8"); const i = Math.floor(t.length / 2); if (mode === "changed") t = t.slice(0, i) + (t[i] === "x" ? "y" : "x") + t.slice(i + 1); if (mode === "other") t = "document.cookie"; console.log(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "mcp__claude-in-chrome__javascript_tool", tool_input: { action: "javascript_exec", text: t, tabId: 1 } }))' "$GALLERY_SNIPPET" "$1" 2>/dev/null || true
+    }
     if [ -z "$hook_cmd" ] ||
-       [ "$(guard_verdict "file:///etc/passwd")" != deny ] ||
-       [ "$(guard_verdict "https://www.zillow.com/")" != allow ]; then
+       [ "$(guard_verdict "$(navigate_input "file:///etc/passwd")")" != deny ] ||
+       [ "$(guard_verdict "$(navigate_input "https://www.zillow.com/")")" != allow ] ||
+       [ "$(guard_verdict "$(script_input exact)")" != allow ] ||
+       [ "$(guard_verdict "$(script_input changed)")" != deny ] ||
+       [ "$(guard_verdict "$(script_input other)")" != deny ]; then
       stamp "URL guard self-test failed (${hook_cmd:-no hook command}); not starting claude"
       guard_failed=1
       claude_rc=1
@@ -322,6 +339,23 @@ for src in ${SOURCES[@]+"${SOURCES[@]}"}; do
       skip "$src" "Chrome or Claude unavailable: $detail"
     fi
     failed=1
+  fi
+
+  # Galleries (AGE-58): photos merged into known postings. No run row and no stale
+  # marking, so neither a failure nor a block here is recorded as the source's skip.
+  gallery="$INBOX/$src-gallery-$TODAY.json"
+  gallery_marker="$INBOX/$src-gallery-$TODAY.skipped.txt"
+  if [ -f "$gallery" ]; then
+    if pnpm listings ingest "$gallery" --source "$src" --gallery; then
+      stamp "$src: ingested ${gallery##*/} (photos only)"
+    else
+      stamp "$src: gallery ingest failed (exit $?)"
+      failed=1
+    fi
+  fi
+  if [ -f "$gallery_marker" ]; then
+    stamp "$src: gallery phase stopped: $(head -c 500 "$gallery_marker")"
+    mv "$gallery_marker" "$gallery_marker.recorded"
   fi
 done
 

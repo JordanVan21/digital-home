@@ -1,0 +1,27 @@
+<!doctype html>
+<!--
+  SYNTHETIC fixture (AGE-58): hand-written to mimic the ways an Apartments.com property
+  page carries photo URLs (img src, lazy data-src, a style background, inline JSON with
+  escaped slashes, &amp; in an attribute). It is NOT a saved Apartments.com page: plain
+  fetches get 403, and no live page was saved. The live --chrome-now run must confirm the
+  real page carries its gallery this way.
+-->
+<html>
+  <head>
+    <title>The Verve - Fremont, CA | Apartments.com</title>
+    <script type="application/ld+json">
+      {"@type":"ApartmentComplex","image":"https:\/\/images1.apartments.com\/i2\/AbC-dEf_123\/117\/the-verve-fremont-ca-primary-photo.jpg"}
+    </script>
+  </head>
+  <body>
+    <section id="profileMediaCarousel">
+      <img src="https://images1.apartments.com/i2/AbC-dEf_123/117/the-verve-fremont-ca-primary-photo.jpg" alt="Primary photo" />
+      <img data-src="https://images1.apartments.com/i2/GhI_jkl-456/111/the-verve-fremont-ca-pool.jpg?p=1&amp;w=1200" alt="Pool" />
+      <div class="aspectRatioImage" style="background-image: url(&quot;https://images2.apartments.com/i2/MnO-pqr789/111/the-verve-fremont-ca-kitchen.jpg&quot;);"></div>
+      <img src="https://images.apartments.com/i2/StU_vwx/111/the-verve-fremont-ca-gym.webp" alt="Gym" />
+    </section>
+    <!-- Not photos: the site's own pages and a tracking pixel elsewhere. -->
+    <a href="https://www.apartments.com/fremont-ca/">More in Fremont</a>
+    <img src="https://pixel.example.com/t.gif" alt="" />
+  </body>
+</html>

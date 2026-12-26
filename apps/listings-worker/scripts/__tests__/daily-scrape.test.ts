@@ -51,6 +51,10 @@ function sandbox(claudeBody: string, pnpmBody = "exit 0", searches = 1) {
   mkdirSync(bin);
   for (const f of ["daily-scrape.sh", "chrome-url-guard.mjs"])
     copyFileSync(join(SCRIPTS, f), join(scripts, f));
+  // The reviewed JavaScript snippets the guard allows byte for byte (AGE-58).
+  mkdirSync(join(scripts, "chrome-snippets"));
+  for (const f of readdirSync(join(SCRIPTS, "chrome-snippets")))
+    copyFileSync(join(SCRIPTS, "chrome-snippets", f), join(scripts, "chrome-snippets", f));
   copyFileSync(SKILL, join(root, ".claude/skills/scrape-listings/SKILL.md"));
   const stub = (name: string, body: string) => {
     writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`);
@@ -216,6 +220,8 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
       "mcp__claude-in-chrome__find",
       "mcp__claude-in-chrome__form_input",
       "mcp__claude-in-chrome__get_page_text",
+      // Only the reviewed snippet runs: the URL guard checks its code byte for byte (AGE-58).
+      "mcp__claude-in-chrome__javascript_tool",
       `Read(/${inbox}/**)`,
       // Edit rules cover every file-editing tool; a Write(...) rule is ignored with a warning.
       `Edit(/${inbox}/**)`,
@@ -224,7 +230,6 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
     expect(allowed.some((t) => t.startsWith("Write"))).toBe(false);
     expect(denied).toEqual([
       "Bash",
-      "mcp__claude-in-chrome__javascript_tool",
       "mcp__claude-in-chrome__browser_batch",
       "mcp__claude-in-chrome__file_upload",
       "mcp__claude-in-chrome__shortcuts_execute",
@@ -239,12 +244,14 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
     expect(prompt).not.toMatch(/^name: scrape-listings/m);
     expect(prompt).toContain("Arguments: `zillow apartments_com`");
     expect(prompt).not.toContain("$ARGUMENTS");
+    // AGE-58: the gallery phase's one rule for the JavaScript tool reaches the nested run.
+    expect(prompt).toContain("Only call the JavaScript tool with the exact snippet text given in the plan; never modify");
     expect(prompt).toContain(`SCRAPE PLAN (read by the daily script; use it and run nothing):\n${plan(1)}`);
 
     const settings = JSON.parse(readFileSync(`${out}.settings`, "utf8"));
     const [entry] = settings.hooks.PreToolUse;
     expect(entry.matcher).toBe(
-      "mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__claude-in-chrome__browser_batch",
+      "mcp__claude-in-chrome__navigate|mcp__claude-in-chrome__tabs_create_mcp|mcp__claude-in-chrome__browser_batch|mcp__claude-in-chrome__javascript_tool",
     );
     expect(entry.hooks).toEqual([
       {
@@ -266,6 +273,18 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
       encoding: "utf8",
     });
     expect(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    // ... and runs only the exact reviewed snippet (AGE-58).
+    const snippet = readFileSync(join(root, "apps/listings-worker/scripts/chrome-snippets/gallery-photos.js"), "utf8");
+    const js = (text: string) =>
+      spawnSync("/bin/bash", ["-c", entry.hooks[0].command], {
+        input: JSON.stringify({
+          tool_name: "mcp__claude-in-chrome__javascript_tool",
+          tool_input: { action: "javascript_exec", text, tabId: 1 },
+        }),
+        encoding: "utf8",
+      }).stdout;
+    expect(js(snippet)).toBe("");
+    expect(JSON.parse(js(`${snippet};`)).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
   it.each([
@@ -274,6 +293,13 @@ while [ $# -gt 0 ]; do [ "$1" = --settings ] && cp "$2" "$STUB_OUT.settings"; sh
     ["the guard denies everything", (guard: string) =>
       writeFileSync(guard, 'console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } }))')],
     ["the guard crashes", (guard: string) => writeFileSync(guard, "process.exit(1)")],
+    // AGE-58: the self-test also runs the snippet, a one-character change and arbitrary JavaScript.
+    ["the guard allows any JavaScript", (guard: string) =>
+      writeFileSync(guard, `let s = ""; process.stdin.on("data", (c) => (s += c)).on("end", () => { if (s.includes("file:")) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } })); });`)],
+    ["the guard allows a changed snippet", (guard: string) =>
+      writeFileSync(guard, `let s = ""; process.stdin.on("data", (c) => (s += c)).on("end", () => { if (s.includes("file:") || s.includes("document.cookie")) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } })); });`)],
+    ["the snippet file is missing", (guard: string) =>
+      rmSync(join(dirname(guard), "chrome-snippets"), { recursive: true })],
   ])("never starts claude when %s, and records both sources as skipped", (_why, breakGuard) => {
     const { root, run } = sandbox(`touch "$STUB_RAN"`);
     breakGuard(join(root, "apps/listings-worker/scripts/chrome-url-guard.mjs"));
@@ -565,6 +591,62 @@ sleep 60 & wait`,
       expect(r.status).toBe(2);
       expect(r.stderr).toMatch(/usage: daily-scrape\.sh \[--ingest-only\] \[--chrome-now\]/);
       expect(r.calls).toEqual([]);
+    });
+  });
+
+  describe("gallery files (AGE-58)", () => {
+    it("ingests a gallery file with --gallery after the source's results, and never as a skip", () => {
+      const { inbox, run } = sandbox(
+        `echo '[]' > "zillow-$TODAY.json"
+echo '{"complete":true,"pages":3,"stoppedBecause":"end","cappedCities":[]}' > "zillow-$TODAY.json.meta.json"
+echo '[{"url":"https://www.zillow.com/homedetails/1_zpid/","photos":[]}]' > "zillow-gallery-$TODAY.json"
+echo '[]' > "apartments_com-$TODAY.json"`,
+      );
+      const r = run();
+      expect(r.status).toBe(0);
+      expect(r.calls).toEqual([
+        "listings:once",
+        PLAN_CALL,
+        `listings ingest ${join(inbox, `zillow-${today}.json`)} --source zillow --complete`,
+        `listings ingest ${join(inbox, `zillow-gallery-${today}.json`)} --source zillow --gallery`,
+        `listings ingest ${join(inbox, `apartments_com-${today}.json`)} --source apartments_com`,
+        ...TAIL,
+      ]);
+      expect(r.stdout).toMatch(/zillow: ingested zillow-gallery-.*\.json/);
+    });
+
+    it("a failed gallery ingest fails the run but records no skip; a gallery block is logged, not recorded", () => {
+      const { inbox, run } = sandbox(
+        `echo '[]' > "zillow-$TODAY.json"
+echo '[]' > "zillow-gallery-$TODAY.json"
+echo 'zillow: press-and-hold challenge on gallery page 12' > "zillow-gallery-$TODAY.skipped.txt"
+echo '[]' > "apartments_com-$TODAY.json"`,
+        `case "$*" in *"--gallery"*) echo "Cannot read file" >&2; exit 2;; esac; exit 0`,
+      );
+      const r = run();
+      expect(r.status).toBe(1);
+      expect(r.calls.filter((c) => c.includes("--skip"))).toEqual([]);
+      expect(r.stdout).toMatch(/zillow: gallery ingest failed \(exit 2\)/);
+      expect(r.stdout).toMatch(/zillow: gallery phase stopped: zillow: press-and-hold challenge on gallery page 12/);
+      expect(existsSync(join(inbox, `zillow-gallery-${today}.skipped.txt.recorded`))).toBe(true);
+      expect(existsSync(join(inbox, `zillow-gallery-${today}.skipped.txt`))).toBe(false);
+    });
+
+    it("moves an earlier run's gallery files aside; --ingest-only ingests today's gallery", () => {
+      const { inbox, run } = sandbox(`exit 0`);
+      mkdirSync(inbox, { recursive: true });
+      writeFileSync(join(inbox, `zillow-gallery-${today}.json`), "[]");
+      writeFileSync(join(inbox, `zillow-gallery-${today}.skipped.txt.recorded`), "x");
+      run();
+      const previous = readdirSync(join(inbox, "previous"));
+      expect(previous.some((f) => f.startsWith(`zillow-gallery-${today}.json.`))).toBe(true);
+      expect(previous.some((f) => f.startsWith(`zillow-gallery-${today}.skipped.txt.recorded.`))).toBe(true);
+
+      writeFileSync(join(inbox, `apartments_com-gallery-${today}.json`), "[]");
+      const again = run({}, ["--ingest-only"]);
+      expect(again.calls).toContain(
+        `listings ingest ${join(inbox, `apartments_com-gallery-${today}.json`)} --source apartments_com --gallery`,
+      );
     });
   });
 
