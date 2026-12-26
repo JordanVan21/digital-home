@@ -417,16 +417,30 @@ export interface ListingRepository {
     unitId: string,
     distanceMiles: number | null,
   ): Promise<void>;
-  /** A new run row per attempt: a failed retry never overwrites an earlier ok run. */
-  startRun(searchId: string, source: ListingSource): Promise<string>;
+  /**
+   * A new run row per attempt: a failed retry never overwrites an earlier ok run.
+   * `criteriaHash` (AGE-60) keys the criteria a scrape used; runs that scrape nothing omit it.
+   */
+  startRun(
+    searchId: string,
+    source: ListingSource,
+    criteriaHash?: string,
+  ): Promise<string>;
   finishRun(
     runId: string,
     status: "ok" | "skipped" | "failed",
     counts: RunCounts,
     error?: string,
   ): Promise<void>;
-  /** Counts of the most recently started run that finished ok for this search and source, if any. */
-  lastOkRun(searchId: string, source: ListingSource): Promise<RunCounts | null>;
+  /**
+   * Counts of the most recently started run that finished ok for this search, source and
+   * criteria hash, if any (AGE-60). A run recorded without a hash never matches.
+   */
+  lastOkRun(
+    searchId: string,
+    source: ListingSource,
+    criteriaHash: string,
+  ): Promise<RunCounts | null>;
   /**
    * Close `running` attempts of `source` that began before `olderThan` as failed
    * ("interrupted (no finish recorded)"), so a killed run never stays running. Returns the count.
@@ -1668,7 +1682,7 @@ export function createSupabaseRepository(
       );
     },
 
-    async startRun(searchId, source) {
+    async startRun(searchId, source, criteriaHash) {
       const row = must(
         await retry("startRun", () =>
           db
@@ -1676,6 +1690,7 @@ export function createSupabaseRepository(
             .insert({
               search_id: searchId,
               source,
+              criteria_hash: criteriaHash ?? null,
               run_date: localRunDate(),
               status: "running",
               started_at: new Date().toISOString(),
@@ -1703,7 +1718,7 @@ export function createSupabaseRepository(
       );
     },
 
-    async lastOkRun(searchId, source) {
+    async lastOkRun(searchId, source, criteriaHash) {
       const row = ok(
         await retry("lastOkRun", () =>
           db
@@ -1711,6 +1726,7 @@ export function createSupabaseRepository(
             .select("counts")
             .eq("search_id", searchId)
             .eq("source", source)
+            .eq("criteria_hash", criteriaHash)
             .eq("status", "ok")
             .order("started_at", { ascending: false })
             .limit(1)
@@ -2155,6 +2171,8 @@ export type MemoryState = {
     id: string;
     searchId: string;
     source: ListingSource;
+    /** The criteria the run scraped with (AGE-60); null for runs that scraped nothing. */
+    criteriaHash: string | null;
     runDate: string;
     status: "running" | "ok" | "skipped" | "failed";
     counts: RunCounts | null;
@@ -2805,13 +2823,14 @@ export function createMemoryRepository(
       matches.set(`${searchId}|${unitId}`, { searchId, unitId, distanceMiles });
     },
 
-    async startRun(searchId, source) {
+    async startRun(searchId, source, criteriaHash) {
       const id = nextId("run");
       const runDate = localRunDate(now());
       runs.set(id, {
         id,
         searchId,
         source,
+        criteriaHash: criteriaHash ?? null,
         runDate,
         status: "running",
         counts: null,
@@ -2843,11 +2862,16 @@ export function createMemoryRepository(
       return n;
     },
 
-    async lastOkRun(searchId, source) {
+    async lastOkRun(searchId, source, criteriaHash) {
       // Map order is start order, so the last match is the latest attempt.
       let best: MemoryState["runs"][number] | undefined;
       for (const r of runs.values())
-        if (r.searchId === searchId && r.source === source && r.status === "ok")
+        if (
+          r.searchId === searchId &&
+          r.source === source &&
+          r.criteriaHash === criteriaHash &&
+          r.status === "ok"
+        )
           best = r;
       return best?.counts ? structuredClone(best.counts) : null;
     },

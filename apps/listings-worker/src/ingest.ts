@@ -3,6 +3,7 @@ import {
   bestMatch,
   classifyListing,
   contradicts,
+  criteriaHash,
   evaluateCriteria,
   fingerprint,
   normalizeRaw,
@@ -266,9 +267,11 @@ export async function runSource(
   const details = opts.details ?? true;
   const counts = emptyRunCounts();
 
-  // The baseline is the last *ok* attempt; failed retries never replace it.
-  const last = await repo.lastOkRun(search.id, adapter.source);
-  const runId = await repo.startRun(search.id, adapter.source);
+  // The baseline is the last *ok* attempt under the same criteria; failed retries never
+  // replace it, and an edited search starts a new one (AGE-60).
+  const hash = criteriaHash(search);
+  const last = await repo.lastOkRun(search.id, adapter.source, hash);
+  const runId = await repo.startRun(search.id, adapter.source, hash);
 
   const onGap = (g: SourceGap) => {
     counts.gaps[g.kind] = (counts.gaps[g.kind] ?? 0) + g.count;
@@ -306,7 +309,7 @@ export async function runSource(
   ) {
     const message = last
       ? `suspiciously few results (${counts.found} vs ${last.found} last time)`
-      : `suspiciously few results (${counts.found} vs no earlier ok run)`;
+      : `suspiciously few results (${counts.found} vs no earlier ok run with these criteria)`;
     await repo.finishRun(runId, "failed", counts, message);
     throw new RunFailedError(message, counts);
   }
