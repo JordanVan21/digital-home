@@ -1,6 +1,6 @@
 import type { RawListing } from "@house/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { normalizeRaw } from "@house/listings";
+import { criteriaHash, normalizeRaw } from "@house/listings";
 import { RunFailedError, ingestListing, runSource } from "./ingest";
 import {
   DLAT_PER_M,
@@ -413,6 +413,62 @@ describe("runSource", () => {
     expect(s.runs[1]).toMatchObject({ error: msg, counts: { found: 4 } });
     expect(s.runs[2]).toMatchObject({ error: msg, counts: { found: 4 } });
     expect(s.staleCalls).toHaveLength(1);
+  });
+
+  describe("after the search is edited (AGE-60)", () => {
+    /** The same search (same id) moved and narrowed, as when Fremont 25 mi became San Jose 15 mi. */
+    const EDITED = {
+      ...SEARCH,
+      center: { lat: HOME.lat + 0.001, lon: HOME.lon, label: "Near Fremont" },
+      radiusMiles: 15,
+    };
+
+    it("records the criteria hash on the run", async () => {
+      const ctx = makeCtx();
+      await runSource(fakeAdapter(listings(3)), SEARCH, ctx);
+      await runSource(fakeAdapter(listings(3)), EDITED, ctx);
+      expect(ctx.repo.inspect().runs.map((r) => r.criteriaHash)).toEqual([
+        criteriaHash(SEARCH),
+        criteriaHash(EDITED),
+      ]);
+    });
+
+    it("a much smaller first run under the new criteria is ok and marks stale", async () => {
+      const ctx = makeCtx();
+      await runSource(fakeAdapter(listings(10)), SEARCH, ctx);
+      await expect(runSource(fakeAdapter(listings(3)), EDITED, ctx)).resolves.toMatchObject({ found: 3 });
+      const s = ctx.repo.inspect();
+      expect(s.runs.map((r) => r.status)).toEqual(["ok", "ok"]);
+      expect(s.staleCalls).toHaveLength(2);
+    });
+
+    it("a 60% drop under unchanged criteria still fails, against the new criteria's baseline", async () => {
+      const ctx = makeCtx();
+      await runSource(fakeAdapter(listings(20)), SEARCH, ctx);
+      await runSource(fakeAdapter(listings(10)), EDITED, ctx);
+      // A label-only edit keeps the criteria.
+      const relabelled = { ...EDITED, center: { ...EDITED.center, label: "San Jose" } };
+      await expect(runSource(fakeAdapter(listings(4)), relabelled, ctx)).rejects.toThrow(
+        "suspiciously few results (4 vs 10 last time)",
+      );
+      expect(ctx.repo.inspect().runs.map((r) => r.status)).toEqual(["ok", "ok", "failed"]);
+    });
+
+    it("zero results under new criteria still fails", async () => {
+      const ctx = makeCtx();
+      await runSource(fakeAdapter(listings(10)), SEARCH, ctx);
+      await expect(runSource(fakeAdapter([]), EDITED, ctx)).rejects.toThrow(
+        /^suspiciously few results \(0 vs no earlier ok run/,
+      );
+      expect(ctx.repo.inspect().staleCalls).toHaveLength(1);
+    });
+
+    it("an ok run recorded before hashes existed is never a baseline", async () => {
+      const ctx = makeCtx();
+      const old = await ctx.repo.startRun(SEARCH.id, "craigslist");
+      await ctx.repo.finishRun(old, "ok", { ...emptyRunCounts(), found: 100 });
+      await expect(runSource(fakeAdapter(listings(3)), SEARCH, ctx)).resolves.toMatchObject({ found: 3 });
+    });
   });
 
   it("exactly half the last ok run's results is fine", async () => {

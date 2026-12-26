@@ -929,30 +929,52 @@ export function runRepositoryContract(
 
     it("lastOkRun returns the latest ok attempt; later failed attempts do not erase it", async () => {
       await setup();
-      // Its own source, so the startRun test's fixture runs do not interfere.
+      // Its own source, so the startRun test's fixture runs do not interfere; and its own
+      // hash, so ok runs a live database already holds for this source never match.
       const src = "apartments_com" as const;
-      expect(await h.repo.lastOkRun(h.searchId, src)).toBeNull();
-      const first = await h.repo.startRun(h.searchId, src);
-      expect(await h.repo.lastOkRun(h.searchId, src)).toBeNull();
+      const h1 = `contract-${run}-a`;
+      expect(await h.repo.lastOkRun(h.searchId, src, h1)).toBeNull();
+      const first = await h.repo.startRun(h.searchId, src, h1);
+      expect(await h.repo.lastOkRun(h.searchId, src, h1)).toBeNull();
       const ten = { ...emptyRunCounts(), found: 10, new: 3 };
       await h.repo.finishRun(first, "ok", ten);
-      expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(ten);
-      expect(await h.repo.lastOkRun(h.searchId, "zillow")).toBeNull();
+      expect(await h.repo.lastOkRun(h.searchId, src, h1)).toEqual(ten);
+      expect(await h.repo.lastOkRun(h.searchId, "zillow", h1)).toBeNull();
 
-      const retry = await h.repo.startRun(h.searchId, src);
-      expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(ten);
+      const retry = await h.repo.startRun(h.searchId, src, h1);
+      expect(await h.repo.lastOkRun(h.searchId, src, h1)).toEqual(ten);
       await h.repo.finishRun(
         retry,
         "failed",
         { ...emptyRunCounts(), found: 4 },
         "too few",
       );
-      expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(ten);
+      expect(await h.repo.lastOkRun(h.searchId, src, h1)).toEqual(ten);
 
-      const again = await h.repo.startRun(h.searchId, src);
+      const again = await h.repo.startRun(h.searchId, src, h1);
       const twelve = { ...emptyRunCounts(), found: 12 };
       await h.repo.finishRun(again, "ok", twelve);
-      expect(await h.repo.lastOkRun(h.searchId, src)).toEqual(twelve);
+      expect(await h.repo.lastOkRun(h.searchId, src, h1)).toEqual(twelve);
+    });
+
+    it("lastOkRun matches the criteria hash; runs without one are never a baseline (AGE-60)", async () => {
+      await setup();
+      const src = "apartments_com" as const;
+      const before = `contract-${run}-before`;
+      const after = `contract-${run}-after`;
+      const unhashed = await h.repo.startRun(h.searchId, src);
+      await h.repo.finishRun(unhashed, "ok", { ...emptyRunCounts(), found: 99 });
+      expect(await h.repo.lastOkRun(h.searchId, src, before)).toBeNull();
+
+      const old = await h.repo.startRun(h.searchId, src, before);
+      const forty = { ...emptyRunCounts(), found: 40 };
+      await h.repo.finishRun(old, "ok", forty);
+      const edited = await h.repo.startRun(h.searchId, src, after);
+      const fifteen = { ...emptyRunCounts(), found: 15 };
+      await h.repo.finishRun(edited, "ok", fifteen);
+      // The later run under other criteria does not displace the earlier criteria's baseline.
+      expect(await h.repo.lastOkRun(h.searchId, src, before)).toEqual(forty);
+      expect(await h.repo.lastOkRun(h.searchId, src, after)).toEqual(fifteen);
     });
 
     it("ranOkToday is true only once an attempt today finished ok", async () => {

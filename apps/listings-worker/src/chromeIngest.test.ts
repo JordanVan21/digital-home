@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 import { RawListingSchema } from "@house/contracts";
 import { describe, expect, it } from "vitest";
-import { makeCtx, rawListing } from "./ingest.test-helpers";
+import { HOME, NOW, SEARCH, makeCtx, rawListing } from "./ingest.test-helpers";
+import { createMemoryRepository, type SearchWithId } from "./repository";
 import { execute, type RunDeps } from "./run";
 
 const fixture = (name: string): unknown[] =>
@@ -211,5 +212,67 @@ describe("Claude-in-Chrome inbox fixtures", () => {
       const a = repo.inspect().postings.find((p) => p.source === "apartments_com")!;
       expect(a.photos).toEqual([photo]);
     });
+  });
+});
+
+describe("the suspiciously-few guard after a search edit (AGE-60)", () => {
+  /** A repo whose one search the test can edit in place, as the web app does. */
+  function editable() {
+    const searches: SearchWithId[] = [{ ...SEARCH }];
+    const ctx = makeCtx({ repo: createMemoryRepository({ searches, now: () => NOW }) });
+    let file: unknown[] = [];
+    const deps: RunDeps = {
+      repo: ctx.repo,
+      adapters: [],
+      geocode: ctx.geocode,
+      reverseGeocodeCity: ctx.reverseGeocodeCity,
+      hashPhoto: ctx.hashPhoto,
+      readFile: async () => JSON.stringify(file),
+      now: ctx.now,
+    };
+    const cards = (n: number) =>
+      Array.from({ length: n }, (_, i) =>
+        rawListing({
+          source: "zillow",
+          url: `https://www.zillow.com/homedetails/${i}_zpid/`,
+          photos: [],
+          address: { street: `${i + 1} Oak St`, city: "Fremont" },
+          lat: HOME.lat + 0.01 * (i + 1),
+        }),
+      );
+    const ingest = async (n: number) => {
+      file = cards(n);
+      const r = await execute(
+        { kind: "ingest", file: "zillow.json", source: "zillow", force: false, complete: true, deadlineMinutes: 5 },
+        deps,
+      );
+      return r.rows[0]!;
+    };
+    const edit = (over: Partial<SearchWithId>) => (searches[0] = { ...searches[0]!, ...over });
+    return { ingest, edit, repo: ctx.repo };
+  }
+
+  it("a smaller ingest after the search is edited is ok", async () => {
+    const t = editable();
+    expect((await t.ingest(10)).status).toBe("ok");
+    t.edit({ radiusMiles: 15, center: { lat: HOME.lat + 0.001, lon: HOME.lon, label: "Near Fremont" } });
+    expect(await t.ingest(3)).toMatchObject({ status: "ok", counts: { found: 3 } });
+    expect(t.repo.inspect().staleCalls).toHaveLength(2);
+  });
+
+  it("the same criteria with a 60% drop still fails", async () => {
+    const t = editable();
+    await t.ingest(10);
+    expect(await t.ingest(4)).toMatchObject({
+      status: "failed",
+      note: "suspiciously few results (4 vs 10 last time)",
+    });
+  });
+
+  it("an empty ingest after an edit still fails", async () => {
+    const t = editable();
+    await t.ingest(10);
+    t.edit({ maxRentCents: 250000 });
+    expect((await t.ingest(0)).status).toBe("failed");
   });
 });
