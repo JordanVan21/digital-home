@@ -49,6 +49,8 @@ describe("cleanRooms", () => {
     expect(six.polygons.get("a")![1][0]).toBe(six.polygons.get("b")![0][0]);
     const ten = ok(cleanRooms([{ id: "a", polygon: rect(0, 0, 100, 100) }, { id: "b", polygon: rect(110, 0, 200, 100) }]));
     expect(ten.polygons.get("b")![0][0]).toBe(110);
+    expect(ten.warnings.some((w) => /10 px gap/.test(w) && /wall/i.test(w))).toBe(true);
+    expect(six.warnings.some((w) => /px gap between/.test(w))).toBe(false);
   });
 
   it("rejects a room swallowed by its neighbour", () => {

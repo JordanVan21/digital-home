@@ -77,10 +77,29 @@ export const PlanIRSchema = z
     openings: z.array(PlanOpeningSchema),
     fixtures: z.array(PlanItemSchema),
     furniture: z.array(PlanFurnitureSchema).optional(),
+    /**
+     * Explicit wall/open edges between two rooms. Overrides the room-type
+     * default (open between living/dining/kitchen/entry/hall, walled otherwise).
+     */
+    edges: z
+      .array(
+        z.object({
+          roomIds: z.tuple([z.string().min(1), z.string().min(1)]),
+          kind: z.enum(["wall", "open"]),
+        }),
+      )
+      .optional(),
     confidence: finite.min(0).max(1),
     notes: z.array(z.string()),
   })
   .superRefine((p, ctx) => {
+    const pairs = new Set<string>();
+    for (const { roomIds: [a, b] } of p.edges ?? []) {
+      const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+      if (a === b || pairs.has(key))
+        ctx.addIssue({ code: "custom", message: `Duplicate or self edge "${key}"` });
+      pairs.add(key);
+    }
     const ids = new Set(p.rooms.map((r) => r.id));
     if (ids.size !== p.rooms.length)
       ctx.addIssue({ code: "custom", message: "Duplicate room ids" });
@@ -88,6 +107,7 @@ export const PlanIRSchema = z
       ...p.openings.flatMap((o) => o.roomIds),
       ...p.fixtures.map((f) => f.roomId),
       ...(p.furniture ?? []).map((f) => f.roomId),
+      ...(p.edges ?? []).flatMap((e) => e.roomIds),
     ];
     for (const id of refs)
       if (!ids.has(id))

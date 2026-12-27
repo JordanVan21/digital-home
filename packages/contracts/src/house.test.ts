@@ -51,6 +51,17 @@ describe("PlanIRSchema", () => {
   });
 });
 
+describe("PlanIRSchema edges", () => {
+  it("accepts explicit wall/open edges and rejects unknown rooms or duplicate pairs", () => {
+    expect(PlanIRSchema.safeParse({ ...plan, edges: [{ roomIds: ["a", "b"], kind: "wall" }] }).success).toBe(true);
+    expect(PlanIRSchema.safeParse({ ...plan, edges: [{ roomIds: ["a", "zz"], kind: "open" }] }).success).toBe(false);
+    expect(
+      PlanIRSchema.safeParse({ ...plan, edges: [{ roomIds: ["a", "b"], kind: "wall" }, { roomIds: ["b", "a"], kind: "open" }] }).success,
+    ).toBe(false);
+    expect(PlanIRSchema.safeParse({ ...plan, edges: [{ roomIds: ["a", "a"], kind: "open" }] }).success).toBe(false);
+  });
+});
+
 describe("HouseLayoutSchema", () => {
   it("parses a two-room layout", () => {
     expect(HouseLayoutSchema.parse(layout).rooms).toHaveLength(2);

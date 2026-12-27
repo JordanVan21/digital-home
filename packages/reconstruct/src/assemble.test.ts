@@ -277,3 +277,48 @@ describe("reachability", () => {
     expect(b.warnings.some((w) => /HVAC/.test(w) && /door/i.test(w))).toBe(true);
   });
 });
+
+describe("explicit edges override the room-type default", () => {
+  // Kitchen | Living side by side, bedroom along the bottom.
+  const small = (edges: PlanIR["edges"]): PlanIR => ({
+    units: "plan_px",
+    rooms: [
+      { id: "kitchen", type: "kitchen", polygon: [[0, 0], [300, 0], [300, 300], [0, 300]] },
+      { id: "living", type: "living", polygon: [[300, 0], [700, 0], [700, 300], [300, 300]] },
+      { id: "bedroom", type: "bedroom", polygon: [[0, 300], [700, 300], [700, 600], [0, 600]] },
+    ],
+    openings: [{ kind: "door", roomIds: ["living"], at: [500, 0], width_px: 90 }],
+    fixtures: [],
+    edges,
+    confidence: 0.8,
+    notes: [],
+  });
+  const edgeBetween = (b: Built, x: string, y: string) => {
+    const ids = [x, y].map((p) => roomOf(b, p).room.roomId).sort().join();
+    return b.layout.sharedEdges.filter((e) => [e.roomA, e.roomB].sort().join() === ids);
+  };
+
+  it("defaults kitchen/living to open and bedroom/living to a wall", () => {
+    const b = build(small(undefined), { sqft: 450 });
+    expect(edgeBetween(b, "kitchen", "living").map((e) => e.kind)).toEqual(["open"]);
+    expect(edgeBetween(b, "bedroom", "living").map((e) => e.kind)).toEqual(["wall"]);
+  });
+
+  it("keeps both walls on an explicit wall between kitchen and living", () => {
+    const b = build(small([{ roomIds: ["kitchen", "living"], kind: "wall" }]), { sqft: 450 });
+    const [e] = edgeBetween(b, "kitchen", "living");
+    expect(e.kind).toBe("wall");
+    expect(e.wallA && e.wallB).toBeTruthy();
+    expect(bbox(houseFloor(b, "living")).x0 - bbox(houseFloor(b, "kitchen")).x1).toBeCloseTo(0.12, 3);
+  });
+
+  it("removes both walls on an explicit open edge between bedroom and living", () => {
+    const b = build(small([{ roomIds: ["bedroom", "living"], kind: "open" }]), { sqft: 450 });
+    const [e] = edgeBetween(b, "bedroom", "living");
+    expect(e.kind).toBe("open");
+    expect(e.wallA).toBeUndefined();
+    expect(e.wallB).toBeUndefined();
+    expect(bbox(houseFloor(b, "bedroom")).z0 - bbox(houseFloor(b, "living")).z1).toBeCloseTo(0, 3);
+    for (const s of b.shells) expect(RoomShellSchema.safeParse(s).success).toBe(true);
+  });
+});

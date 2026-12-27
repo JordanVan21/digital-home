@@ -75,10 +75,13 @@ export function cleanRooms(rooms: CleanRoom[]): CleanResult {
   tidyAll(polys);
 
   // 3. Close gaps (and slivers of overlap) of up to GAP_PX between facing edges of neighbours.
-  for (const pair of closeGaps(polys)) {
-    const [a, b] = pair.map((id) => name(rooms.find((r) => r.id === id)!));
-    warnings.push(`Closed a gap of up to ${GAP_PX} px between ${a} and ${b}.`);
-  }
+  const gaps = closeGaps(polys);
+  const nameOf = (id: string) => name(rooms.find((r) => r.id === id)!);
+  for (const pair of gaps.closed) warnings.push(`Closed a gap of up to ${GAP_PX} px between ${nameOf(pair[0])} and ${nameOf(pair[1])}.`);
+  for (const g of gaps.wide)
+    warnings.push(
+      `${nameOf(g.a)} and ${nameOf(g.b)} face each other across a ${Math.round(g.gap)} px gap (over ${GAP_PX} px, left open); their walls may clash.`,
+    );
   tidyAll(polys);
 
   // 4. Overlaps: the larger room keeps the overlap.
@@ -176,9 +179,17 @@ function mergeCoordinates(polys: Map<string, P[]>): number {
 
 type AxisEdge = { room: string; i: number; coord: number; lo: number; hi: number; normal: number; len: number };
 
-/** Moves linked facing edges onto their length-weighted median line. Returns the room pairs touched. */
-function closeGaps(polys: Map<string, P[]>): [string, string][] {
+/** A gap wider than GAP_PX but under this, along a long shared run, gets a wall-clash warning. */
+const WIDE_GAP_PX = 4 * GAP_PX;
+const LONG_EDGE_PX = 30;
+
+/**
+ * Moves linked facing edges onto their length-weighted median line. Returns the
+ * room pairs touched, and facing pairs left with a gap just over GAP_PX.
+ */
+function closeGaps(polys: Map<string, P[]>) {
   const touched = new Map<string, [string, string]>();
+  const wide = new Map<string, { a: string; b: string; gap: number }>();
   for (const axis of [0, 1] as const) {
     // axis 1: horizontal edges (constant y); axis 0: vertical edges (constant x).
     const other = axis === 1 ? 0 : 1;
@@ -199,8 +210,15 @@ function closeGaps(polys: Map<string, P[]>): [string, string][] {
         const e = edges[x],
           f = edges[y];
         if (e.room === f.room || e.normal !== -f.normal) continue;
+        const shared = Math.min(e.hi, f.hi) - Math.max(e.lo, f.lo);
+        // f lies on e's outward side (−normal) by `gap`; negative means overlap.
+        const gap = (e.coord - f.coord) * e.normal;
+        if (gap > GAP_PX && gap <= WIDE_GAP_PX && shared >= LONG_EDGE_PX) {
+          const [a, b] = [e.room, f.room].sort();
+          wide.set(`${a}|${b}`, { a, b, gap });
+        }
         if (Math.abs(e.coord - f.coord) > GAP_PX) continue;
-        if (Math.min(e.hi, f.hi) - Math.max(e.lo, f.lo) <= 1) continue;
+        if (shared <= 1) continue;
         parent[find(x)] = find(y);
       }
     const groups = new Map<number, AxisEdge[]>();
@@ -227,7 +245,7 @@ function closeGaps(polys: Map<string, P[]>): [string, string][] {
         for (let b = a + 1; b < rooms.length; b++) touched.set(`${rooms[a]}|${rooms[b]}`, [rooms[a], rooms[b]]);
     }
   }
-  return [...touched.values()];
+  return { closed: [...touched.values()], wide: [...wide.values()] };
 }
 
 /** Interiors overlap: edges cross, or a corner lies strictly inside the other room. */

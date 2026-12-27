@@ -39,8 +39,13 @@ export type SideRoom = { id: string; type: PlanRoomType; outdoor: boolean; polyg
 
 export const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
-function sideKind(room: SideRoom, other: SideRoom | null, doorPairs: Set<string>): Side["kind"] {
+/** Explicit PlanIR edges by pairKey; they win over every default below. */
+export type EdgeOverrides = Map<string, Side["kind"]>;
+
+function sideKind(room: SideRoom, other: SideRoom | null, doorPairs: Set<string>, overrides: EdgeOverrides): Side["kind"] {
   if (!other) return room.outdoor ? "open" : "wall";
+  const explicit = overrides.get(pairKey(room.id, other.id));
+  if (explicit) return explicit;
   if (room.outdoor && other.outdoor) return "open";
   if (room.outdoor || other.outdoor) return "wall";
   const openPlan = OPEN_PLAN_TYPES.includes(room.type) && OPEN_PLAN_TYPES.includes(other.type);
@@ -48,7 +53,12 @@ function sideKind(room: SideRoom, other: SideRoom | null, doorPairs: Set<string>
 }
 
 /** Splits every room edge into sides by neighbour (positively oriented polygons, pixels). */
-export function classifySides(rooms: SideRoom[], doorPairs: Set<string>, epsPx = 0.5): Map<string, Side[]> {
+export function classifySides(
+  rooms: SideRoom[],
+  doorPairs: Set<string>,
+  overrides: EdgeOverrides = new Map(),
+  epsPx = 0.5,
+): Map<string, Side[]> {
   const out = new Map<string, Side[]>();
   for (const room of rooms) {
     const sides: Side[] = [];
@@ -81,7 +91,7 @@ export function classifySides(rooms: SideRoom[], doorPairs: Set<string>, epsPx =
       const push = (t0: number, t1: number, id: string | null) => {
         if (t1 - t0 <= 1e-6) return;
         const other = id ? rooms.find((r) => r.id === id)! : null;
-        sides.push({ a: t0 === 0 ? a : at(t0), b: t1 === len ? b : at(t1), neighbour: id, kind: sideKind(room, other, doorPairs) });
+        sides.push({ a: t0 === 0 ? a : at(t0), b: t1 === len ? b : at(t1), neighbour: id, kind: sideKind(room, other, doorPairs, overrides) });
       };
       for (const s of spans) {
         if (s.t1 <= t) continue;

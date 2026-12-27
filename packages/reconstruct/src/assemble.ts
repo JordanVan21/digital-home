@@ -29,7 +29,11 @@ import {
 export type BuildHints = {
   /** Listed floor area; the scale fallback and a sanity check. */
   sqft?: number;
-  /** Namespace for the generated UUIDs; defaults to a hash of the plan. */
+  /**
+   * Namespace for the generated UUIDs; defaults to a hash of the plan. Units
+   * that share one plan image would otherwise get identical ids, so the
+   * caller (Task 4) passes the listing unit id here.
+   */
   idSeed?: string;
 };
 export type BuildResult =
@@ -59,13 +63,15 @@ export function buildHouse(plan: PlanIR, hints: BuildHints = {}): BuildResult {
   const polyPx = cleaned.polygons;
   const outdoor = new Map(ir.rooms.map((r) => [r.id, OUTDOOR_ROOM_TYPES.includes(r.type)]));
 
-  // 2. Walls vs open edges. A door between two rooms always means a wall.
+  // 2. Walls vs open edges: an explicit PlanIR edge wins; otherwise a door
+  // between two rooms means a wall, and open-plan types are open.
   const doorPairs = new Set(
     ir.openings.filter((o) => o.kind !== "window" && o.roomIds.length === 2).map((o) => pairKey(o.roomIds[0], o.roomIds[1])),
   );
   const sidesPx = classifySides(
     ir.rooms.map((r) => ({ id: r.id, type: r.type, outdoor: outdoor.get(r.id)!, polygon: polyPx.get(r.id)! })),
     doorPairs,
+    new Map((ir.edges ?? []).map((e) => [pairKey(e.roomIds[0], e.roomIds[1]), e.kind])),
   );
 
   // 3. Scale.
