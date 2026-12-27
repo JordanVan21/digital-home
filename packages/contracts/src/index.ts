@@ -16,3 +16,4 @@ export {
 } from "./compat";
 export * from "./listings";
 export * from "./embedding";
+export * from "./house";
