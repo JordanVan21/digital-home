@@ -79,6 +79,21 @@ The executive is pivoting Digital Home away from running its own listing search,
 - **How often:** one page per save, only when the executive asks. No crawling, and nothing is re-fetched unless they press "Refresh".
 - **On a block:** a CAPTCHA or block page stops the job and shows "Apartment List blocked the page. Try again later or open it in Chrome once." Nothing is retried in a loop.
 
+
+### 4.1a Exploration results (2026-12-26) and the floor-plan source (executive: option A)
+- **Apartment List pages (signed-in Chrome, read-only):**
+  - Your link is the match swiper. The shortlist is `/shortlist`, with 13 saved buildings. Building pages are `/shortlist/p<id>`.
+  - The read tools expose facts and unit types, but never image URLs.
+  - A fixed snippet found photos on `res.cloudinary.com/apartmentlist/…`.
+  - The page data (`__NEXT_DATA__`, 78–94 KB) holds **no floor-plan images**, only disclaimers and feature flags. Plans load in a click-to-open modal. Some listings have none: Arioso shows only Apartment List's placeholder.
+  - Each building lists its **own website**.
+- **Floor plans come from the building's own website (option A).**
+  - Legacy Fountain Plaza (`fountainplazaapartments.com`) publishes every plan publicly, fetchable with plain HTTP: six 1-bed plans as clean 2D drawings with room labels, dimensions, door swings, closets and labelled fixtures.
+  - The Laura's RentCafe/SecureCafe site returns 403 to plain HTTP, and in Chrome it never finished loading, which looks like a hidden bot check.
+- **Order of attempts:** plain HTTP via `safeFetchImage` and the page fetch, then the signed-in Chrome sandbox (read-only, exact-snippet guard, allowlist limited to the building's site host), then **manual**. On a manual building, the card shows "Add floor plan" and the executive drags the image in.
+- **Photos, facts and unit types** always come from Apartment List.
+- **Task 1 sweeps all 13 shortlisted buildings** to measure how many get floor plans automatically. Their studio and 1-bed plans form the model-comparison test set.
+
 ### 4.2 The space
 
 - A new top-level page, "My space", lists the saved buildings as cards: name, address, rent range, a photo, and the unit types with their build status.
