@@ -16,7 +16,7 @@ export default tseslint.config(
     rules: { "@typescript-eslint/no-explicit-any": "error" },
   },
   {
-    files: ["packages/scene-engine/src/**/*.ts"],
+    files: ["packages/scene-engine/src/**/*.ts", "packages/reconstruct/src/**/*.ts"],
     rules: {
       "no-restricted-imports": [
         "error",
