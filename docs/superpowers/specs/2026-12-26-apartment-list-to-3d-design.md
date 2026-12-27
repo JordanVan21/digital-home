@@ -52,11 +52,18 @@ The executive is pivoting Digital Home away from running its own listing search,
 | Intake through a third-party Apartment List API (Anysite/Apify) | Paid, and in a grey area of Apartment List's terms. There's no official API. | Rejected |
 | Intake through a browser extension button | Smoothest flow, but more to build and needs careful extension permissions. | Later |
 
-**Intake: paste a link** (executive). The existing locked-down Chrome scraper opens that one page.
+**Intake: import the executive's Apartment List shortlist** (executive, 2026-12-26; replaces paste-a-link). The executive already saves buildings to their Apartment List shortlist (`/shortlist`, 13 saved at the time). The locked-down Chrome scraper reads that page in the executive's signed-in Chrome, then each saved building's page (`/shortlist/p<id>`, the site's own paths). It is read-only: no clicks, no typing, and JavaScript only as a reviewed fixed snippet.
 
 ## 4. Design
 
 ### 4.1 Intake
+
+> **Updated 2026-12-26 (executive): import the shortlist instead of pasting links.**
+> - An "Import my Apartment List shortlist" action, or a sync, reads `/shortlist` and the `/shortlist/p<id>` building pages in the executive's signed-in Chrome.
+> - Each saved building becomes a saved listing in the space. Re-syncing adds new saves and marks removed ones.
+> - Exploration found that the read tools never expose image URLs and that floor plans appear only after clicking a unit. Whether floor-plan URLs can be read without clicks, from the page's embedded data via a fixed read-only snippet, is being tested.
+> - If they can't, the fallback is that the executive drags floor-plan images in by hand.
+> - The paste-a-link text below stays only as the per-page fetch mechanics.
 
 - The app gets an "Add from Apartment List" box. The executive pastes a link.
 - Validation: only `https://www.apartmentlist.com/…` listing URLs are accepted. Anything else gets a clear error.
