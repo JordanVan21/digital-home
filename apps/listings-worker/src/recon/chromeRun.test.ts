@@ -1,6 +1,6 @@
 import { readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { SNIPPET_DIR, extractSnippetCalls, finalReply, hookCommand, parseToolValue, selfTestGuard, settingsJson, snippetText } from "./chromeRun";
+import { SNIPPET_DIR, extractSnippetCalls, finalReply, usageLimit, hookCommand, parseToolValue, selfTestGuard, settingsJson, snippetText } from "./chromeRun";
 
 const C = "mcp__claude-in-chrome__";
 const ALL = readdirSync(SNIPPET_DIR).filter((f) => f.endsWith(".js")).sort();
@@ -65,5 +65,13 @@ describe("transcript parsing", () => {
     expect(parseToolValue(JSON.stringify('{"a":1}'))).toEqual({ a: 1 });
     expect(parseToolValue('{"a":1}\n\nTab Context: {x}')).toEqual({ a: 1 });
     expect(parseToolValue("[BLOCKED: Cookie/query string data]")).toBeUndefined();
+  });
+});
+
+describe("usageLimit", () => {
+  it("spots Claude's usage-limit stop in the transcript", () => {
+    const hit = JSON.stringify({ type: "result", is_error: true, api_error: "usage_limit_reached", result: "You've hit your session limit · resets 8:20pm" });
+    expect(usageLimit(hit)).toMatch(/resets 8:20pm/);
+    expect(usageLimit(JSON.stringify({ type: "result", result: "done" }))).toBeNull();
   });
 });

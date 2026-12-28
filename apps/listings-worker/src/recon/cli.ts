@@ -2,7 +2,9 @@
 //   pnpm recon probe <url...>      discovery: run the al-probe-* snippets on Apartment List pages
 //   pnpm recon import              shortlist import only -> .cache/recon/shortlist.json
 //   pnpm recon site <url> [--no-chrome]   one building site (HTTP, then Chrome)
-//   pnpm recon sweep [--no-chrome-sites] [--only <alId,...>]   shortlist import + floor-plan coverage
+//   pnpm recon sweep [--skip-import] [--resume] [--no-chrome] [--no-db] [--only <alId,...>]
+//                                  shortlist import + floor-plan coverage; --resume reuses today's
+//                                  Chrome site results (after a Claude usage limit)
 // Needs the Mac on AC power (Chrome runs are long). Read-only browsing only.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";

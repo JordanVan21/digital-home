@@ -159,10 +159,19 @@ Task (read-only): find the floor-plan images on one apartment building's website
 5. Close your tab and reply in one short line: what you saw (plans visible, blocked, empty, or loading forever).`;
 }
 
-/** One Chrome run on the site's host only. */
-export async function chromeSiteFloorplans(website: string): Promise<SiteResult> {
+export type SiteCache = { at: string; website: string; chrome: SiteResult | null; usageLimit?: boolean };
+
+/** A cached Chrome result to reuse on a resumed sweep: same website, < 24 h old, not cut by a usage limit. */
+export function reusableChrome(cache: SiteCache | null, website: string, now = Date.now()): SiteResult | null {
+  if (!cache || cache.usageLimit || cache.website !== website || !cache.chrome) return null;
+  return now - Date.parse(cache.at) < 24 * 3600_000 ? cache.chrome : null;
+}
+
+/** One Chrome run on the site's host only. `usageLimit` is set when Claude stopped on a limit. */
+export async function chromeSiteFloorplans(website: string): Promise<SiteResult & { usageLimit?: string }> {
   const host = new URL(website).hostname.toLowerCase();
   const run = await runChrome({ prompt: sitePrompt(website), snippets: SITE_SNIPPETS, hosts: [host], timeoutMs: 12 * 60_000, label: `site-${host.replace(/[^a-z0-9]+/g, "-")}` });
+  if (run.usageLimit) return { source: "chrome", website, plans: [], pages: [], failure: `Claude usage limit (${run.usageLimit})`, platform: [], usageLimit: run.usageLimit };
   if (run.guardFailures.length) return { source: "chrome", website, plans: [], pages: [], failure: `guard self-test failed: ${run.guardFailures[0]}`, platform: [] };
   const r = sitePlansFromCalls(run.calls, website, run.denials);
   if (r.failure && run.timedOut) r.failure = `Chrome run timed out; ${r.failure}`;
@@ -278,9 +287,9 @@ async function storeBuilding(db: SupabaseClient, userId: string, b: SavedBuildin
   return id;
 }
 
-export type CoverageReport = { at: string; summary: ReturnType<typeof summarize>; rows: CoverageRow[]; markdown: string };
+export type CoverageReport = { at: string; summary: ReturnType<typeof summarize>; rows: CoverageRow[]; markdown: string; usageLimit?: string | null };
 
-export async function sweep(opts: { skipImport?: boolean; noChrome?: boolean; noDb?: boolean; only?: string[]; email?: string } = {}): Promise<CoverageReport> {
+export async function sweep(opts: { skipImport?: boolean; resume?: boolean; noChrome?: boolean; noDb?: boolean; only?: string[]; email?: string } = {}): Promise<CoverageReport> {
   mkdirSync(CACHE_DIR, { recursive: true });
   const shortlistFile = join(CACHE_DIR, "shortlist.json");
   let buildings: SavedBuilding[];
@@ -290,6 +299,7 @@ export async function sweep(opts: { skipImport?: boolean; noChrome?: boolean; no
   } else {
     const { buildings: b, run } = await importShortlist();
     if (run.guardFailures.length) throw new Error(`guard self-test failed: ${run.guardFailures.join("; ")}`);
+    if (run.usageLimit) throw new Error(`shortlist import stopped by a Claude usage limit (${run.usageLimit}); nothing stored`);
     buildings = b;
     writeFileSync(shortlistFile, JSON.stringify({ at: new Date().toISOString(), buildings, run: { ...run, calls: run.calls.length } }, null, 2));
     console.log(`shortlist: ${buildings.length} buildings imported (claude exit ${run.exitCode}${run.timedOut ? ", timed out" : ""})`);
@@ -301,6 +311,10 @@ export async function sweep(opts: { skipImport?: boolean; noChrome?: boolean; no
 
   const rows: CoverageRow[] = [];
   const details: Record<string, unknown> = {};
+  const siteDir = join(CACHE_DIR, "sites");
+  mkdirSync(siteDir, { recursive: true });
+  let limitHit: string | null = null;
+  const limited = new Set<string>();
   for (const b of buildings) {
     let http: SiteResult | null = null;
     let chrome: SiteResult | null = null;
@@ -308,8 +322,25 @@ export async function sweep(opts: { skipImport?: boolean; noChrome?: boolean; no
       http = await fetchSiteFloorplans(b.website);
       console.log(`${b.alId} ${b.name}: http ${http.plans.length} plans${http.failure ? ` (${http.failure})` : ""}`);
       if (needsChrome(http) && !opts.noChrome) {
-        chrome = await chromeSiteFloorplans(b.website);
-        console.log(`${b.alId} ${b.name}: chrome ${chrome.plans.length} plans${chrome.failure ? ` (${chrome.failure})` : ""}`);
+        const cacheFile = join(siteDir, `${b.alId}.json`);
+        const cached = opts.resume && existsSync(cacheFile) ? reusableChrome(JSON.parse(readFileSync(cacheFile, "utf8")) as SiteCache, b.website) : null;
+        if (cached) {
+          chrome = cached;
+          console.log(`${b.alId} ${b.name}: chrome ${chrome.plans.length} plans (cached)`);
+        } else if (limitHit) {
+          // A usage limit already stopped Claude: don't spend runs that cannot work.
+          chrome = { source: "chrome", website: b.website, plans: [], pages: [], failure: `skipped: Claude usage limit (${limitHit})`, platform: [] };
+          limited.add(b.alId);
+        } else {
+          const r = await chromeSiteFloorplans(b.website);
+          if (r.usageLimit) {
+            limitHit = r.usageLimit;
+            limited.add(b.alId);
+          }
+          chrome = r;
+          writeFileSync(cacheFile, JSON.stringify({ at: new Date().toISOString(), website: b.website, chrome: r, usageLimit: !!r.usageLimit } satisfies SiteCache, null, 2));
+          console.log(`${b.alId} ${b.name}: chrome ${chrome.plans.length} plans${chrome.failure ? ` (${chrome.failure})` : ""}`);
+        }
       }
     }
     // Download every studio/1-bed (or unknown-bed) plan's image once; hash for dedupe.
@@ -338,7 +369,9 @@ export async function sweep(opts: { skipImport?: boolean; noChrome?: boolean; no
     };
     details[b.alId] = detail;
 
-    if (db && userId) {
+    if (db && userId && limited.has(b.alId)) {
+      console.log(`${b.alId}: not stored (Chrome stopped by a usage limit; previous rows kept)`);
+    } else if (db && userId) {
       // Upload each distinct drawing once, under the saved listing's folder.
       const planPaths = new Map<string, { path: string; url: string }>();
       const listingId = await storeBuilding(db, userId, b, row, detail, new Map());
@@ -367,7 +400,8 @@ export async function sweep(opts: { skipImport?: boolean; noChrome?: boolean; no
     const gone = ((data ?? []) as Array<{ id: string; source_id: string }>).filter((r) => !ids.includes(r.source_id)).map((r) => r.id);
     if (gone.length) await db.from("saved_listings").update({ status: "removed", removed_at: new Date().toISOString() }).in("id", gone);
   }
-  const report: CoverageReport = { at: new Date().toISOString(), summary: summarize(rows), rows, markdown: coverageMarkdown(rows) };
+  const report: CoverageReport = { at: new Date().toISOString(), summary: summarize(rows), rows, markdown: coverageMarkdown(rows), usageLimit: limitHit };
+  if (limitHit) console.error(`Claude usage limit hit (${limitHit}): ${limited.size} building(s) not stored; rerun with --resume after the reset.`);
   writeFileSync(join(CACHE_DIR, "coverage.json"), JSON.stringify({ ...report, details }, null, 2));
   return report;
 }
@@ -376,11 +410,12 @@ export async function runSweepCli(args: string[]): Promise<number> {
   const flag = (f: string) => args.includes(f);
   const at = args.indexOf("--only");
   const report = await sweep({
-    skipImport: flag("--skip-import"),
+    skipImport: flag("--skip-import") || flag("--resume"),
+    resume: flag("--resume"),
     noChrome: flag("--no-chrome"),
     noDb: flag("--no-db"),
     only: at >= 0 ? (args[at + 1] ?? "").split(",").filter(Boolean) : undefined,
   });
   console.log(report.markdown);
-  return 0;
+  return report.usageLimit ? 1 : 0;
 }

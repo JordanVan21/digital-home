@@ -175,6 +175,20 @@ export function guardDenials(transcript: string): string[] {
   return out;
 }
 
+/** Claude's usage-limit stop message, or null (the run then did no browsing at all). */
+export function usageLimit(transcript: string): string | null {
+  for (const line of transcript.split("\n")) {
+    try {
+      const ev = JSON.parse(line) as { type?: string; api_error?: unknown; result?: unknown };
+      if (ev.type === "result" && (ev.api_error === "usage_limit_reached" || /hit your (session|usage|weekly) limit/i.test(String(ev.result ?? ""))))
+        return String(ev.result ?? "usage limit reached");
+    } catch {
+      /* not JSON */
+    }
+  }
+  return null;
+}
+
 /** Claude's final reply text from a stream-json transcript. */
 export function finalReply(transcript: string): string {
   let reply = "";
@@ -194,6 +208,8 @@ export type ChromeRunResult = {
   timedOut: boolean;
   calls: SnippetCall[];
   denials: string[];
+  /** Set when Claude stopped on a usage limit: nothing was read; retry after the reset. */
+  usageLimit: string | null;
   reply: string;
   transcriptPath: string;
   inbox: string;
@@ -230,7 +246,7 @@ export async function runChrome(opts: {
   const transcriptPath = join(work, "transcript.jsonl");
   const command = (JSON.parse(readFileSync(settingsPath, "utf8")) as { hooks: { PreToolUse: Array<{ hooks: Array<{ command: string }> }> } }).hooks.PreToolUse[0]!.hooks[0]!.command;
   const guardFailures = selfTestGuard(command, opts.snippets, opts.hosts[0]!.replace(/^\./, ""));
-  if (guardFailures.length > 0) return { exitCode: null, timedOut: false, calls: [], denials: [], reply: "", transcriptPath, inbox, guardFailures };
+  if (guardFailures.length > 0) return { exitCode: null, timedOut: false, calls: [], denials: [], usageLimit: null, reply: "", transcriptPath, inbox, guardFailures };
 
   const args = [
     "-p",
@@ -281,5 +297,5 @@ export async function runChrome(opts: {
   });
   const transcript = Buffer.concat(chunks).toString("utf8");
   writeFileSync(transcriptPath, transcript);
-  return { exitCode, timedOut, calls: extractSnippetCalls(transcript, opts.snippets), denials: guardDenials(transcript), reply: finalReply(transcript), transcriptPath, inbox, guardFailures };
+  return { exitCode, timedOut, calls: extractSnippetCalls(transcript, opts.snippets), denials: guardDenials(transcript), usageLimit: usageLimit(transcript), reply: finalReply(transcript), transcriptPath, inbox, guardFailures };
 }

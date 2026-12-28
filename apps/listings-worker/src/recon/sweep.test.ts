@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SavedBuilding, UnitType } from "./shortlist";
 import type { SiteResult } from "./siteFloorplans";
-import { coverageMarkdown, coverageRow, needsChrome, sitePlansFromCalls, summarize, unitKey } from "./sweep";
+import { coverageMarkdown, coverageRow, needsChrome, reusableChrome, sitePlansFromCalls, summarize, unitKey } from "./sweep";
 
 const unit = (label: string, beds: number, sqft: number | null): UnitType => ({ label, beds, baths: 1, sqftMin: sqft, sqftMax: sqft, rentMin: 2000, planImages: [], planSource: null });
 const building = (units: UnitType[], website: string | null = "https://www.example.com/"): SavedBuilding => ({
@@ -121,5 +121,17 @@ describe("unitKey", () => {
   it("is stable per label, beds and sqft", () => {
     expect(unitKey(unit("Loft A1", 1, 856))).toBe("loft a1|1|856");
     expect(unitKey(unit("A1", 1, null))).toBe("a1|1|");
+  });
+});
+
+describe("reusableChrome (resume after a usage limit)", () => {
+  const now = Date.parse("2026-12-27T20:30:00-08:00");
+  it("reuses a cached Chrome result from the last 24 hours unless it was cut by a usage limit", () => {
+    const ok = { at: "2026-12-27T17:00:00-08:00", website: "https://www.example.com/", chrome: site("chrome", [plan("A1", 1, 600, "https://x/a1.jpg")]) };
+    expect(reusableChrome(ok, "https://www.example.com/", now)).toBe(ok.chrome);
+    expect(reusableChrome({ ...ok, usageLimit: true }, "https://www.example.com/", now)).toBeNull();
+    expect(reusableChrome(ok, "https://www.other.com/", now)).toBeNull();
+    expect(reusableChrome({ ...ok, at: "2026-12-25T17:00:00-08:00" }, "https://www.example.com/", now)).toBeNull();
+    expect(reusableChrome(null, "https://www.example.com/", now)).toBeNull();
   });
 });
