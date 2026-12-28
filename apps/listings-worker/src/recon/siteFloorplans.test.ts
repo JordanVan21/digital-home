@@ -178,16 +178,29 @@ describe("matchPlansToUnits: beds, then sqft within 5%, then label", () => {
   });
 });
 
+describe("matchPlansToUnits: plans without beds (filename-named, The Pierce)", () => {
+  const p = (name: string) => ({ name, beds: null, baths: null, sqft: null, sqftMax: null, images: [`https://x/${name}.png`] });
+  const plans = [p("Pierce Plan-A"), p("Pierce Plan-A-1-1"), p("Pierce Plan-A-2-1"), p("Pierce Plan-D-1"), p("Pierce Plan-E-3"), p("the-pierce-floor-plans-MAY-2019")];
+
+  it("matches a label that the plan name ends with, ignoring a trailing revision number, only when unique", () => {
+    const m = matchPlansToUnits(plans, [unit("Plan A", 0, 604), unit("Plan A-1", 0, 713), unit("Plan D", 1, 722), unit("Plan E-1", 1, 829), unit("Plan Z", 1, 700)]);
+    expect(m.map((x) => x.plan?.name ?? null)).toEqual(["Pierce Plan-A", "Pierce Plan-A-1-1", "Pierce Plan-D-1", null, null]);
+    expect(m[2]!.how).toBe("label suffix (site beds unknown)");
+  });
+});
+
 describe("plansFromSnippetRows (Chrome fallback)", () => {
   it("builds the same plans from the site snippet's compact rows", () => {
     const rows = [
       ["/uploads/fp/A1.jpg", "A1 floor plan", "floorplan-card", "A1", "1 Bed", "1 Bath", "634 Sq Ft"],
       ["/uploads/logo.png", "Logo", "header", "", "", "", ""],
+      ["https://media.example.net/image/upload/2336-FP-71340-1-1-544", "", "floorplan", "Photos (14)", "1 Bed", "1 Bath", "544 sq ft"],
       ["https://cdn.example.net/hero.jpg", "", "hero", "", "", "", ""],
     ];
     const plans = plansFromSnippetRows(rows, "https://www.example.com/floorplans");
-    expect(plans).toHaveLength(1);
+    expect(plans).toHaveLength(2);
     expect(plans[0]).toMatchObject({ name: "A1", beds: 1, baths: 1, sqft: 634, images: ["https://www.example.com/uploads/fp/A1.jpg"] });
+    expect(plans[1]).toMatchObject({ name: "2336-FP-71340-1-1-544", beds: 1, sqft: 544 });
   });
 });
 

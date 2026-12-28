@@ -120,7 +120,7 @@ const resolve = (raw: string, base: string): string | null => {
 
 const IMG_EXT = /\.(?:jpe?g|png|webp|gif|avif|svg)(?:$|[?#])/i;
 const NAME_SELECTORS = ["[class*=fp-name]", "[class*=plan-name]", "[class*=floorplan-name]", "[class*=planname]", "[class*=name]", "h1", "h2", "h3", "h4", "h5", "[class*=title]"];
-const GENERIC_NAMES = /^(photos?|floor ?plans?|details|view|select|apply|tour|gallery|more|starting.*|call.*|from.*|price.*|rent.*|available.*|\$.*)$/i;
+const GENERIC_NAMES = /^(photos?(\s*\(\d+\))?|floor ?plans?|details|view|select|apply|tour|gallery|more|starting.*|call.*|from.*|price.*|rent.*|available.*|\$.*)$/i;
 
 /** Text with a space between every node (node-html-parser's .text glues block elements together). */
 function textOf(n: Node, memo: WeakMap<Node, string>): string {
@@ -498,7 +498,8 @@ export function plansFromSnippetRows(rows: unknown[], pageUrl: string): SitePlan
     const url = resolve(raw!, pageUrl);
     if (!url) continue;
     const text = squash([beds, baths, sqft].join(" "));
-    cands.push({ url, alt: alt!, hints: hints!, card: name || text ? { name: name!, text } : null, from: "snippet", rank: sizeRank(url) });
+    const cardName = GENERIC_NAMES.test(name!.trim()) ? "" : name!;
+    cands.push({ url, alt: alt!, hints: hints!, card: cardName || text ? { name: cardName, text } : null, from: "snippet", rank: sizeRank(url) });
   }
   return plansFromCandidates(cands, pageUrl).plans;
 }
@@ -533,6 +534,12 @@ export function matchPlansToUnits(plans: SitePlan[], units: UnitType[]): UnitMat
     if (eq.length === 1) return { unit, plan: eq[0]!, how: "label (sqft differs)" };
     const unknownBeds = plans.filter((p) => p.beds === null && labelEq(p));
     if (unknownBeds.length === 1) return { unit, plan: unknownBeds[0]!, how: "label (site beds unknown)" };
+    // Filename-named plans ("Pierce_Plan-A-1-1.png" for "Plan A-1"): the name, with or
+    // without one trailing revision number, ends with the label; only a unique hit counts.
+    if (label.length >= 2) {
+      const suffix = plans.filter((p) => p.beds === null && [p.name, p.name.replace(/[-_ ]\d+$/, "")].some((n) => normName(n).endsWith(label)));
+      if (suffix.length === 1) return { unit, plan: suffix[0]!, how: "label suffix (site beds unknown)" };
+    }
     return { unit, plan: null, how: sameBeds.length ? "no plan within 5% sqft" : "no plan with these beds" };
   });
 }
