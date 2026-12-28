@@ -23,7 +23,7 @@ describe("selfTestGuard (the exact wired hook command)", () => {
   it("passes for the real guard with every snippet", () => {
     const cmd = hookCommand(ALL, ["apartmentlist.com", "www.example-site.com"]);
     expect(selfTestGuard(cmd, ALL, "www.apartmentlist.com")).toEqual([]);
-  });
+  }, 120_000); // ~6 hook spawns per snippet
 
   it("fails when the hook lets a changed snippet through", () => {
     const fails = selfTestGuard("true", ["al-shortlist.js"], "www.apartmentlist.com");

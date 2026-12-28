@@ -28,7 +28,7 @@ import {
   type UnitMatch,
 } from "./siteFloorplans";
 
-export const SITE_SNIPPETS = ["site-links.js", ...[0, 1, 2, 3, 4, 5, 6, 7].map((p) => `site-plans-${p}.js`)];
+export const SITE_SNIPPETS = ["site-links.js", ...Array.from({ length: 12 }, (_, p) => `site-plans-${p}.js`)];
 export const MEDIA_BUCKET = "listing-media";
 const DEFAULT_EMAIL = "jeffrey.guo00703@gmail.com";
 
@@ -153,7 +153,7 @@ export function sitePrompt(website: string): string {
 
 Task (read-only): find the floor-plan images on one apartment building's website.
 1. Navigate to ${website} and wait for it to settle (read_page once; if it still shows a loading state, read_page once more).
-2. Run site-links.js once, then site-plans-0.js. If the site-plans result's "pages" is more than 1, also run site-plans-1.js, site-plans-2.js ... up to site-plans-<pages-1>.js (at most site-plans-7.js).
+2. Run site-links.js once, then site-plans-0.js. If the site-plans result's "pages" is more than 1, also run site-plans-1.js, site-plans-2.js ... up to site-plans-<pages-1>.js (at most site-plans-11.js).
 3. If no site-plans row so far has a non-empty 5th element (a bed count) and site-links.js listed links, navigate to the FIRST link only, wait as in step 1, and run site-plans-0.js (and further pages as in step 2) there.
 4. Never click (not tabs, not "view floor plan", not cookie banners). If a page is a CAPTCHA, bot check or error, stop. Results are recorded automatically; you do not need to copy them.
 5. Close your tab and reply in one short line: what you saw (plans visible, blocked, empty, or loading forever).`;

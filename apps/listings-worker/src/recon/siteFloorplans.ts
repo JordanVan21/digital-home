@@ -120,7 +120,7 @@ const resolve = (raw: string, base: string): string | null => {
 
 const IMG_EXT = /\.(?:jpe?g|png|webp|gif|avif|svg)(?:$|[?#])/i;
 const NAME_SELECTORS = ["[class*=fp-name]", "[class*=plan-name]", "[class*=floorplan-name]", "[class*=planname]", "[class*=name]", "h1", "h2", "h3", "h4", "h5", "[class*=title]"];
-const GENERIC_NAMES = /^(photos?|floor ?plans?|details|view|select|apply|tour|gallery|more)$/i;
+const GENERIC_NAMES = /^(photos?|floor ?plans?|details|view|select|apply|tour|gallery|more|starting.*|call.*|from.*|price.*|rent.*|available.*|\$.*)$/i;
 
 /** Text with a space between every node (node-html-parser's .text glues block elements together). */
 function textOf(n: Node, memo: WeakMap<Node, string>): string {
