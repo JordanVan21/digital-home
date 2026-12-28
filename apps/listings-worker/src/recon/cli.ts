@@ -1,0 +1,62 @@
+// Recon CLI (Apartment List -> 3D proof of concept, Task 1).
+//   pnpm recon probe <url...>      discovery: run the al-probe-* snippets on Apartment List pages
+//   pnpm recon import              shortlist import only -> .cache/recon/shortlist.json
+//   pnpm recon site <url> [--no-chrome]   one building site (HTTP, then Chrome)
+//   pnpm recon sweep [--no-chrome-sites] [--only <alId,...>]   shortlist import + floor-plan coverage
+// Needs the Mac on AC power (Chrome runs are long). Read-only browsing only.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CACHE_DIR, SNIPPET_DIR, rulesPreamble, runChrome } from "./chromeRun";
+
+const [cmd, ...rest] = process.argv.slice(2);
+
+function onAcPower(): boolean {
+  try {
+    return /AC Power/.test(execFileSync("pmset", ["-g", "batt"], { encoding: "utf8" }));
+  } catch {
+    return false;
+  }
+}
+
+if (!onAcPower()) {
+  console.error("Not on AC power: plug the Mac in before a recon run.");
+  process.exit(2);
+}
+
+if (cmd === "probe") {
+  const urls = rest.filter((u) => u.startsWith("https://"));
+  const snippets = readdirSync(SNIPPET_DIR).filter((f) => f.startsWith("al-probe-")).sort();
+  const prompt = `${rulesPreamble(snippets)}
+
+For each URL below: navigate to it, wait for it to settle (read_page once), then run each snippet once, in order: ${snippets.join(", ")}.
+URLs:
+${urls.map((u) => `- ${u}`).join("\n")}
+Then close your tab and reply with one line per URL saying whether the page loaded.`;
+  const r = await runChrome({ prompt, snippets, hosts: ["apartmentlist.com"], timeoutMs: 15 * 60_000, label: "probe" });
+  mkdirSync(CACHE_DIR, { recursive: true });
+  writeFileSync(join(CACHE_DIR, "probe.json"), JSON.stringify(r, null, 2));
+  console.log(JSON.stringify({ exitCode: r.exitCode, timedOut: r.timedOut, guardFailures: r.guardFailures, calls: r.calls.length, transcript: r.transcriptPath }, null, 2));
+  console.log(r.reply);
+} else if (cmd === "import") {
+  const { importShortlist } = await import("./shortlist");
+  const { buildings, run } = await importShortlist();
+  mkdirSync(CACHE_DIR, { recursive: true });
+  writeFileSync(join(CACHE_DIR, "shortlist.json"), JSON.stringify({ at: new Date().toISOString(), buildings, run }, null, 2));
+  console.log(JSON.stringify({ exitCode: run.exitCode, timedOut: run.timedOut, guardFailures: run.guardFailures, calls: run.calls.length, buildings: buildings.length }));
+  console.log(run.reply);
+} else if (cmd === "site") {
+  // One building site: plain HTTP, then (unless --no-chrome) the Chrome fallback.
+  const { fetchSiteFloorplans } = await import("./siteFloorplans");
+  const { chromeSiteFloorplans } = await import("./sweep");
+  const url = rest.find((u) => /^https?:\/\//.test(u))!;
+  const http = await fetchSiteFloorplans(url);
+  const chrome = rest.includes("--no-chrome") ? null : await chromeSiteFloorplans(url);
+  for (const r of [http, chrome]) if (r) console.log(r.source, r.failure ?? "", r.plans.map((p) => `${p.name}:${p.beds}:${p.sqft}:${p.images[0]}`).join("\n  "));
+} else if (cmd === "sweep") {
+  const { runSweepCli } = await import("./sweep");
+  process.exit(await runSweepCli(rest));
+} else {
+  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep");
+  process.exit(2);
+}

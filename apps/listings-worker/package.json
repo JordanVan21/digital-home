@@ -8,6 +8,7 @@
     "once": "tsx --env-file=../../.env src/main.ts once",
     "seed-search": "tsx --env-file=../../.env scripts/seed-search.ts",
     "model-sanity": "tsx --env-file=../../.env scripts/model-sanity.ts",
+    "recon": "tsx --env-file=../../.env src/recon/cli.ts",
     "test": "vitest run --root ../.. apps/listings-worker",
     "typecheck": "tsc --noEmit"
   },

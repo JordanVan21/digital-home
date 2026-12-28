@@ -42,6 +42,14 @@ export default tseslint.config(
     },
   },
   {
+    // Reviewed read-only snippets run in the page by the recon guard (byte-exact).
+    files: ["apps/listings-worker/scripts/recon-snippets/*.js"],
+    languageOptions: {
+      globals: { document: "readonly", location: "readonly", URL: "readonly" },
+    },
+    rules: { "@typescript-eslint/no-unused-expressions": "off" },
+  },
+  {
     files: ["scripts/*.mjs", "eslint.config.js"],
     languageOptions: {
       globals: {

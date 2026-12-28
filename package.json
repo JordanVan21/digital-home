@@ -21,7 +21,8 @@
     "worker": "pnpm --filter @house/worker start",
     "worker:once": "pnpm --filter @house/worker once",
     "listings": "pnpm --filter @house/listings-worker start",
-    "listings:once": "pnpm --filter @house/listings-worker once"
+    "listings:once": "pnpm --filter @house/listings-worker once",
+    "recon": "pnpm --filter @house/listings-worker recon"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
