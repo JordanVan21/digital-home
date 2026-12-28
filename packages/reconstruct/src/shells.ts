@@ -163,6 +163,8 @@ export type BuiltShell = {
   wallBySide: Map<number, string>;
   /** Opening id → placed, or null when no wall of this room was near it. */
   placed: Map<string, boolean>;
+  /** Openings that had to be narrowed or slid along their wall to fit it. */
+  adjusted: Map<string, "narrowed" | "shifted">;
   areaM2: number;
 };
 
@@ -204,6 +206,7 @@ export function buildShell(args: {
 
   const openings: Opening[] = [];
   const placed = new Map<string, boolean>();
+  const adjusted = new Map<string, "narrowed" | "shifted">();
   for (const o of args.openings) {
     let best: { id: string; along: number; len: number; distance: number } | null = null;
     for (const w of centreLines) {
@@ -219,6 +222,8 @@ export function buildShell(args: {
     const len = Math.hypot(wall.toXZ[0] - wall.fromXZ[0], wall.toXZ[1] - wall.fromXZ[1]);
     const width = round(Math.min(o.widthM, len));
     const offset = round(Math.max(0, Math.min(best.along - width / 2, len - width)));
+    if (width < o.widthM - 0.005) adjusted.set(o.id, "narrowed");
+    else if (Math.abs(offset - (best.along - width / 2)) > 0.01) adjusted.set(o.id, "shifted");
     const isWindow = o.kind === "window";
     openings.push({
       id: o.id,
@@ -248,5 +253,5 @@ export function buildShell(args: {
     openings,
     ceilingHeightM: CEILING_M,
   };
-  return { shell, centre, wallBySide, placed, areaM2: area };
+  return { shell, centre, wallBySide, placed, adjusted, areaM2: area };
 }

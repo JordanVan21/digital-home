@@ -42,8 +42,13 @@ export type BuildResult =
 
 /** Listed area and traced area may differ by this much before a warning. */
 export const AREA_TOLERANCE = 0.15;
-/** Width of a door reconstruct adds to reach an otherwise unreachable room. */
+/** Width of a door (or slider, to an outdoor room) reconstruct adds to reach a stranded room. */
 const INFERRED_DOOR_M = 0.8;
+const INFERRED_SLIDER_M = 1.5;
+/** Shortest shared wall an inferred door may go on. */
+const INFERRED_MIN_EDGE_M = 0.3;
+/** Wall bands up to this thick (interior-traced plans) collapse to one partition. */
+export const PARTITION_M = 0.35;
 
 const titleCase = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -56,8 +61,23 @@ export function buildHouse(plan: PlanIR, hints: BuildHints = {}): BuildResult {
   const name = new Map(ir.rooms.map((r) => [r.id, r.label ?? titleCase(r.type)]));
   const nameOf = (id: string) => name.get(id) ?? id;
 
-  // 1. Clean-up, in pixels.
-  const cleaned = cleanRooms(ir.rooms.map((r) => ({ id: r.id, name: nameOf(r.id), polygon: r.polygon })));
+  // 1. Clean-up, in pixels. A provisional scale (labels, else plan, else sqft;
+  // raw boxes, no wall insets) sizes the wall band that collapses to one partition.
+  const provisional = deriveScale({
+    rooms: ir.rooms.map((r) => {
+      const b = bbox(r.polygon);
+      return { id: r.id, bboxPx: { w: b.x1 - b.x0, h: b.y1 - b.y0 }, insetM: { x: 0, y: 0 }, dims: r.dims };
+    }),
+    indoorAreaPx: ir.rooms
+      .filter((r) => !OUTDOOR_ROOM_TYPES.includes(r.type))
+      .reduce((s, r) => s + Math.abs(polygonArea(r.polygon)), 0),
+    sqft: hints.sqft,
+    planScale: ir.scale,
+  });
+  const cleaned = cleanRooms(
+    ir.rooms.map((r) => ({ id: r.id, name: nameOf(r.id), polygon: r.polygon })),
+    provisional.ok ? { partitionPx: PARTITION_M / provisional.metersPerPx } : {},
+  );
   if (!cleaned.ok) return { ok: false, reason: cleaned.reason };
   warnings.push(...cleaned.warnings);
   const polyPx = cleaned.polygons;
@@ -236,29 +256,38 @@ export function buildHouse(plan: PlanIR, hints: BuildHints = {}): BuildResult {
       const best = sharedSides
         .filter((s) => s.kind === "wall" && (s.a === r.id ? seen.has(s.b) : s.b === r.id && seen.has(s.a)))
         .sort((x, y) => dist(y.from, y.to) - dist(x.from, x.to))[0];
-      if (!best || dist(best.from, best.to) < 0.5) continue;
+      if (!best || dist(best.from, best.to) < INFERRED_MIN_EDGE_M) continue;
       const other = best.a === r.id ? best.b : best.a;
-      const width = Math.min(INFERRED_DOOR_M, dist(best.from, best.to) - 0.1);
+      const kind = outdoor.get(r.id) || outdoor.get(other) ? "slider" : "door";
+      const len = dist(best.from, best.to);
+      const width = Math.min(kind === "slider" ? INFERRED_SLIDER_M : INFERRED_DOOR_M, len - Math.min(0.1, len / 4));
       const at = mul(add(best.from, best.to), 0.5);
       const idR = stableUuid(seed, "inferred", r.id, other),
         idO = stableUuid(seed, "inferred", other, r.id);
-      openingsFor.get(r.id)!.push({ kind: "door", at, widthM: width, id: idR });
-      openingsFor.get(other)!.push({ kind: "door", at, widthM: width, id: idO });
+      openingsFor.get(r.id)!.push({ kind, at, widthM: width, id: idR });
+      openingsFor.get(other)!.push({ kind, at, widthM: width, id: idO });
       build(r.id);
       build(other);
-      connections.push({ roomA: roomUuid.get(other)!, roomB: roomUuid.get(r.id)!, kind: "door", openingA: idO, openingB: idR, inferred: true });
-      warnings.push(`${nameOf(r.id)} had no way in; added a door from ${nameOf(other)}.`);
+      connections.push({ roomA: roomUuid.get(other)!, roomB: roomUuid.get(r.id)!, kind, openingA: idO, openingB: idR, inferred: true });
+      warnings.push(`${nameOf(r.id)} had no way in; added a ${kind} from ${nameOf(other)}.`);
       progress = true;
       break;
     }
   }
   const seen = reached();
-  for (const r of ir.rooms) if (!seen.has(r.id)) warnings.push(`${nameOf(r.id)} can't be reached from the entry.`);
+  ir.openings.forEach((o, k) => {
+    const how = new Set(o.roomIds.map((rid, j) => built.get(rid)!.adjusted.get(openingIds[k][j])).filter(Boolean));
+    if (how.size)
+      warnings.push(`The ${o.kind} in ${o.roomIds.map(nameOf).join(" / ")} was ${[...how].join(" and ")} to fit its wall.`);
+  });
+  const stranded = ir.rooms.find((r) => !seen.has(r.id));
+  if (stranded) return { ok: false, reason: `unreachable room: ${nameOf(stranded.id)}` };
 
   // 11. Validate every shell; never hand back one that isn't valid.
   const shells: RoomShell[] = [];
   for (const r of ir.rooms) {
     const shell = built.get(r.id)!.shell;
+    if (polygonArea(shell.floor.polygonXZ) <= 0) return { ok: false, reason: `${nameOf(r.id)} is too thin for its walls.` };
     const check = RoomShellSchema.safeParse(shell);
     if (!check.success) return { ok: false, reason: `${nameOf(r.id)} doesn't make a valid room: ${check.error.issues[0].message}` };
     shells.push(shell);

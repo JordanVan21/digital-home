@@ -322,3 +322,127 @@ describe("explicit edges override the room-type default", () => {
     for (const s of b.shells) expect(RoomShellSchema.safeParse(s).success).toBe(true);
   });
 });
+
+describe("reachability is enforced", () => {
+  // Living with the entry; a closet touching it along a 35 px (0.44 m) stub.
+  const stub = (closet: [number, number][]): PlanIR => ({
+    units: "plan_px",
+    scale: { metersPerPx: 0.0125, source: "dimension_labels" },
+    rooms: [
+      { id: "living", type: "living", polygon: [[0, 0], [400, 0], [400, 300], [0, 300]] },
+      { id: "closet", type: "closet", label: "Closet", polygon: closet },
+    ],
+    openings: [{ kind: "door", roomIds: ["living"], at: [200, 0], width_px: 80 }],
+    fixtures: [],
+    confidence: 0.8,
+    notes: [],
+  });
+
+  it("infers a door on a shared edge shorter than 0.5 m but at least 0.3 m", () => {
+    const b = build(stub([[400, 100], [460, 100], [460, 135], [400, 135]]));
+    expect(b.layout.scale.source).toBe("plan");
+    expect(reachable(b).size).toBe(2);
+    expect(b.layout.connections.some((c) => c.inferred)).toBe(true);
+  });
+
+  it("connects a stranded patio through an inferred slider", () => {
+    const plan = fountainPlazaA1();
+    plan.openings = plan.openings.filter((o) => o.kind !== "slider");
+    const b = build(plan, { sqft: 634 });
+    expect(reachable(b).size).toBe(12);
+    const patio = roomOf(b, "patio").room.roomId;
+    const c = b.layout.connections.find((c) => c.inferred && [c.roomA, c.roomB].includes(patio))!;
+    expect(c.kind).toBe("slider");
+    expect(roomOf(b, "patio").shell.openings.filter((o) => o.glazing)).toHaveLength(1);
+  });
+
+  it("fails when a room touches nothing it could be reached through", () => {
+    const out = buildHouse(stub([[500, 0], [560, 0], [560, 60], [500, 60]]), {});
+    expect(out).toEqual({ ok: false, reason: "unreachable room: Closet" });
+  });
+});
+
+describe("interior-traced plans (12 px partitions)", () => {
+  // Same A1, but each room traced on its inner faces: every edge that isn't on
+  // the outer boundary moves 6 px into its room, leaving 12 px partitions.
+  const interiorTraced = (): PlanIR => {
+    const plan = fountainPlazaA1();
+    const exterior = (axis: 0 | 1, v: number) => (axis === 0 ? v === 0 || v === 544 : v === 0 || v === 900);
+    for (const r of plan.rooms) {
+      const xs = r.polygon.map((p) => p[0]), ys = r.polygon.map((p) => p[1]);
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      r.polygon = r.polygon.map(([x, y], i, p) => {
+        // Move a vertex coordinate inward when the edge through it on that axis is interior.
+        const prev = p[(i - 1 + p.length) % p.length], next = p[(i + 1) % p.length];
+        const vEdge = prev[0] === x || next[0] === x; // a vertical edge runs through x
+        const hEdge = prev[1] === y || next[1] === y;
+        let nx = x, ny = y;
+        if (vEdge && !exterior(0, x)) nx = x + (inwardSign(r.polygon, i, 0) || (x < cx ? 6 : -6));
+        if (hEdge && !exterior(1, y)) ny = y + (inwardSign(r.polygon, i, 1) || (y < cy ? 6 : -6));
+        return [nx, ny];
+      });
+    }
+    return plan;
+  };
+  /** ±6 toward the interior for the axis edge through vertex i (0 if none). */
+  function inwardSign(p: [number, number][], i: number, axis: 0 | 1): number {
+    const v = p[i];
+    for (const j of [(i - 1 + p.length) % p.length, (i + 1) % p.length]) {
+      const w = p[j];
+      if (w[axis] !== v[axis]) continue;
+      const other = axis === 0 ? 1 : 0;
+      const mid: [number, number] = [0, 0];
+      mid[axis] = v[axis] + 0.5;
+      mid[other] = (v[other] + w[other]) / 2;
+      return pointIn(mid, p) ? 6 : -6;
+    }
+    return 0;
+  }
+  function pointIn(q: [number, number], p: [number, number][]) {
+    let inside = false;
+    for (let i = 0, j = p.length - 1; i < p.length; j = i++)
+      if (p[i][1] > q[1] !== p[j][1] > q[1] && q[0] < ((p[j][0] - p[i][0]) * (q[1] - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0])
+        inside = !inside;
+    return inside;
+  }
+
+  it("collapses each partition to one shared 0.12 m wall and matches the centreline scale", () => {
+    const plan = interiorTraced();
+    expect(plan.rooms.find((r) => r.id === "bedroom")!.polygon[0]).toEqual([0, 578]);
+    const centre = build(fountainPlazaA1(), { sqft: 634 });
+    const b = build(plan, { sqft: 634 });
+    for (const s of b.shells) expect(RoomShellSchema.safeParse(s).success).toBe(true);
+    expect(b.warnings.some((w) => /12 px/.test(w))).toBe(true);
+    const bed = bbox(houseFloor(b, "bedroom")), walk = bbox(houseFloor(b, "walkin"));
+    expect(bed.z0 - walk.z1).toBeCloseTo(0.12, 3);
+    const e = b.layout.sharedEdges.find(
+      (e) => e.kind === "wall" && [e.roomA, e.roomB].sort().join() === [roomOf(b, "bedroom").room.roomId, roomOf(b, "walkin").room.roomId].sort().join(),
+    )!;
+    expect(e.wallA && e.wallB).toBeTruthy();
+    expect(Math.abs(b.layout.scale.metersPerPx - centre.layout.scale.metersPerPx) / centre.layout.scale.metersPerPx).toBeLessThan(0.01);
+    expect(b.layout.connections.filter((c) => c.kind !== "open" && !c.inferred)).toHaveLength(7);
+  });
+
+  it("still infers doors across collapsed partitions", () => {
+    const plan = interiorTraced();
+    plan.openings = plan.openings.filter((o) => !o.roomIds.includes("hvac"));
+    const b = build(plan, { sqft: 634 });
+    expect(reachable(b).size).toBe(12);
+  });
+
+  it("warns, with no upper cap, about a gap wider than a wall", () => {
+    const plan = fountainPlazaA1();
+    plan.rooms.find((r) => r.id === "walkin")!.polygon = [[0, 470], [200, 470], [200, 500], [0, 500]];
+    const b = build(plan, { sqft: 634 });
+    expect(b.warnings.some((w) => /72 px gap/.test(w) && /missing room|bad trace/.test(w))).toBe(true);
+  });
+});
+
+describe("minor repairs are warned", () => {
+  it("warns when a door is narrowed to fit its wall", () => {
+    const plan = fountainPlazaA1();
+    plan.openings.find((o) => o.roomIds.includes("hvac"))!.width_px = 200;
+    const b = build(plan, { sqft: 634 });
+    expect(b.warnings.some((w) => /narrowed|shifted/i.test(w))).toBe(true);
+  });
+});
