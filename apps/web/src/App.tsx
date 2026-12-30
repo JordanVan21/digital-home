@@ -14,6 +14,7 @@ import { ViewControls, NavigationControls } from "./components/ViewControls";
 import { useLighting } from "./theme";
 import { usePanelTheme } from "./uiTheme";
 import { InspectorPanel } from "./components/InspectorPanel";
+import { RoomListingPanel } from "./components/ListingPanel";
 import { AssetBrowser } from "./components/AssetBrowser";
 import { Button } from "./components/Button";
 import { initialRoom, rememberRoom } from "./state/lastRoom";
@@ -115,6 +116,7 @@ export default function App() {
         <PerfOverlay />
       )}
       <InspectorPanel />
+      <RoomListingPanel />
       <SuggestionsBar />
       {toast && (
         <div className="toast glass" role="status">
