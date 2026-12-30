@@ -13,7 +13,9 @@
 //   pnpm recon design [<planId> ...] [--models claude,codex] [--user <email>] [--offline] [--resume] [--dry-run] [--delete]
 //                                  realism pass: finishes + furniture, one "· Claude design" and one
 //                                  "· Codex design" clone of each whole-apartment room (Task 5)
-// Needs the Mac on AC power (Chrome runs are long). Read-only browsing only.
+//   pnpm recon house-designs [--user <email>] [--dry-run] [--delete]
+//                                  per-room design rows for the house view (AGE-63); seconds, no models
+// Needs the Mac on AC power (Chrome runs are long), except house-designs. Read-only browsing only.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,7 +31,8 @@ function onAcPower(): boolean {
   }
 }
 
-if (!onAcPower()) {
+// house-designs is a few seconds of database writes (no Chrome, no models).
+if (cmd !== "house-designs" && !onAcPower()) {
   console.error("Not on AC power: plug the Mac in before a recon run.");
   process.exit(2);
 }
@@ -75,7 +78,10 @@ Then close your tab and reply with one line per URL saying whether the page load
 } else if (cmd === "design") {
   const { runDesignCli } = await import("./realism");
   process.exit(await runDesignCli(rest));
+} else if (cmd === "house-designs") {
+  const { runHouseDesignsCli } = await import("./houseDesigns");
+  process.exit(await runHouseDesignsCli(rest));
 } else {
-  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep | pnpm recon compare | pnpm recon build | pnpm recon design");
+  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep | pnpm recon compare | pnpm recon build | pnpm recon design | pnpm recon house-designs");
   process.exit(2);
 }
