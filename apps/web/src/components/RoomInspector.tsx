@@ -1,8 +1,14 @@
 import { useStore } from "zustand";
 import { X } from "lucide-react";
 import { editor } from "../state/editor";
+import { FLOOR_FINISHES, WALL_PAINTS, type FloorFamily } from "@house/contracts";
 import { Button } from "./Button";
-const FINISHES = { oak: "Light oak", honey: "Honey oak", walnut: "Walnut" };
+const FAMILIES: [FloorFamily, string][] = [
+  ["wood", "Wood"],
+  ["tile", "Tile"],
+  ["carpet", "Carpet"],
+  ["stone", "Stone and concrete"],
+];
 export function RoomInspector() {
   const room = useStore(editor.room, (s) => s.room),
     draft = useStore(editor.draft, (s) => s.scene),
@@ -51,6 +57,21 @@ export function RoomInspector() {
             }}
           />
         </div>
+        <div className="paint-swatches" role="group" aria-label="Wall paint swatches">
+          {WALL_PAINTS.map((p) => (
+            <button
+              key={p.hex}
+              type="button"
+              className="paint-swatch"
+              aria-label={`Wall paint: ${p.name}`}
+              title={p.name}
+              aria-pressed={appearance.wallColor === p.hex}
+              disabled={dragging}
+              style={{ background: p.hex }}
+              onClick={() => change({ wallColor: p.hex })}
+            />
+          ))}
+        </div>
         <div className="rotation-readout">
           <label htmlFor="floor-finish">Floor finish</label>
           <select
@@ -60,10 +81,16 @@ export function RoomInspector() {
             disabled={dragging}
             onChange={(e) => change({ floorMaterial: e.currentTarget.value })}
           >
-            {Object.entries(FINISHES).map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
+            {FAMILIES.map(([family, name]) => (
+              <optgroup key={family} label={name}>
+                {Object.entries(FLOOR_FINISHES)
+                  .filter(([, f]) => f.family === family)
+                  .map(([id, f]) => (
+                    <option key={id} value={id}>
+                      {f.label}
+                    </option>
+                  ))}
+              </optgroup>
             ))}
           </select>
         </div>

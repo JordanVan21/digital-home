@@ -15,6 +15,7 @@ import { assetById, type SceneObject } from "@house/contracts";
 import { supportsMeshPicking } from "./modelShape";
 import { MeshBVH, acceleratedRaycast } from "three-mesh-bvh";
 import { labelLayer } from "./labelLayer";
+import { Cabinetry } from "./Cabinetry";
 export function Proxy({
   object,
   loading = false,
@@ -218,6 +219,13 @@ export function Model({
   object: SceneObject;
   onShape?: (ready: boolean) => void;
 }) {
+  // A catalog model wins (e.g. after Replace); otherwise generated cabinetry; else the proxy.
+  if ((!object.assetId || !assetById[object.assetId]) && object.procedural)
+    return (
+      <TiltFrame object={object}>
+        <Cabinetry object={object} />
+      </TiltFrame>
+    );
   if (!object.assetId || !assetById[object.assetId])
     return (
       <TiltFrame object={object}>

@@ -69,7 +69,7 @@ The engine has no React, Three.js, DOM, or backend dependencies. ESLint enforces
 
 ## Assets
 
-Fifty-four GLBs are shipped: twelve publicly downloadable FurniMesh models, three CC0 Poly Haven models (a leather dining chair, potted succulent, and ceramic vase), and 39 CC0 models from Jordan's sandbox branch (22 Poly Haven, 17 procedurally authored), with embedded textures, meshopt compression, immutable content hashes, local thumbnails, and verified public-library licensing. See [model licenses](public/models/LICENSES.md), [source manifest](../../scripts/asset-sources.json), and [normalization report](../../scripts/asset-report.json).
+Fifty-four GLBs are shipped: twelve publicly downloadable FurniMesh models, three CC0 Poly Haven models (a leather dining chair, potted succulent, and ceramic vase), and 39 CC0 models from Jordan's sandbox branch (22 Poly Haven, 17 procedurally authored), with embedded textures, meshopt compression, immutable content hashes, local thumbnails, and verified public-library licensing. See [model licenses](public/models/LICENSES.md), [source manifest](../../scripts/asset-sources.json), and [normalization report](../../scripts/asset-report.json). Later imports added the Poly Haven batch and six kitchen and bath fixtures (Decision 51).
 
 To reproduce ingestion:
 
@@ -79,6 +79,8 @@ pnpm assets:normalize
 pnpm assets:verify
 node scripts/preview-assets.mjs
 pnpm assets:import:polyhaven  # Import the curated CC0 models with provenance and local thumbnails
+pnpm assets:import:fixtures    # Kitchen and bath fixtures (FurniMesh, Kenney CC0); then render-thumbnails.mjs with their ids
+pnpm assets:import:finishes    # CC0 floor and backsplash textures (Poly Haven, ambientCG) into public/textures/
 node scripts/import-jordan-catalog.mjs  # Re-import Jordan's catalog from git, then geometry:bake and assets:verify
 node scripts/render-thumbnails.mjs     # GPU-render thumbnails via the dev-only ?thumbnail-studio page
 ```
@@ -162,6 +164,9 @@ Poly Haven imports preserve original PBR materials and meter scale, embed 1K tex
 48. Accept verifies the resolved scene can be expressed as schema-typed operations. diffToOps orders supports, detaches carried edges when necessary, restores exact placement metadata, handles null assets, and verifies reconstruction. setPlacement is additive; replaceAsset accepts null to represent undo to a scanned placeholder.
 49. The app saves operation patches with room ID, base revision and an idempotency key. Web Locks plus revision CAS protect same-origin tabs. The scene and its last 80 retry receipts are written atomically in one local-storage record. Lost acknowledgements retry the same key; later edits queue behind that attempt. Conflicts preserve local edits and show Reload. Acknowledged revisions synchronize only when a newer local edit has not intervened. The legacy snapshot method remains for existing adapters; the app’s local adapter uses patches.
 50. The bounded, session-local edit log records typed suggestions, accepted patches, direct lock edits, undo/redo, discard and per-piece revert. Entries expand to operation JSON. No backend, authentication or remote writes are added.
+51. Kitchen and bath fixtures for rebuilt apartments: FurniMesh fridge, one-piece toilet, rectangular tub and vanity (library terms re-checked 2026-12-30: free commercial use, no attribution), Kenney Furniture Kit shower stall and stacked washer/dryer (CC0), plus the existing Poly Haven range. Same normalization as the other importers, scaled uniformly to one real size because neither source publishes dimensions; provenance with source checksums in `scripts/fixture-asset-provenance.json`. No free dishwasher or kitchen-sink model exists in the allowed sources, so both are part of the generated cabinetry. Kenney's two models are low-poly and flat-coloured next to the photo-derived FurniMesh ones.
+52. Generated cabinetry is an additive optional `SceneObject.procedural` (`cabinetRun`: kitchen, island or vanity; slab or shaker; cabinet colour; quartz, granite or butcher-block counter; tile backsplash; modules of doors, drawers, sink, dishwasher, filler with optional wall cabinets). `@house/scene-engine` `cabinetParts` lays out the boxes (toe kick, fronts, overhanging counter cut for the basin, faucet, wall cabinets, backsplash) fitted exactly to the object's box; `Cabinetry.tsx` merges them into one mesh per surface with materials shared by finish. A catalog model on the object (after Replace) wins; objects without either still draw the labelled proxy. Selection, hitboxes, collision and delete treat it like any boxed object; scanned rooms never carry the field.
+53. Floor finishes are a shared table (`@house/contracts` `FLOOR_FINISHES`): the original oak/honey/walnut (unchanged texture and tints) plus light maple, grey oak, dark walnut, light and dark large tile, white hex mosaic, light and dark carpet, stone and concrete, each a 1K CC0 texture set (`public/textures/SOURCE.md`). The room inspector groups them and adds eight wall paint swatches beside the colour picker.
 
 ## Verification and known gaps
 

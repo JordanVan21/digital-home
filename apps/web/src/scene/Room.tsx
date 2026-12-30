@@ -16,17 +16,13 @@ import {
 } from "three";
 import { editor } from "../state/editor";
 import { oakTexture } from "./Materials";
+import { floorTexture, textureUrls } from "./floorFinishes";
 import {
   CUTAWAY_HEIGHT_M,
   wallFrame,
   wallPanels,
   wallVisibility,
 } from "./wallGeometry";
-export const FLOOR_FINISHES = {
-  oak: { label: "Light oak", tileM: 1.7, tint: "#ffffff" },
-  honey: { label: "Honey oak", tileM: 2.4, tint: "#ffcf95" },
-  walnut: { label: "Walnut", tileM: 1.7, tint: "#9b7656" },
-};
 const DEFAULT_WALL = "#ece6dc";
 function Block({
   x,
@@ -256,13 +252,8 @@ function TexturedFloor({
   y: number;
   finish: string;
 }) {
-  const spec =
-    FLOOR_FINISHES[finish as keyof typeof FLOOR_FINISHES] ?? FLOOR_FINISHES.oak;
-  const source = useTexture([
-    "/textures/floor-oak/diff.webp",
-    "/textures/floor-oak/rough.webp",
-    "/textures/floor-oak/nor.webp",
-  ]) as Texture[];
+  const spec = floorTexture(finish);
+  const source = useTexture(textureUrls(spec)) as Texture[];
   const maps = useMemo(
     () =>
       source.map((t, i) => {
