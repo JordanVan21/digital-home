@@ -1503,3 +1503,194 @@ kbd {
     display: none;
   }
 }
+
+/* ---------- Listing panel (rebuilt apartments) ---------- */
+.listing-panel {
+  position: absolute;
+  right: 364px;
+  top: 112px;
+  width: 300px;
+  max-height: calc(100dvh - 220px);
+  overflow: auto;
+  scrollbar-width: none;
+  padding: 16px;
+  border-radius: 24px;
+  z-index: 3;
+  animation: appear 0.18s ease-out;
+  background-color: var(--glass-panel-fill);
+}
+.listing-panel.is-collapsed {
+  width: auto;
+  padding: 8px 14px;
+  border-radius: 999px;
+}
+.listing-panel .panel-heading {
+  margin-bottom: 0;
+}
+.listing-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 0;
+}
+.listing-toggle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+.listing-chevron {
+  transition: transform 0.15s;
+  transform: rotate(90deg);
+}
+.listing-toggle[aria-expanded="true"] .listing-chevron {
+  transform: rotate(-90deg);
+}
+.listing-body h2 {
+  margin: 8px 0 2px;
+  font-size: 18px;
+}
+.listing-plan {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #fff;
+  cursor: zoom-in;
+}
+.listing-plan img {
+  display: block;
+  width: 100%;
+  max-height: 200px;
+  object-fit: contain;
+}
+.listing-photos {
+  display: flex;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0 0 6px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+.listing-photos li {
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+}
+.listing-photos button {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: zoom-in;
+  background: var(--glass-inset);
+}
+.listing-photos img {
+  display: block;
+  width: 116px;
+  height: 84px;
+  object-fit: cover;
+}
+.listing-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.listing-links a {
+  color: inherit;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+.listing-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: rgba(10, 10, 10, 0.82);
+}
+.listing-lightbox img {
+  max-width: min(92vw, 1200px);
+  max-height: 86dvh;
+  object-fit: contain;
+  border-radius: 10px;
+  background: #fff;
+}
+.lightbox-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+}
+.lightbox-step {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.lightbox-prev {
+  left: 16px;
+}
+.lightbox-next {
+  right: 16px;
+}
+.lightbox-count {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #fff;
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .listing-panel {
+    right: 70px;
+    left: 12px;
+    top: auto;
+    bottom: 76px;
+    width: auto;
+    max-height: 50dvh;
+    z-index: 4;
+  }
+  .listing-panel.is-collapsed {
+    left: 12px;
+    right: auto;
+  }
+  .listing-photos img {
+    width: 104px;
+    height: 76px;
+  }
+}
+.listing-lightbox :is(.lightbox-close, .lightbox-step) {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(30, 30, 30, 0.7);
+  color: #fff;
+  cursor: pointer;
+}
+.listing-lightbox :is(.lightbox-close, .lightbox-step):focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  .lightbox-prev {
+    left: 8px;
+  }
+  .lightbox-next {
+    right: 8px;
+  }
+}
