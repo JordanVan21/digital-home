@@ -10,7 +10,7 @@
 //                                  cached per plan/model/prompt version, so a rerun resumes
 //   pnpm recon build [<unitId|planId> ...] [--all] [--model claude|codex] [--user <email>] [--dry-run] [--delete]
 //                                  houses + rooms for the editor from the cached readings (Task 4)
-//   pnpm recon design [<planId> ...] [--models claude,codex] [--user <email>] [--offline] [--dry-run] [--delete]
+//   pnpm recon design [<planId> ...] [--models claude,codex] [--user <email>] [--offline] [--resume] [--dry-run] [--delete]
 //                                  realism pass: finishes + furniture, one "· Claude design" and one
 //                                  "· Codex design" clone of each whole-apartment room (Task 5)
 // Needs the Mac on AC power (Chrome runs are long). Read-only browsing only.

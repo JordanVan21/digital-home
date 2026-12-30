@@ -1,5 +1,6 @@
 // Realism pass (Apartment List -> 3D POC, Task 5; spec §4.4-4.5).
-//   pnpm recon design [<planId> ...] [--models claude,codex] [--user <email>] [--offline] [--dry-run] [--delete]
+//   pnpm recon design [<planId> ...] [--models claude,codex] [--user <email>] [--offline] [--resume] [--dry-run] [--delete]
+// --resume (also the default) calls only the (plan, model) pairs not yet cached, e.g. after a usage limit.
 // For each apartment built by `recon build`: the floor-plan image, a drawing of the built
 // layout (layout.png) and up to 8 of the building's Apartment List photos (downloaded through
 // safeFetchImage into a temp dir, deleted afterwards) go to each model ONCE (one retry on an
@@ -527,7 +528,7 @@ export async function runDesignCli(argv: string[]): Promise<number> {
     for (const m of models) {
       const r = results[m];
       if (!r) {
-        lines.push(`| ${t.id} | ${b.building} · ${b.unitLabel} | ${MODEL_LABEL[m]}: ${stopped[m] ? `stopped (${stopped[m]})` : offline ? "not cached" : dryRun ? "would run" : "no reply"} | | |`);
+        lines.push(`| ${t.id} | ${b.building} · ${b.unitLabel} | ${MODEL_LABEL[m]}: ${stopped[m] ? `stopped (${stopped[m]})` : offline ? "pending: not cached (run --resume)" : dryRun ? "would run" : "no reply"} | | |`);
         continue;
       }
       if (!r.ok) {
