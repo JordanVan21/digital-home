@@ -22,7 +22,7 @@ const TAG_IMAGE_PX = 768;
 const SKIP_STOPS: ReadonlySet<TagStop> = new Set(["usage_limit", "not_logged_in", "timeout", "codex_error", "blocked_by_host"]);
 
 /** The Codex CLI: `CODEX_BIN`, else the standalone install, else `codex` on PATH. */
-function codexBin(env: NodeJS.ProcessEnv): string {
+export function codexBin(env: NodeJS.ProcessEnv): string {
   if (env.CODEX_BIN) return env.CODEX_BIN;
   const local = join(homedir(), ".local", "bin", "codex");
   return existsSync(local) ? local : "codex";
@@ -33,7 +33,7 @@ function codexBin(env: NodeJS.ProcessEnv): string {
  * the repo's .env (the service-role key stays out of a process that reads untrusted
  * images). CODEX_HOME is left unset, so sessions land in ~/.codex/sessions.
  */
-function codexEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function codexEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const keep = ["HOME", "USER", "LOGNAME", "PATH", "SHELL", "LANG", "LC_ALL", "TMPDIR", "TERM"];
   return Object.fromEntries(keep.flatMap((k) => (env[k] === undefined ? [] : [[k, env[k]]])));
 }
@@ -131,7 +131,15 @@ export const CODEX_DISABLED_FEATURES = [
  * the tool features above off, the model and a low effort pinned, no notify hook. The
  * prompt goes before `-i`, which takes many values.
  */
-export function codexExecArgs(o: { dir: string; out: string; prompt: string; images: string[] }): string[] {
+export function codexExecArgs(o: {
+  dir: string;
+  out: string;
+  prompt: string;
+  images: string[];
+  /** Defaults to the tagging model and effort; the recon structure pass pins its own. */
+  model?: string;
+  effort?: "low" | "medium" | "high";
+}): string[] {
   return [
     "exec",
     "--skip-git-repo-check",
@@ -141,9 +149,9 @@ export function codexExecArgs(o: { dir: string; out: string; prompt: string; ima
     "-C",
     o.dir,
     "-m",
-    CODEX_TAG_MODEL,
+    o.model ?? CODEX_TAG_MODEL,
     "-c",
-    'model_reasoning_effort="low"',
+    `model_reasoning_effort="${o.effort ?? "low"}"`,
     "-c",
     "notify=[]",
     "-c",

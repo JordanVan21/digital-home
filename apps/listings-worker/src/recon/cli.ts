@@ -5,6 +5,9 @@
 //   pnpm recon sweep [--skip-import] [--resume] [--no-chrome] [--no-db] [--only <alId,...>]
 //                                  shortlist import + floor-plan coverage; --resume reuses today's
 //                                  Chrome site results (after a Claude usage limit)
+//   pnpm recon compare [--dry-run] [--only <id,...>] [--models claude,codex]
+//                                  structure pass, Claude vs Codex, scored against truth.json (Task 3);
+//                                  cached per plan/model/prompt version, so a rerun resumes
 // Needs the Mac on AC power (Chrome runs are long). Read-only browsing only.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -58,7 +61,10 @@ Then close your tab and reply with one line per URL saying whether the page load
 } else if (cmd === "sweep") {
   const { runSweepCli } = await import("./sweep");
   process.exit(await runSweepCli(rest));
+} else if (cmd === "compare") {
+  const { runCompareCli } = await import("./compare");
+  process.exit(await runCompareCli(rest));
 } else {
-  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep");
+  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep | pnpm recon compare");
   process.exit(2);
 }

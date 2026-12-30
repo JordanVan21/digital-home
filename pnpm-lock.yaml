@@ -68,6 +68,9 @@ importers:
       '@house/listings':
         specifier: workspace:*
         version: link:../../packages/listings
+      '@house/reconstruct':
+        specifier: workspace:*
+        version: link:../../packages/reconstruct
       '@huggingface/transformers':
         specifier: 4.3.2
         version: 4.3.2(@types/node@22.20.5)

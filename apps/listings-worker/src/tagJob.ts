@@ -118,7 +118,7 @@ const notAnImage = (contentType: string | null | undefined) => !!contentType && 
  * read from stderr only: the answer describes the photos, whose text ("Unauthorized
  * vehicles", "unit 401") must never stop the job.
  */
-function codexStop(r: { exitCode: number; stderr: string }): { stop: TagStop; why: string } | null {
+export function codexStop(r: { exitCode: number; stderr: string }): { stop: TagStop; why: string } | null {
   if (r.exitCode === 0) return null;
   const text = r.stderr;
   const last = text.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "";
