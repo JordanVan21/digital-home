@@ -1,4 +1,5 @@
 import { Suspense, useEffect, useMemo, useRef } from "react";
+import { effectiveWallMode } from "../state/wallMode";
 import { useFrame } from "@react-three/fiber";
 import { useStore } from "zustand";
 import {
@@ -124,7 +125,7 @@ function HouseWall({
   doors: Record<string, DoorSwing>;
   finishes: Map<string, Finish>;
 }) {
-  const mode = useStore(editor.interaction, (s) => s.wallMode);
+  const mode = useStore(editor.interaction, effectiveWallMode);
   const full = useRef<Mesh>(null),
     glassRef = useRef<Mesh>(null),
     low = useRef<Mesh>(null),

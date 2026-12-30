@@ -10,7 +10,7 @@ import { SceneCanvas } from "./scene/SceneCanvas";
 import { TopBar } from "./components/TopBar";
 import { SideNav } from "./components/SideNav";
 import { SuggestionsBar } from "./components/SuggestionsBar";
-import { ViewControls, NavigationControls } from "./components/ViewControls";
+import { ViewControls, NavigationControls, WallModeToggle } from "./components/ViewControls";
 import { useLighting } from "./theme";
 import { usePanelTheme } from "./uiTheme";
 import { InspectorPanel } from "./components/InspectorPanel";
@@ -142,6 +142,7 @@ export default function App() {
       <SideNav />
       <ViewControls />
       <NavigationControls />
+      <WallModeToggle />
       <WalkHint />
       {new URLSearchParams(window.location.search).has("perf") && (
         <PerfOverlay />

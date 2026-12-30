@@ -1,4 +1,5 @@
 import { createStore } from "zustand/vanilla";
+import { loadWallMode, saveWallMode, type WallMode } from "./wallMode";
 import {
   assetById,
   SceneOpSchema,
@@ -51,7 +52,7 @@ export type Interaction = {
   cameraView: CameraView;
   cameraRequest: number;
   walk: boolean;
-  wallMode: "cutaway" | "fade" | "show";
+  wallMode: WallMode;
   selectedId: string | null;
   selectedIds: string[];
   hoveredId: string | null;
@@ -199,8 +200,11 @@ export function createEditor(
     lighting: null,
     planView: false,
     boundingBoxes: false,
-    wallMode: "cutaway",
+    wallMode: loadWallMode(),
   }));
+  interaction.subscribe((s, prev) => {
+    if (s.wallMode !== prev.wallMode) saveWallMode(s.wallMode);
+  });
   const history = createStore<{ history: History }>(() => ({
     history: createHistory(),
   }));

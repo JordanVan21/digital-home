@@ -1,4 +1,5 @@
 import { Suspense, useEffect, useMemo, useRef } from "react";
+import { effectiveWallMode } from "../state/wallMode";
 import { useFrame } from "@react-three/fiber";
 import { useTexture } from "@react-three/drei";
 import { useStore } from "zustand";
@@ -142,7 +143,7 @@ function RoomWall({
   const full = useRef<Group>(null),
     low = useRef<Group>(null),
     opacity = useRef(1);
-  const mode = useStore(editor.interaction, (s) => s.wallMode),
+  const mode = useStore(editor.interaction, effectiveWallMode),
     frame = useMemo(() => wallFrame(shell, wall), [shell, wall]);
   const openings = useMemo(
     () => shell.openings.filter((o) => o.wallId === wall.id),

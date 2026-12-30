@@ -5,7 +5,6 @@ import {
   Scan,
   Sun,
   Moon,
-  PanelsTopLeft,
   Hand,
   Orbit,
   MousePointer2,
@@ -19,7 +18,6 @@ import { usePanelTheme } from "../uiTheme";
 export function ViewControls() {
   const light = useLighting();
   const { theme, toggle } = usePanelTheme();
-  const wallMode = useStore(editor.interaction, (s) => s.wallMode);
   const boundingBoxes = useStore(editor.interaction, (s) => s.boundingBoxes);
   const planView = useStore(editor.interaction, (s) => s.planView);
   return (
@@ -42,22 +40,6 @@ export function ViewControls() {
         }}
       >
         <Sun size={19} />
-      </Button>
-      <Button
-        label={`Walls: ${wallMode === "cutaway" ? "Cut away" : wallMode === "fade" ? "Fade" : "Show"}`}
-        className="round glass glass-button"
-        onClick={() =>
-          editor.interaction.setState({
-            wallMode:
-              wallMode === "cutaway"
-                ? "fade"
-                : wallMode === "fade"
-                  ? "show"
-                  : "cutaway",
-          })
-        }
-      >
-        <PanelsTopLeft size={19} />
       </Button>
       <Button
         label="Bounding boxes"
@@ -132,6 +114,39 @@ export function NavigationControls() {
         >
           <Icon size={16} />
           <span>{text}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Two-state wall toggle: Viewing cuts walls away facing the camera; Realistic keeps every wall solid. */
+export function WallModeToggle() {
+  const mode = useStore(editor.interaction, (s) => s.wallMode);
+  const walk = useStore(editor.interaction, (s) => s.walk);
+  const realistic = mode === "show";
+  return (
+    <div
+      className="wall-mode-toggle glass"
+      role="radiogroup"
+      aria-label="Wall display"
+    >
+      {(
+        [
+          ["cutaway", "Viewing", "Walls facing the camera cut away so you can see in"],
+          ["show", "Realistic", "Every wall, door and window stays solid"],
+        ] as const
+      ).map(([id, text, tip]) => (
+        <button
+          key={id}
+          type="button"
+          role="radio"
+          aria-checked={id === "show" ? realistic : !realistic}
+          disabled={walk}
+          title={walk ? "Walking always shows solid walls" : tip}
+          onClick={() => editor.interaction.setState({ wallMode: id })}
+        >
+          {text}
         </button>
       ))}
     </div>
