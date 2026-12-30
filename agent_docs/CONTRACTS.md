@@ -282,3 +282,9 @@ The planner's unsaved proposal-item port additionally records `matchQuality: "cl
 
 ### Source of truth for shared modules
 `packages/scene-engine`: pure deterministic TS operations, geometry and collision policies, no React/Three/Supabase imports. `apps/web` uses it for immediate preview and interaction commits; `apps/api` uses it for trusted validation and versioned persistence; `apps/worker` uses it for proposal construction. Swift uploads raw RoomPlan data/normalized scan metadata via documented signed APIs; do not reimplement independent scene operation semantics in Swift.
+
+## Addendum (AGE-63, house view; additive)
+- `SceneSpec.appearance.byRoom?: Record<roomId, { wallColor?, trimColor?, floorMaterial? }>`: a composed house view's own finishes per room. Room scenes keep using the top-level fields.
+- `HouseLayout.ceilingHeightM?`: the plan's ceiling height when stated; house views default to 2.7 m.
+- `SceneContext.roomOf?(object) → RoomShell` (scene-engine): when present, bounds, wall, door and support checks use that object's own room instead of `ctx.room`. Absent, behaviour is unchanged.
+- Per-room designs for house views are `designs` rows with `status: "proposed"`, `room_id` = the room, `brief = { kind: "house-room-design", model, designRoomId, version, inputsHash }` and a room-coordinate `scene` whose `id = roomId = designs.id`, `shellId` = the room's shell.

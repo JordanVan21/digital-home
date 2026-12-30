@@ -216,10 +216,14 @@ export const SceneObjectSchema = z.object({
   procedural: ProceduralSchema.optional(),
 });
 /** Additive: per-scene paint and floor finish. Never shell geometry. */
-export const SceneAppearanceSchema = z.object({
+export const RoomAppearanceSchema = z.object({
   wallColor: z.string().optional(),
   trimColor: z.string().optional(),
   floorMaterial: z.string().optional(),
+});
+export const SceneAppearanceSchema = RoomAppearanceSchema.extend({
+  /** Additive: a house view's own finishes per room (room id -> finishes). */
+  byRoom: z.record(UUIDSchema, RoomAppearanceSchema).optional(),
 });
 export const SceneSpecSchema = z
   .object({
@@ -399,6 +403,7 @@ export type Tilt = z.infer<typeof TiltSchema>;
 export type ScanMatch = z.infer<typeof ScanMatchSchema>;
 export type RoomPlanCategory = z.infer<typeof RoomPlanCategorySchema>;
 export type SceneAppearance = z.infer<typeof SceneAppearanceSchema>;
+export type RoomAppearance = z.infer<typeof RoomAppearanceSchema>;
 export type RoomFixture = z.infer<typeof RoomFixtureSchema>;
 export type ScanObject = z.infer<typeof ScanObjectSchema>;
 export type ScanFixture = z.infer<typeof ScanFixtureSchema>;

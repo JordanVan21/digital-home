@@ -82,3 +82,17 @@ describe("additive contract fields from Jordan's sandbox", () => {
     expect(scan.scanObjects).toHaveLength(1);
   });
 });
+
+describe("house view fields (AGE-63)", () => {
+  it("keeps per-room finishes on a house scene's appearance", () => {
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    const scene = SceneSpecSchema.parse({
+      ...fixtureScene,
+      appearance: { byRoom: { [roomId]: { floorMaterial: "tile-hex", wallColor: "#c8d3dc" } } },
+    });
+    expect(scene.appearance?.byRoom?.[roomId]).toEqual({ floorMaterial: "tile-hex", wallColor: "#c8d3dc" });
+    expect(SceneSpecSchema.safeParse({ ...fixtureScene, appearance: { byRoom: { "not-a-uuid": {} } } }).success).toBe(false);
+    // Scenes without it are unchanged.
+    expect(SceneSpecSchema.parse({ ...fixtureScene, appearance: { floorMaterial: "oak" } }).appearance).toEqual({ floorMaterial: "oak" });
+  });
+});

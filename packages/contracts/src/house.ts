@@ -180,6 +180,8 @@ export const HouseLayoutSchema = z
       }),
     ),
     entry: z.object({ roomId: UUIDSchema, openingId: UUIDSchema }).nullable(),
+    /** Additive: the plan's ceiling height when it states one (house views default to 2.7 m). */
+    ceilingHeightM: positive.optional(),
     fixtures: z.array(LayoutItemSchema),
     furniture: z.array(LayoutItemSchema),
     confidence: finite.min(0).max(1),

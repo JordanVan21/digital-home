@@ -48,7 +48,15 @@ export interface SceneContext {
   room: RoomShell;
   assets: Readonly<Record<string, AssetSpec>>;
   roomId?: string;
+  /**
+   * Additive (house views): the room a piece belongs to. Bounds, walls, doors and
+   * supports are then checked against that room instead of `room`.
+   */
+  roomOf?: (o: SceneObject) => RoomShell | undefined;
 }
+/** The shell a piece is checked against: its own room in a house view, else the room. */
+export const roomFor = (ctx: SceneContext, o: SceneObject): RoomShell =>
+  ctx.roomOf?.(o) ?? ctx.room;
 const fail = (
   code: ErrorCode,
   message: string,
@@ -83,6 +91,7 @@ export function validateObject(
       ctx.assets[o.assetId].licenseStatus !== "verified")
   )
     return fail("UNKNOWN_ASSET", "This asset is unavailable.");
+  const room = roomFor(ctx, o);
   const support = o.placement?.support ?? "floor";
   if (supportCycle(scene, o))
     return fail("INVALID_SUPPORT", "Support cannot form a cycle.");
@@ -97,20 +106,20 @@ export function validateObject(
     return fail("INVALID_SUPPORT", "Choose an existing supporting object.");
   if (
     support === "wall" &&
-    !ctx.room.walls.some((w) => w.id === o.placement?.parentId)
+    !room.walls.some((w) => w.id === o.placement?.parentId)
   )
     return fail("INVALID_SUPPORT", "Choose a supporting wall.");
   if (options.allowConflicts) return { ok: true };
   if (
     !o.placement?.float &&
     support === "floor" &&
-    !hasFloorSupport(o, ctx.room, ctx.assets)
+    !hasFloorSupport(o, room, ctx.assets)
   )
     return fail(
       "INVALID_SUPPORT",
       "Accept will settle this piece onto the nearest floor or furniture surface.",
     );
-  if (!o.placement?.float && support === "wall" && !hasWallSupport(ctx.room, o))
+  if (!o.placement?.float && support === "wall" && !hasWallSupport(room, o))
     return fail(
       "INVALID_SUPPORT",
       "Mount the rear face on a solid part of the wall.",
@@ -119,7 +128,7 @@ export function validateObject(
     !o.placement?.float &&
     support === "ceiling" &&
     Math.abs(
-      onCeiling(ctx.room, o).transform.position[1] - o.transform.position[1],
+      onCeiling(room, o).transform.position[1] - o.transform.position[1],
     ) > 0.0001
   )
     return fail(
@@ -133,30 +142,30 @@ export function validateObject(
   }
   if (
     o.transform.position[1] + bottomContactFaces(o, ctx.assets).offsetY <
-      ctx.room.floor.elevationY - 0.0001 ||
-    (ctx.room.ceilingHeightM !== undefined &&
-      topY(o) > ctx.room.floor.elevationY + ctx.room.ceilingHeightM + 1e-5)
+      room.floor.elevationY - 0.0001 ||
+    (room.ceilingHeightM !== undefined &&
+      topY(o) > room.floor.elevationY + room.ceilingHeightM + 1e-5)
   )
     return fail("OUT_OF_BOUNDS", "Keep the piece between floor and ceiling.");
   const rect = footprint(o);
-  if (!insidePolygon(rect, ctx.room.floor.polygonXZ))
+  if (!insidePolygon(rect, room.floor.polygonXZ))
     return fail("OUT_OF_BOUNDS", "Keep the whole object inside the room.");
   if (
     support !== "wall" &&
-    wallFootprints(ctx.room).some((w) => overlaps(rect, w))
+    wallFootprints(room).some((w) => overlaps(rect, w))
   )
     return fail("OUT_OF_BOUNDS", "Leave a little space from the wall.");
   if (
     support !== "wall" &&
     verticalBounds(o).bottom <
-      ctx.room.floor.elevationY +
+      room.floor.elevationY +
         Math.max(
           0,
-          ...ctx.room.openings
+          ...room.openings
             .filter((o) => o.kind === "door")
             .map((o) => o.bottomM + o.heightM),
         ) &&
-    doorClearances(ctx.room).some((d) => overlaps(rect, d))
+    doorClearances(room).some((d) => overlaps(rect, d))
   )
     return fail("BLOCKS_OPENING", "Leave the doorway clear.");
   if (!occupancyRules.underlayCategories.some((c) => c === o.category))
@@ -258,7 +267,7 @@ export function validateOp(
       scene,
       id,
       op.dimensionsM,
-      ctx.room,
+      roomFor(ctx, obj),
       ctx.assets,
     );
     for (const item of resized.objects.filter(
@@ -283,7 +292,9 @@ export function validateOp(
       return fail("INVALID_TRANSFORM", "Scale a snapped group uniformly.", id);
     const moved = moveAssembly(scene, id, op.transform);
     moved.objects = moved.objects.map((o) =>
-      o.id === id ? withContactSupport(moved, o, ctx.room, ctx.assets) : o,
+      o.id === id
+        ? withContactSupport(moved, o, roomFor(ctx, o), ctx.assets)
+        : o,
     );
     for (const o of moved.objects) {
       if (o.id !== id && !descendants.has(o.id)) continue;
@@ -345,14 +356,14 @@ export function applyOp(
       scene,
       op.objectId,
       op.dimensionsM,
-      ctx.room,
+      roomFor(ctx, scene.objects.find((o) => o.id === op.objectId)!),
       ctx.assets,
     ).objects;
   else if (op.type === "move") {
     const moved = moveAssembly(scene, op.objectId, op.transform);
     objects = moved.objects.map((o) =>
       o.id === op.objectId
-        ? withContactSupport(moved, o, ctx.room, ctx.assets)
+        ? withContactSupport(moved, o, roomFor(ctx, o), ctx.assets)
         : o,
     );
   } else

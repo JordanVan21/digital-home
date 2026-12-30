@@ -1,7 +1,8 @@
 import { moveAssembly, supportedDescendants } from "./assembly";
 import { onNearestSurface } from "./support";
 import type { SceneObject, SceneSpec } from "@house/contracts";
-import { validateObject, type SceneContext } from "./operations";
+import { roomFor, validateObject, type SceneContext } from "./operations";
+import { stableStringify } from "./patch";
 
 export type SceneDiff = {
   appearanceChanged: boolean;
@@ -29,13 +30,17 @@ export function diffScenes(accepted: SceneSpec, draft: SceneSpec): SceneDiff {
   const before = new Map(accepted.objects.map((o) => [o.id, o]));
   const after = new Set(draft.objects.map((o) => o.id));
   const diff: SceneDiff = {
-    appearanceChanged: ["wallColor", "trimColor", "floorMaterial"].some(
-      (key) =>
-        accepted.appearance?.[
-          key as keyof NonNullable<SceneSpec["appearance"]>
-        ] !==
-        draft.appearance?.[key as keyof NonNullable<SceneSpec["appearance"]>],
-    ),
+    appearanceChanged:
+      ["wallColor", "trimColor", "floorMaterial"].some(
+        (key) =>
+          accepted.appearance?.[
+            key as "wallColor" | "trimColor" | "floorMaterial"
+          ] !==
+          draft.appearance?.[key as "wallColor" | "trimColor" | "floorMaterial"],
+      ) ||
+      // House views keep each room's finishes under byRoom.
+      stableStringify(accepted.appearance?.byRoom ?? null) !==
+        stableStringify(draft.appearance?.byRoom ?? null),
     untouched: [],
     changed: [],
     added: [],
@@ -129,7 +134,7 @@ export function resolveDraft(
     const fitAt = (candidate: SceneObject): SceneObject[] | null => {
       const supported = candidate.locked
         ? candidate
-        : onNearestSurface(scene, candidate, ctx.room, ctx.assets);
+        : onNearestSurface(scene, candidate, roomFor(ctx, candidate), ctx.assets);
       const moved = moveAssembly(
         { ...draft, objects: members },
         o.id,
