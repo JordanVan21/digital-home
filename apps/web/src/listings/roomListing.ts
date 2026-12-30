@@ -1,4 +1,5 @@
 import { cloudRoomIds, designParents, supabase } from "../state/cloud";
+import { houseViewOf } from "../state/house";
 
 /** What the editor shows beside an apartment that was rebuilt from a saved listing. */
 export type RoomListing = {
@@ -32,7 +33,11 @@ export async function loadRoomListing(
   roomId: string,
 ): Promise<RoomListing | null> {
   // A saved design opens under its own id; the listing hangs off the room it came from.
-  const baseId = designParents.get(roomId) ?? roomId;
+  // A house view's listing is its apartment's: any of its rooms leads there.
+  const baseId =
+    designParents.get(roomId) ??
+    houseViewOf(roomId)?.house.rooms[0]?.roomId ??
+    roomId;
   if (!cloudRoomIds.has(baseId)) return null;
   const room = await supabase
     .from("rooms")

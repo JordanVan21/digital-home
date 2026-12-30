@@ -1,14 +1,23 @@
 import { Suspense, useLayoutEffect, useMemo, useRef } from "react";
 import { Environment } from "@react-three/drei";
+import { useThree } from "@react-three/fiber";
 import type { DirectionalLight } from "three";
 import { useStore } from "zustand";
 import { editor } from "../state/editor";
 import { useLighting } from "../theme";
 import { lightingFrame } from "./lightingFrame";
+import { houseViewOf } from "../state/house";
 /** One shadow-casting sun, a local CC0 HDR, and room-relative shadow bounds. */
 export function Lighting() {
   const shell = useStore(editor.room, (s) => s.room.shell),
     light = useLighting();
+  // A whole apartment is viewed from further away: push the fog back to match.
+  const house = useStore(editor.room, (s) => !!houseViewOf(s.room.roomId));
+  // A narrow (phone) canvas puts the camera further back still.
+  const aspect = useThree((s) => s.size.width / Math.max(1, s.size.height));
+  const reach = house
+    ? lightingFrame(shell, 45).radius * 2.2 * Math.max(1, 1.44 / aspect)
+    : 0;
   const frame = useMemo(
     () => lightingFrame(shell, light.sunElevationDeg),
     [shell, light.sunElevationDeg],
@@ -35,7 +44,11 @@ export function Lighting() {
       <color attach="background" args={[light.backdrop]} />
       <fog
         attach="fog"
-        args={[light.backdrop, 14, light.id === "golden-hour" ? 32 : 45]}
+        args={[
+          light.backdrop,
+          14 + reach,
+          (light.id === "golden-hour" ? 32 : 45) + reach * 1.5,
+        ]}
       />
       <ambientLight intensity={light.ambient} />
       <hemisphereLight

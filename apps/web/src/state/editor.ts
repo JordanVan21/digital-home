@@ -43,6 +43,7 @@ import {
   type SceneRepository,
 } from "./repository";
 import { roomById } from "./rooms";
+import { houseContext } from "./house";
 export type CameraView = "iso" | "top" | "eye" | "selection" | "room" | "photo";
 export type Tool = "select" | "move" | "rotate";
 export type Interaction = {
@@ -153,6 +154,8 @@ export const contextFor = (room: RoomDefinition): SceneContext => ({
   room: room.shell,
   assets: assetById,
   roomId: room.roomId,
+  // House views check each piece against its own room (no-op for single rooms).
+  ...houseContext(room.roomId),
 });
 /** Middle of the floor's bounds, where new pieces start their free-space search. */
 function floorCenter(shell: RoomShell): [number, number] {

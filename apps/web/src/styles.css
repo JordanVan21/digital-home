@@ -1718,3 +1718,78 @@ kbd {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ---------- House view (whole apartment): name and design switch ---------- */
+.house-bar {
+  position: absolute;
+  left: 50%;
+  top: 100px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  padding: 6px 6px 6px 16px;
+  border-radius: 999px;
+  z-index: 4;
+  font-size: 13px;
+}
+.house-bar-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.house-bar-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.segmented {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--glass-inset);
+  flex-shrink: 0;
+}
+.segmented button {
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.segmented button[aria-checked="true"] {
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+}
+.segmented button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.segmented button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.room-list .room-group {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+@media (max-width: 760px) {
+  /* Phones: the side nav and inspector take the top, so the bar sits above the bottom controls. */
+  .house-bar {
+    top: auto;
+    bottom: 84px;
+    left: 12px;
+    right: 12px;
+    transform: none;
+    max-width: none;
+    padding-left: 12px;
+  }
+  .house-bar-label {
+    display: none;
+  }
+}

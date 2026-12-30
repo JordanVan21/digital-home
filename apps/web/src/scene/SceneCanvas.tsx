@@ -15,6 +15,8 @@ import { useStore } from "zustand";
 import { editor } from "../state/editor";
 import { Furniture } from "./Furniture";
 import { Room } from "./Room";
+import { HouseShell } from "./HouseShell";
+import { houseViewOf } from "../state/house";
 import { useLighting } from "../theme";
 
 function Objects() {
@@ -42,22 +44,28 @@ function Objects() {
 }
 function Stage() {
   const light = useLighting();
+  // A house view (AGE-63) draws all its rooms; any other room draws as before.
+  const roomId = useStore(editor.room, (s) => s.room.roomId),
+    house = houseViewOf(roomId);
   return (
     <>
       <LibraryDrop />
       <Lighting />
-      <Room />
+      {house ? <HouseShell view={house} /> : <Room />}
       <Objects />
-      <ContactShadows
-        position={[0, -0.17, 0]}
-        opacity={0.3}
-        scale={12}
-        blur={2.8}
-        far={4}
-        resolution={512}
-        color={light.shadow}
-        frames={Infinity}
-      />
+      {/* A whole apartment is grounded by its slab and the sun's shadow instead. */}
+      {!house && (
+        <ContactShadows
+          position={[0, -0.17, 0]}
+          opacity={0.3}
+          scale={12}
+          blur={2.8}
+          far={4}
+          resolution={512}
+          color={light.shadow}
+          frames={Infinity}
+        />
+      )}
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, -0.19, 0]}

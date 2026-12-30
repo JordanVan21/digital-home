@@ -135,7 +135,9 @@ export function CloudAccount({
     const ids = await loadCloudRooms();
     setOpen(false);
     const editor = await loadEditor();
-    if (ids[0]) await editor.switchRoom(ids[0]);
+    // A rebuilt apartment opens whole (its house view).
+    const { houseViewForRoom } = await import("../state/house");
+    if (ids[0]) await editor.switchRoom(houseViewForRoom(ids[0]) ?? ids[0]);
     editor.notify(
       ids.length
         ? `Loaded ${ids.length} scanned room${ids.length === 1 ? "" : "s"}.`

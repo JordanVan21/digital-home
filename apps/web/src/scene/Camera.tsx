@@ -6,12 +6,17 @@ import { useStore } from "zustand";
 import { insidePoint } from "@house/scene-engine";
 import { editor, type CameraView } from "../state/editor";
 import { cameraPose, roomBounds, selectionBounds } from "./cameraPose";
+import { houseCameraPose } from "./houseCamera";
+import { houseViewOf } from "../state/house";
 export function Camera() {
   const controls = useRef<ComponentRef<typeof CameraControls>>(null),
     keys = useRef(new Set<string>()),
     fast = useRef(false);
   const room = useStore(editor.room, (s) => s.room),
     { camera, size, invalidate } = useThree();
+  // House views frame the whole apartment for the canvas' current shape.
+  const aspect = useRef(size.width / Math.max(1, size.height));
+  aspect.current = size.width / Math.max(1, size.height);
   const direction = useRef(new Vector3()),
     target = useRef(new Vector3()),
     projection = useRef(new Vector3());
@@ -146,10 +151,18 @@ export function Camera() {
         }
         look(room.photoCamera.position, room.photoCamera.target, smooth);
       } else {
-        const pose = cameraPose(
-          room.shell,
-          view === "top" || view === "eye" ? view : "iso",
-        );
+        const house = houseViewOf(room.roomId);
+        const pose =
+          house && view !== "eye"
+            ? houseCameraPose(
+                house.house.shell,
+                view === "top" ? "top" : "iso",
+                aspect.current,
+              )
+            : cameraPose(
+                room.shell,
+                view === "top" || view === "eye" ? view : "iso",
+              );
         look(pose.position, pose.target, smooth);
       }
       invalidate();

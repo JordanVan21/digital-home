@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import {
   Building2,
+  LayoutGrid,
   ScanLine,
   Check,
   ChevronDown,
@@ -21,6 +22,7 @@ import { rooms } from "../state/rooms";
 import { Button } from "./Button";
 import { CloudAccount } from "./CloudAccount";
 import { cloudRoomIds, cloudRoomsVersion, designParents } from "../state/cloud";
+import { houseEntries, houseViewOf, isHouseView } from "../state/house";
 
 export const searchInputId = "global-search";
 
@@ -104,15 +106,40 @@ function RoomSwitcher({ disabled }: { disabled: boolean }) {
         title={current.name}
         onClick={() => setOpen(!open)}
       >
-        <House size={16} />
+        {isHouseView(current.roomId) ? <LayoutGrid size={16} /> : <House size={16} />}
         <span>{current.name}</span>
         <ChevronDown size={15} />
       </button>
       {open && (
         <div className="room-menu room-list glass" role="menu">
+          {/* Rebuilt apartments open whole first (house views, AGE-63). */}
+          {houseEntries().length > 0 && (
+            <>
+              <p className="room-group">Whole homes</p>
+              {houseEntries().map((h) => {
+                const here = houseViewOf(current.roomId)?.houseId === h.houseId;
+                return (
+                  <button
+                    key={h.houseId}
+                    role="menuitemradio"
+                    aria-checked={here}
+                    onClick={() => {
+                      setOpen(false);
+                      if (!here) void editor.switchRoom(h.viewId);
+                    }}
+                  >
+                    <LayoutGrid size={14} />
+                    <span>{h.name}</span>
+                    {here && <Check size={14} className="room-current" />}
+                  </button>
+                );
+              })}
+              <p className="room-group">Rooms</p>
+            </>
+          )}
           {/* Saved designs are listed under the scanned room they came from. */}
           {rooms
-            .filter((r) => !designParents.has(r.roomId))
+            .filter((r) => !designParents.has(r.roomId) && !isHouseView(r.roomId))
             .flatMap((r) => [
               r,
               ...rooms.filter((d) => designParents.get(d.roomId) === r.roomId),

@@ -21,7 +21,15 @@ import {
   pushCloudDesign,
   pushCloudScene,
   settleCloudScene,
+  settleImportedScene,
+  supabase,
 } from "./cloud";
+import {
+  fetchHouseScene,
+  houseContext,
+  isHouseView,
+  pushHouseScene,
+} from "./house";
 export interface SceneRepository {
   load(roomId: string): Promise<SceneSpec>;
   save(scene: SceneSpec, baseRevision: number): Promise<{ revision: number }>;
@@ -153,7 +161,13 @@ export class LocalStorageSceneRepository implements SceneRepository {
     });
   }
   patchContext(roomId: string): SceneContext {
-    return { room: this.room(roomId).shell, assets: assetById, roomId };
+    return {
+      room: this.room(roomId).shell,
+      assets: assetById,
+      roomId,
+      // House views check each piece against its own room (no-op otherwise).
+      ...houseContext(roomId),
+    };
   }
   saveScenePatch(
     roomId: string,
@@ -355,6 +369,16 @@ export class Autosave {
  */
 export class CloudSceneRepository extends LocalStorageSceneRepository {
   async load(roomId: string): Promise<SceneSpec> {
+    // A house view is composed afresh from its rooms each time it opens.
+    if (isHouseView(roomId)) {
+      const fresh = await fetchHouseScene(
+        supabase,
+        roomId,
+        settleImportedScene,
+      ).catch(() => null);
+      if (fresh) this.write(fresh);
+      return super.load(roomId);
+    }
     // A saved design's definition holds the copy loaded from Supabase; adopt it
     // when it is newer than this browser's copy (e.g. the design was updated).
     const design = designParents.has(roomId) ? roomById(roomId) : undefined;
@@ -378,7 +402,31 @@ export class CloudSceneRepository extends LocalStorageSceneRepository {
     }
     return super.load(roomId);
   }
+  /**
+   * House views save to their rooms first and to this device after, so a failed
+   * room save is retried with the same base revision.
+   */
+  private async saveHouse(next: SceneSpec, baseRevision: number) {
+    const before = await super.load(next.roomId);
+    if (before.revision !== baseRevision)
+      throw new RepositoryError(
+        "CONFLICT",
+        "This home changed in another tab. Reload to see the saved home.",
+      );
+    const scene = { ...next, revision: baseRevision + 1 };
+    try {
+      await pushHouseScene(supabase, scene);
+    } catch (error) {
+      throw new RepositoryError(
+        "STORAGE_UNAVAILABLE",
+        error instanceof Error ? error.message : "Could not save this home.",
+      );
+    }
+    this.write(scene);
+    return { revision: scene.revision };
+  }
   async save(scene: SceneSpec, baseRevision: number) {
+    if (isHouseView(scene.roomId)) return this.saveHouse(scene, baseRevision);
     const result = await super.save(scene, baseRevision);
     this.push(scene.roomId);
     return result;
@@ -389,6 +437,16 @@ export class CloudSceneRepository extends LocalStorageSceneRepository {
     idempotencyKey: string,
     operations: SceneOp[],
   ) {
+    if (isHouseView(roomId)) {
+      let next = await super.load(roomId);
+      const ctx = this.patchContext(roomId);
+      for (const op of operations.map((o) => SceneOpSchema.parse(o))) {
+        const r = applyOp(next, op, ctx, { allowConflicts: true });
+        if (!r.ok) throw new RepositoryError("CORRUPT_DATA", r.error.message);
+        next = r.scene;
+      }
+      return this.saveHouse(next, baseRevision);
+    }
     const result = await super.saveScenePatch(
       roomId,
       baseRevision,

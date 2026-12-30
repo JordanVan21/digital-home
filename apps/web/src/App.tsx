@@ -15,11 +15,15 @@ import { useLighting } from "./theme";
 import { usePanelTheme } from "./uiTheme";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { RoomListingPanel } from "./components/ListingPanel";
+import { HouseBar } from "./components/HouseBar";
+import { houseViewInsteadOf, viewFromSearch } from "./state/house";
 import { AssetBrowser } from "./components/AssetBrowser";
 import { Button } from "./components/Button";
 import { initialRoom, rememberRoom } from "./state/lastRoom";
+import { roomById } from "./state/rooms";
 import {
   cloudRoomIds,
+  cloudRoomsVersion,
   droppedPieces,
   watchCloudRoom,
   watchNewCloudRooms,
@@ -89,8 +93,35 @@ export default function App() {
   const ready = useStore(editor.scene, (s) => s.ready),
     error = useStore(editor.save, (s) => s.error);
   useEffect(() => {
-    void editor.load(initialRoom(window.location.search));
-    return editor.room.subscribe((s) => rememberRoom(s.room.roomId));
+    // ?house= opens an apartment whole; an old whole-apartment room opens its house view.
+    const search = window.location.search;
+    const explicit = new URLSearchParams(search).has("room");
+    const wanted = () => {
+      const first = initialRoom(search);
+      return (
+        viewFromSearch(search) ??
+        (first && !explicit ? houseViewInsteadOf(first) : undefined) ??
+        first
+      );
+    };
+    const id = wanted();
+    void editor.load(id);
+    // On a slow connection the rooms arrive after the first render: open the wanted one then.
+    const late =
+      id && roomById(id)
+        ? () => {}
+        : cloudRoomsVersion.subscribe(() => {
+            const next = wanted();
+            if (next && roomById(next) && editor.room.getState().room.roomId !== next) {
+              late();
+              void editor.switchRoom(next);
+            }
+          });
+    const remember = editor.room.subscribe((s) => rememberRoom(s.room.roomId));
+    return () => {
+      late();
+      remember();
+    };
   }, []);
   useLiveCloudRoom();
   useEffect(
@@ -117,6 +148,7 @@ export default function App() {
       )}
       <InspectorPanel />
       <RoomListingPanel />
+      <HouseBar />
       <SuggestionsBar />
       {toast && (
         <div className="toast glass" role="status">

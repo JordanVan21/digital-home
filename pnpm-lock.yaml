@@ -133,6 +133,9 @@ importers:
       '@house/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@house/reconstruct':
+        specifier: workspace:*
+        version: link:../../packages/reconstruct
       '@house/scene-engine':
         specifier: workspace:*
         version: link:../../packages/scene-engine

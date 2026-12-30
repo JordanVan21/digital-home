@@ -243,7 +243,7 @@ function RoomWall({
     </group>
   );
 }
-function TexturedFloor({
+export function TexturedFloor({
   geometry,
   y,
   finish,

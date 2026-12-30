@@ -18,6 +18,7 @@ import {
 } from "@house/scene-engine";
 import { rooms } from "./rooms";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "./cloudConfig";
+import { clearHouses, loadCloudHouses } from "./house";
 
 /**
  * Supabase link: the shared asset library, the signed-in user's scanned rooms
@@ -89,6 +90,15 @@ export async function loadCloudRooms(): Promise<string[]> {
     ids.push(row.id);
   }
   await loadCloudDesigns();
+  // Rebuilt apartments also open whole, as house views (AGE-63).
+  await loadCloudHouses(supabase, {
+    shellOf: (id) => cloudShells.get(id),
+    sceneOf: (id) => rooms.find((r) => r.roomId === id)?.createScene(),
+    settle: settleImportedScene,
+  }).catch((e) => {
+    console.error("Could not load whole homes", e);
+    return [];
+  });
   cloudRoomsVersion.setState((s) => ({ version: s.version + 1 }));
   return ids;
 }
@@ -308,6 +318,7 @@ export async function signOutCloud() {
     if (index >= 0) rooms.splice(index, 1);
   }
   designParents.clear();
+  clearHouses();
   cloudRoomsVersion.setState((s) => ({ version: s.version + 1 }));
 }
 
