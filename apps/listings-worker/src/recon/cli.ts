@@ -8,6 +8,8 @@
 //   pnpm recon compare [--dry-run] [--rescore] [--only <id,...>] [--models claude,codex]
 //                                  structure pass, Claude vs Codex, scored against truth.json (Task 3);
 //                                  cached per plan/model/prompt version, so a rerun resumes
+//   pnpm recon build [<unitId|planId> ...] [--all] [--model claude|codex] [--user <email>] [--dry-run] [--delete]
+//                                  houses + rooms for the editor from the cached readings (Task 4)
 // Needs the Mac on AC power (Chrome runs are long). Read-only browsing only.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -64,7 +66,10 @@ Then close your tab and reply with one line per URL saying whether the page load
 } else if (cmd === "compare") {
   const { runCompareCli } = await import("./compare");
   process.exit(await runCompareCli(rest));
+} else if (cmd === "build") {
+  const { runBuildCli } = await import("./build");
+  process.exit(await runBuildCli(rest));
 } else {
-  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep | pnpm recon compare");
+  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep | pnpm recon compare | pnpm recon build");
   process.exit(2);
 }

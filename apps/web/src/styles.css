@@ -299,6 +299,9 @@ kbd {
   left: 0;
   right: auto;
   width: 300px;
+  /* Many rooms (built apartments add one per room): scroll inside the menu. */
+  max-height: calc(100vh - 140px);
+  overflow-y: auto;
 }
 .room-list .room-current {
   margin-left: auto;

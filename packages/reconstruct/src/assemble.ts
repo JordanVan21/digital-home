@@ -39,7 +39,14 @@ export type BuildHints = {
   carveNested?: boolean;
 };
 export type BuildResult =
-  | { ok: true; layout: HouseLayout; shells: RoomShell[]; warnings: string[] }
+  | {
+      ok: true;
+      layout: HouseLayout;
+      shells: RoomShell[];
+      warnings: string[];
+      /** Each room's traced (wall-centreline) outline in house metres, by plan room id. */
+      outlinesXZ: Record<string, [number, number][]>;
+    }
   | { ok: false; reason: string };
 
 /** Listed area and traced area may differ by this much before a warning. */
@@ -340,7 +347,10 @@ export function buildHouse(plan: PlanIR, hints: BuildHints = {}): BuildResult {
   };
   const check = HouseLayoutSchema.safeParse(layout);
   if (!check.success) return { ok: false, reason: `Layout failed validation: ${check.error.issues[0].message}` };
-  return { ok: true, layout, shells, warnings };
+  const outlinesXZ = Object.fromEntries(
+    ir.rooms.map((r) => [r.id, polyPx.get(r.id)!.map((p) => toHouse(p)).map(([x, z]) => [round(x), round(z)] as [number, number])]),
+  );
+  return { ok: true, layout, shells, warnings, outlinesXZ };
 }
 
 /**

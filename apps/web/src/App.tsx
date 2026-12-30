@@ -16,7 +16,7 @@ import { usePanelTheme } from "./uiTheme";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { AssetBrowser } from "./components/AssetBrowser";
 import { Button } from "./components/Button";
-import { readLastRoom, rememberRoom } from "./state/lastRoom";
+import { initialRoom, rememberRoom } from "./state/lastRoom";
 import {
   cloudRoomIds,
   droppedPieces,
@@ -88,7 +88,7 @@ export default function App() {
   const ready = useStore(editor.scene, (s) => s.ready),
     error = useStore(editor.save, (s) => s.error);
   useEffect(() => {
-    void editor.load(readLastRoom());
+    void editor.load(initialRoom(window.location.search));
     return editor.room.subscribe((s) => rememberRoom(s.room.roomId));
   }, []);
   useLiveCloudRoom();

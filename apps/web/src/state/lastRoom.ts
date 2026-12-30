@@ -14,3 +14,7 @@ export function rememberRoom(roomId: string) {
     // Storage may be unavailable; the default room opens instead.
   }
 }
+/** The room to open first: `?room=<roomId>` (a link to one room), else the last one opened here. */
+export function initialRoom(search: string): string | undefined {
+  return new URLSearchParams(search).get("room") || readLastRoom();
+}
