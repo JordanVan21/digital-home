@@ -12,6 +12,10 @@ export default defineConfig({
         replacement: file("./packages/listings/src/index.ts"),
       },
       {
+        find: "@house/reconstruct",
+        replacement: file("./packages/reconstruct/src/index.ts"),
+      },
+      {
         find: "@house/scene-engine",
         replacement: file("./packages/scene-engine/src/index.ts"),
       },
@@ -37,7 +41,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ["packages/{aesthetic-planner,contracts,scene-engine,listings}/**/*.test.ts", "apps/**/*.test.{ts,tsx}", "supabase/functions/**/*.test.ts"],
+    include: ["packages/{aesthetic-planner,contracts,scene-engine,listings,reconstruct}/**/*.test.ts", "apps/**/*.test.{ts,tsx}", "supabase/functions/**/*.test.ts"],
     environment: "node",
     restoreMocks: true,
     server: {

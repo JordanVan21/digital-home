@@ -8,6 +8,7 @@
     "packages/aesthetic-planner/src",
     "packages/contracts/src",
     "packages/listings/src",
+    "packages/reconstruct/src",
     "packages/scene-engine/src",
     "supabase/functions/places/lib.ts",
     "supabase/functions/places/lib.test.ts",
