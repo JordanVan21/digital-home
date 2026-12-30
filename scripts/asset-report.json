@@ -938,49 +938,49 @@
   {
     "file": "furnimesh-refrigerator-top-freezer.glb",
     "beforeTriangles": 289245,
-    "triangles": 26999,
+    "triangles": 9121,
     "dimensionsM": [
-      0.73602,
+      0.73624,
       1.78,
-      0.70125
+      0.69995
     ],
-    "bytes": 508572,
+    "bytes": 335284,
     "textureBytes": 242456
   },
   {
     "file": "furnimesh-toilet-one-piece.glb",
     "beforeTriangles": 293476,
-    "triangles": 26997,
+    "triangles": 15369,
     "dimensionsM": [
-      0.44088,
+      0.4407,
       0.74,
-      0.71841
+      0.71507
     ],
-    "bytes": 439536,
+    "bytes": 310192,
     "textureBytes": 110238
   },
   {
     "file": "furnimesh-bathtub-rectangular.glb",
     "beforeTriangles": 299527,
-    "triangles": 26998,
+    "triangles": 9000,
     "dimensionsM": [
       1.52,
-      0.58565,
+      0.58491,
       0.77459
     ],
-    "bytes": 257308,
+    "bytes": 120312,
     "textureBytes": 30246
   },
   {
     "file": "furnimesh-vanity-oak-stone.glb",
     "beforeTriangles": 288536,
-    "triangles": 27000,
+    "triangles": 8998,
     "dimensionsM": [
-      1.14829,
-      0.87999,
-      0.50131
+      1.14805,
+      0.88009,
+      0.50134
     ],
-    "bytes": 460876,
+    "bytes": 327272,
     "textureBytes": 221872
   },
   {

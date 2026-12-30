@@ -17,7 +17,8 @@
       "m": 1.78
     },
     "yaw": 0,
-    "price": 99900
+    "price": 99900,
+    "triangles": 9000
   },
   {
     "slug": "furnimesh-toilet-one-piece",
@@ -37,7 +38,9 @@
       "m": 0.74
     },
     "yaw": -1.5708,
-    "price": 32900
+    "price": 32900,
+    "triangles": 9000,
+    "error": 0.03
   },
   {
     "slug": "furnimesh-bathtub-rectangular",
@@ -57,7 +60,8 @@
       "m": 1.52
     },
     "yaw": 0,
-    "price": 89900
+    "price": 89900,
+    "triangles": 9000
   },
   {
     "slug": "furnimesh-vanity-oak-stone",
@@ -78,7 +82,8 @@
       "m": 0.88
     },
     "yaw": 0,
-    "price": 74900
+    "price": 74900,
+    "triangles": 9000
   },
   {
     "slug": "kenney-shower-stall",

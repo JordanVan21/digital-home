@@ -1,7 +1,8 @@
 /**
  * Kitchen and bath fixture models (append-only): FurniMesh (free commercial use, no
  * attribution) and Kenney's Furniture Kit (CC0), processed exactly like the other
- * importers: simplify toward 27k triangles, 1K webp textures, +Y up, front +Z (a per-model
+ * importers: simplify toward 27k triangles (fixtures set a lower `triangles` target: there
+ * are several in every apartment and their shapes are simple), 1K webp textures, +Y up, front +Z (a per-model
  * yaw), uniform scale to a real size on one axis, bottom-centred origin, meshopt. Writes
  * the GLBs, catalog entries with measured dimensions, the asset report, provenance and a
  * "Kitchen and bath fixtures" section in LICENSES.md. Thumbnails: run
@@ -130,7 +131,7 @@ for (const source of sources) {
   await doc.transform(dedup(), flatten(), weld());
   const beforeTriangles = triangles(doc);
   await doc.transform(
-    simplify({ simplifier: MeshoptSimplifier, ratio: Math.min(1, 27000 / Math.max(beforeTriangles, 1)), error: 0.01 }),
+    simplify({ simplifier: MeshoptSimplifier, ratio: Math.min(1, (source.triangles ?? 27000) / Math.max(beforeTriangles, 1)), error: source.error ?? 0.01 }),
     prune(),
     textureCompress({ encoder: sharp, resize: [1024, 1024], targetFormat: "webp", quality: 86 }),
   );

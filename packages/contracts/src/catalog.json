@@ -5213,9 +5213,9 @@
       "stainless steel"
     ],
     "dimensionsM": [
-      0.73602,
+      0.73624,
       1.78,
-      0.70125
+      0.69995
     ],
     "glbStorageKey": "/models/furnimesh-refrigerator-top-freezer.glb",
     "thumbnailStorageKey": "/thumbnails/furnimesh-refrigerator-top-freezer.webp",
@@ -5227,9 +5227,9 @@
       "currency": "USD",
       "minor": 99900
     },
-    "triangleCount": 26999,
+    "triangleCount": 9121,
     "textureBytes": 242456,
-    "contentHash": "3180f87faa95058e3f9daafeb3653830521add15399ba1826af4941d8e7e5257",
+    "contentHash": "f339b7f68faaede0308fce60b14ed8dde47e3d99a4dc6c3f515e45796a2ac9b1",
     "searchableDescription": "Top-freezer refrigerator, refrigerator, kitchen and bath fixture, FurniMesh model",
     "mount": "floor"
   },
@@ -5253,9 +5253,9 @@
       "ceramic"
     ],
     "dimensionsM": [
-      0.44088,
+      0.4407,
       0.74,
-      0.71841
+      0.71507
     ],
     "glbStorageKey": "/models/furnimesh-toilet-one-piece.glb",
     "thumbnailStorageKey": "/thumbnails/furnimesh-toilet-one-piece.webp",
@@ -5267,9 +5267,9 @@
       "currency": "USD",
       "minor": 32900
     },
-    "triangleCount": 26997,
+    "triangleCount": 15369,
     "textureBytes": 110238,
-    "contentHash": "15a8a322b54ff957d05fcc9cef0c0620665b3843a19c512315bc26a7f20c8fe8",
+    "contentHash": "1432fa0fd8c0c27e1a6a76920bc5b4cbaad47cdd2f05567d8189d988f387d58e",
     "searchableDescription": "One-piece toilet, toilet, kitchen and bath fixture, FurniMesh model",
     "mount": "floor"
   },
@@ -5294,7 +5294,7 @@
     ],
     "dimensionsM": [
       1.52,
-      0.58565,
+      0.58491,
       0.77459
     ],
     "glbStorageKey": "/models/furnimesh-bathtub-rectangular.glb",
@@ -5307,9 +5307,9 @@
       "currency": "USD",
       "minor": 89900
     },
-    "triangleCount": 26998,
+    "triangleCount": 9000,
     "textureBytes": 30246,
-    "contentHash": "4c8f5f73eb1d6bc83dbaaf5ad1a55651091d42c23f4d52b354af5a7bc99b8fa5",
+    "contentHash": "95d34a06332db5a0f5e5b5698587756a55d4876d2b9a7ad0d48b59bbd9fe6dac",
     "searchableDescription": "Rectangular bathtub, bathtub, kitchen and bath fixture, FurniMesh model",
     "mount": "floor"
   },
@@ -5334,9 +5334,9 @@
       "stone"
     ],
     "dimensionsM": [
-      1.14829,
-      0.87999,
-      0.50131
+      1.14805,
+      0.88009,
+      0.50134
     ],
     "glbStorageKey": "/models/furnimesh-vanity-oak-stone.glb",
     "thumbnailStorageKey": "/thumbnails/furnimesh-vanity-oak-stone.webp",
@@ -5348,9 +5348,9 @@
       "currency": "USD",
       "minor": 74900
     },
-    "triangleCount": 27000,
+    "triangleCount": 8998,
     "textureBytes": 221872,
-    "contentHash": "521ae57a223a12265d64aff415d79e24900dfd94efa18ee3a305365181459235",
+    "contentHash": "035fe950261db0b45f4e288b2bd79f79f529d71a738dba043e68ca937e240cc0",
     "searchableDescription": "Bathroom vanity with sink, vanity, kitchen and bath fixture, FurniMesh model",
     "mount": "floor"
   },

@@ -9,11 +9,11 @@
     "licence": "License & commercial use: all 3D models in this library are free for commercial use without attribution.",
     "downloadDate": "2026-12-30",
     "rawSha256": "f164d154a5885ad495847f5cd9e71dc1f843014774a93683e0ec99a42f1388a5",
-    "normalizedSha256": "3180f87faa95058e3f9daafeb3653830521add15399ba1826af4941d8e7e5257",
+    "normalizedSha256": "f339b7f68faaede0308fce60b14ed8dde47e3d99a4dc6c3f515e45796a2ac9b1",
     "dimensionsM": [
-      0.73602,
+      0.73624,
       1.78,
-      0.70125
+      0.69995
     ],
     "priceNote": "Curated physical-item estimate in USD cents, not a source or retailer quotation."
   },
@@ -27,11 +27,11 @@
     "licence": "License & commercial use: all 3D models in this library are free for commercial use without attribution.",
     "downloadDate": "2026-12-30",
     "rawSha256": "c7800a6c5a144f80a7ff5279795637bce43cb5ab4e0dac1d2ac8b59c09db4cf6",
-    "normalizedSha256": "15a8a322b54ff957d05fcc9cef0c0620665b3843a19c512315bc26a7f20c8fe8",
+    "normalizedSha256": "1432fa0fd8c0c27e1a6a76920bc5b4cbaad47cdd2f05567d8189d988f387d58e",
     "dimensionsM": [
-      0.44088,
+      0.4407,
       0.74,
-      0.71841
+      0.71507
     ],
     "priceNote": "Curated physical-item estimate in USD cents, not a source or retailer quotation."
   },
@@ -45,10 +45,10 @@
     "licence": "License & commercial use: all 3D models in this library are free for commercial use without attribution.",
     "downloadDate": "2026-12-30",
     "rawSha256": "f01735fe2abf67c467dca86d6a11f74112824ce2e8ed5e58b3b92c3142fb7cc2",
-    "normalizedSha256": "4c8f5f73eb1d6bc83dbaaf5ad1a55651091d42c23f4d52b354af5a7bc99b8fa5",
+    "normalizedSha256": "95d34a06332db5a0f5e5b5698587756a55d4876d2b9a7ad0d48b59bbd9fe6dac",
     "dimensionsM": [
       1.52,
-      0.58565,
+      0.58491,
       0.77459
     ],
     "priceNote": "Curated physical-item estimate in USD cents, not a source or retailer quotation."
@@ -63,11 +63,11 @@
     "licence": "License & commercial use: all 3D models in this library are free for commercial use without attribution.",
     "downloadDate": "2026-12-30",
     "rawSha256": "c81313b012dd2bbe9e2bb9e090d768cf3deb6f38ff110b8ce5408d488596ed8b",
-    "normalizedSha256": "521ae57a223a12265d64aff415d79e24900dfd94efa18ee3a305365181459235",
+    "normalizedSha256": "035fe950261db0b45f4e288b2bd79f79f529d71a738dba043e68ca937e240cc0",
     "dimensionsM": [
-      1.14829,
-      0.87999,
-      0.50131
+      1.14805,
+      0.88009,
+      0.50134
     ],
     "priceNote": "Curated physical-item estimate in USD cents, not a source or retailer quotation."
   },

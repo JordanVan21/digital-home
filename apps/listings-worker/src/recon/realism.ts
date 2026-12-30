@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HouseLayout, PlanRoomType, RoomShell, SceneSpec } from "@house/contracts";
+import { assetById, type HouseLayout, type PlanRoomType, type RoomShell, type SceneSpec } from "@house/contracts";
 import { stableUuid } from "@house/reconstruct";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import sharp from "sharp";
@@ -25,7 +25,7 @@ import { houseName, type RoomRow } from "./build";
 import { CACHE_DIR } from "./chromeRun";
 import { TruthSchema, type ModelName, type TruthPlan } from "./compare";
 import { CLAUDE_STRUCTURE_MODEL, CODEX_STRUCTURE_MODEL, dropNulls, extractJson, runClaude, runCodex, type CallUsage, type ModelRun } from "./models";
-import { fitFixtures } from "./fixtures";
+import { FIXTURE_ASSETS, fitFixtures } from "./fixtures";
 import { designRooms, finishAppearance, furnish, roomFinishes, slidingDoors, type Dropped, type Placed } from "./place";
 import { REALISM_PROMPT_VERSION, realismPrompt } from "./realismPrompt";
 
@@ -280,7 +280,8 @@ export function designRoom(
   const { whole, layout, shells, model, realism } = input;
   const id = stableUuid(whole.id, "design", model);
   const hash = createHash("sha256")
-    .update(JSON.stringify({ v: DESIGN_VERSION, p: input.promptVersion, model, shell: whole.shell, objects: whole.scene.objects, realism }))
+    // The fixture models' files too: re-importing one re-fits the fixtures that use it.
+    .update(JSON.stringify({ v: DESIGN_VERSION, p: input.promptVersion, model, shell: whole.shell, objects: whole.scene.objects, realism, fixtures: Object.values(FIXTURE_ASSETS).map((a) => assetById[a]?.contentHash) }))
     .digest("hex");
   const rooms = designRooms(layout, shells);
   const shell: RoomShell = slidingDoors({ ...whole.shell, id });
