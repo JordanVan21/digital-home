@@ -17,3 +17,4 @@ export {
 export * from "./listings";
 export * from "./embedding";
 export * from "./house";
+export * from "./finishes";

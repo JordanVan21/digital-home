@@ -18,3 +18,4 @@ export * from "./resize";
 
 export { topContactFaces } from "./contactFaces";
 export * from "./patch";
+export * from "./cabinetry";

@@ -157,6 +157,37 @@ export const TiltSchema = z.object({
   x: z.number().int().min(0).max(3),
   z: z.number().int().min(0).max(3),
 });
+const hex6 = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+/** One base unit of a generated cabinet run, left to right along the run's front. */
+export const CabinetModuleSchema = z.object({
+  type: z.enum(["doors", "drawers", "sink", "dishwasher", "filler"]),
+  widthM: positive,
+  /** A wall cabinet above this unit (kitchen runs against a wall, not under a window). */
+  upper: z.boolean().optional(),
+});
+/**
+ * Additive: generated cabinetry (kitchen counter runs, islands, bath vanities) that the
+ * editor draws procedurally instead of loading a model: base cabinets with door and
+ * drawer fronts and a toe kick, a countertop with a slight front overhang, optional wall
+ * cabinets and a backsplash. Module widths are nominal; the renderer fits them to the
+ * object's width. Fronts face local +Z like every catalog model.
+ */
+export const CabinetRunSchema = z.object({
+  kind: z.literal("cabinetRun"),
+  use: z.enum(["kitchen", "island", "vanity"]),
+  style: z.enum(["slab", "shaker"]),
+  cabinetColor: hex6,
+  counter: z.object({
+    finish: z.enum(["quartz", "granite", "butcherBlock"]),
+    colorHex: hex6,
+  }),
+  backsplash: z.object({
+    kind: z.enum(["none", "tile"]),
+    colorHex: hex6.optional(),
+  }),
+  modules: z.array(CabinetModuleSchema).min(1),
+});
+export const ProceduralSchema = z.discriminatedUnion("kind", [CabinetRunSchema]);
 export const SceneObjectSchema = z.object({
   id: UUIDSchema,
   assetId: UUIDSchema.nullable(),
@@ -181,6 +212,8 @@ export const SceneObjectSchema = z.object({
   groupId: UUIDSchema.optional(),
   lightOn: z.boolean().optional(),
   scanMatch: ScanMatchSchema.optional(),
+  /** Additive: drawn by a procedural renderer when the object has no catalog model. */
+  procedural: ProceduralSchema.optional(),
 });
 /** Additive: per-scene paint and floor finish. Never shell geometry. */
 export const SceneAppearanceSchema = z.object({
@@ -357,6 +390,8 @@ export type Wall = z.infer<typeof WallSchema>;
 export type Opening = z.infer<typeof OpeningSchema>;
 export type RoomShell = z.infer<typeof RoomShellSchema>;
 export type SceneObject = z.infer<typeof SceneObjectSchema>;
+export type CabinetRun = z.infer<typeof CabinetRunSchema>;
+export type CabinetModule = z.infer<typeof CabinetModuleSchema>;
 export type SceneSpec = z.infer<typeof SceneSpecSchema>;
 export type AssetSpec = z.infer<typeof AssetSpecSchema>;
 export type SceneOp = z.infer<typeof SceneOpSchema>;

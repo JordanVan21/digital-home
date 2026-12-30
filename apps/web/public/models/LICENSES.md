@@ -79,6 +79,19 @@ Imported from `origin/feature/3d-sandblox-jordan` (commit `c27fed7`) by `scripts
 | rug-jute-large.glb | Generated in-repo | House project (self-authored, CC0) | CC0-1.0 |
 | pendant-modern.glb | [Model page](https://polyhaven.com/a/modern_ceiling_lamp_01) | modern_ceiling_lamp_01 by James Ray Cock — Poly Haven (CC0) | CC0-1.0 |
 
+## Kitchen and bath fixtures
+
+Fixture models for rebuilt apartments (fridge, toilet, tub, vanity, shower, washer/dryer). FurniMesh models: the public library states that all models are free for commercial use without attribution (checked at download). Kenney Furniture Kit: CC0-1.0 (the kit's License.txt and page, checked at download). Processed like the models above: simplified, 1K webp textures, bottom-centred, meshopt; scaled uniformly to a real size on one axis. Thumbnails are rendered from the models. Provenance with source checksums: `scripts/fixture-asset-provenance.json`.
+
+| File | Source | Author | License | Downloaded |
+|---|---|---|---|---|
+| furnimesh-refrigerator-top-freezer.glb | [Model page](https://furnimesh.com/library/appliances/refrigerator/a-modern-twodoor-topfreezer-refrigerator-manufactured-by-41i0o7/) | FurniMesh / UAB FURNISYSTEMS | Free commercial use, no attribution required | 2026-12-30 |
+| furnimesh-toilet-one-piece.glb | [Model page](https://furnimesh.com/library/bathroom/toilet/a-modern-onepiece-toilet-with-a-sleek-zh5s08/) | FurniMesh / UAB FURNISYSTEMS | Free commercial use, no attribution required | 2026-12-30 |
+| furnimesh-bathtub-rectangular.glb | [Model page](https://furnimesh.com/library/bathroom/bathtub/a-pristine-white-freestanding-bathtub-with-a-yiwykn/) | FurniMesh / UAB FURNISYSTEMS | Free commercial use, no attribution required | 2026-12-30 |
+| furnimesh-vanity-oak-stone.glb | [Model page](https://furnimesh.com/library/bathroom/vanity/a-contemporary-bathroom-vanity-unit-featuring-a-uzbyx4/) | FurniMesh / UAB FURNISYSTEMS | Free commercial use, no attribution required | 2026-12-30 |
+| kenney-shower-stall.glb | [Model page](https://kenney.nl/assets/furniture-kit) | Kenney (www.kenney.nl) | CC0-1.0 | 2026-12-30 |
+| kenney-washer-dryer-stacked.glb | [Model page](https://kenney.nl/assets/furniture-kit) | Kenney (www.kenney.nl) | CC0-1.0 | 2026-12-30 |
+
 ## Poly Haven (batch import)
 
 Same processing and CC0-1.0 terms as the Poly Haven section.

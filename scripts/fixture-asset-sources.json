@@ -1,0 +1,126 @@
+[
+  {
+    "slug": "furnimesh-refrigerator-top-freezer",
+    "catalogId": "00000000-0000-4000-8000-000000003101",
+    "provider": "furnimesh",
+    "page": "https://furnimesh.com/library/appliances/refrigerator/a-modern-twodoor-topfreezer-refrigerator-manufactured-by-41i0o7/",
+    "category": "refrigerator",
+    "title": "Top-freezer refrigerator",
+    "styles": [
+      "modern"
+    ],
+    "materials": [
+      "stainless steel"
+    ],
+    "fit": {
+      "axis": "y",
+      "m": 1.78
+    },
+    "yaw": 0,
+    "price": 99900
+  },
+  {
+    "slug": "furnimesh-toilet-one-piece",
+    "catalogId": "00000000-0000-4000-8000-000000003102",
+    "provider": "furnimesh",
+    "page": "https://furnimesh.com/library/bathroom/toilet/a-modern-onepiece-toilet-with-a-sleek-zh5s08/",
+    "category": "toilet",
+    "title": "One-piece toilet",
+    "styles": [
+      "modern"
+    ],
+    "materials": [
+      "ceramic"
+    ],
+    "fit": {
+      "axis": "y",
+      "m": 0.74
+    },
+    "yaw": -1.5708,
+    "price": 32900
+  },
+  {
+    "slug": "furnimesh-bathtub-rectangular",
+    "catalogId": "00000000-0000-4000-8000-000000003103",
+    "provider": "furnimesh",
+    "page": "https://furnimesh.com/library/bathroom/bathtub/a-pristine-white-freestanding-bathtub-with-a-yiwykn/",
+    "category": "bathtub",
+    "title": "Rectangular bathtub",
+    "styles": [
+      "modern"
+    ],
+    "materials": [
+      "acrylic"
+    ],
+    "fit": {
+      "axis": "long",
+      "m": 1.52
+    },
+    "yaw": 0,
+    "price": 89900
+  },
+  {
+    "slug": "furnimesh-vanity-oak-stone",
+    "catalogId": "00000000-0000-4000-8000-000000003104",
+    "provider": "furnimesh",
+    "page": "https://furnimesh.com/library/bathroom/vanity/a-contemporary-bathroom-vanity-unit-featuring-a-uzbyx4/",
+    "category": "vanity",
+    "title": "Bathroom vanity with sink",
+    "styles": [
+      "contemporary"
+    ],
+    "materials": [
+      "wood",
+      "stone"
+    ],
+    "fit": {
+      "axis": "y",
+      "m": 0.88
+    },
+    "yaw": 0,
+    "price": 74900
+  },
+  {
+    "slug": "kenney-shower-stall",
+    "catalogId": "00000000-0000-4000-8000-000000003105",
+    "provider": "kenney",
+    "kit": "furniture-kit",
+    "member": "Models/GLTF format/shower.glb",
+    "category": "shower",
+    "title": "Shower stall",
+    "styles": [
+      "simple"
+    ],
+    "materials": [
+      "glass",
+      "ceramic"
+    ],
+    "fit": {
+      "axis": "y",
+      "m": 2
+    },
+    "yaw": 0,
+    "price": 59900
+  },
+  {
+    "slug": "kenney-washer-dryer-stacked",
+    "catalogId": "00000000-0000-4000-8000-000000003106",
+    "provider": "kenney",
+    "kit": "furniture-kit",
+    "member": "Models/GLTF format/washerDryerStacked.glb",
+    "category": "washer-dryer",
+    "title": "Stacked washer and dryer",
+    "styles": [
+      "simple"
+    ],
+    "materials": [
+      "metal"
+    ],
+    "fit": {
+      "axis": "y",
+      "m": 1.85
+    },
+    "yaw": 0,
+    "price": 179900
+  }
+]

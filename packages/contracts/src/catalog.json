@@ -43,7 +43,7 @@
     "schemaVersion": 1,
     "id": "00000000-0000-4000-8000-000000001001",
     "category": "armchair",
-    "title": "Boucl\u00e9 lounge chair",
+    "title": "Bouclé lounge chair",
     "tags": [
       "warm",
       "minimal",
@@ -77,7 +77,7 @@
     "triangleCount": 78412,
     "textureBytes": 219440,
     "contentHash": "b42aaae02a968dc0b9efb94e1b441688e8f0a459d04cee831fd51247e9b5c464",
-    "searchableDescription": "Boucl\u00e9 lounge chair in a warm minimal living room"
+    "searchableDescription": "Bouclé lounge chair in a warm minimal living room"
   },
   {
     "schemaVersion": 1,
@@ -651,7 +651,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/Sofa_01",
     "licenseStatus": "verified",
-    "attribution": "Sofa_01 by Kirill Sannikov \u2014 Poly Haven (CC0)",
+    "attribution": "Sofa_01 by Kirill Sannikov — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 89900
@@ -693,7 +693,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/sofa_02",
     "licenseStatus": "verified",
-    "attribution": "sofa_02 by Kirill Sannikov \u2014 Poly Haven (CC0)",
+    "attribution": "sofa_02 by Kirill Sannikov — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 129900
@@ -735,7 +735,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/modern_arm_chair_01",
     "licenseStatus": "verified",
-    "attribution": "modern_arm_chair_01 by Vibrant Nordic \u2014 Poly Haven (CC0)",
+    "attribution": "modern_arm_chair_01 by Vibrant Nordic — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 44900
@@ -777,7 +777,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/modern_coffee_table_01",
     "licenseStatus": "verified",
-    "attribution": "modern_coffee_table_01 by Amin \u2014 Poly Haven (CC0)",
+    "attribution": "modern_coffee_table_01 by Amin — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 24900
@@ -820,7 +820,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/coffee_table_round_01",
     "licenseStatus": "verified",
-    "attribution": "coffee_table_round_01 by Ulan Cabanilla \u2014 Poly Haven (CC0)",
+    "attribution": "coffee_table_round_01 by Ulan Cabanilla — Poly Haven (CC0)",
     "triangleCount": 4044,
     "textureBytes": 175752,
     "contentHash": "9de268213f77d66839ce2ae77dd585d8fb19e59d9cfc41b5529933e71f6b27e3",
@@ -856,7 +856,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/wooden_table_02",
     "licenseStatus": "verified",
-    "attribution": "wooden_table_02 by Serhii Khromov \u2014 Poly Haven (CC0)",
+    "attribution": "wooden_table_02 by Serhii Khromov — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 32900
@@ -897,7 +897,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/dining_chair_02",
     "licenseStatus": "verified",
-    "attribution": "dining_chair_02 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "dining_chair_02 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 12900
@@ -937,7 +937,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/painted_wooden_chair_01",
     "licenseStatus": "verified",
-    "attribution": "painted_wooden_chair_01 by Kuutti Siitonen \u2014 Poly Haven (CC0)",
+    "attribution": "painted_wooden_chair_01 by Kuutti Siitonen — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 7900
@@ -977,7 +977,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/wooden_display_shelves_01",
     "licenseStatus": "verified",
-    "attribution": "wooden_display_shelves_01 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "wooden_display_shelves_01 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 17900
@@ -1020,7 +1020,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/modern_wooden_cabinet",
     "licenseStatus": "verified",
-    "attribution": "modern_wooden_cabinet by Patrik Pangerl \u2014 Poly Haven (CC0)",
+    "attribution": "modern_wooden_cabinet by Patrik Pangerl — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 59900
@@ -1059,7 +1059,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/side_table_01",
     "licenseStatus": "verified",
-    "attribution": "side_table_01 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "side_table_01 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 8900
@@ -1100,7 +1100,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/desk_lamp_arm_01",
     "licenseStatus": "verified",
-    "attribution": "desk_lamp_arm_01 by Yann Kervran, Kuutti Siitonen \u2014 Poly Haven (CC0)",
+    "attribution": "desk_lamp_arm_01 by Yann Kervran, Kuutti Siitonen — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 4900
@@ -1152,7 +1152,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/potted_plant_02",
     "licenseStatus": "verified",
-    "attribution": "potted_plant_02 by Rico Cilliers \u2014 Poly Haven (CC0)",
+    "attribution": "potted_plant_02 by Rico Cilliers — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 6900
@@ -1193,7 +1193,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/hanging_picture_frame_02",
     "licenseStatus": "verified",
-    "attribution": "hanging_picture_frame_02 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "hanging_picture_frame_02 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 7900
@@ -1236,7 +1236,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/fancy_picture_frame_01",
     "licenseStatus": "verified",
-    "attribution": "fancy_picture_frame_01 by Rob Tuytel, Rico Cilliers \u2014 Poly Haven (CC0)",
+    "attribution": "fancy_picture_frame_01 by Rob Tuytel, Rico Cilliers — Poly Haven (CC0)",
     "triangleCount": 938,
     "textureBytes": 359606,
     "contentHash": "9ace77daa9b5d7a37a45437001dffabe2f55bcd813454092dbc26faf1033168c",
@@ -1272,7 +1272,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/ceramic_vase_01",
     "licenseStatus": "verified",
-    "attribution": "ceramic_vase_01 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "ceramic_vase_01 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 2900
@@ -2206,7 +2206,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/ceramic_vase_02",
     "licenseStatus": "verified",
-    "attribution": "ceramic_vase_02 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "ceramic_vase_02 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 3900
@@ -2244,7 +2244,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/ceramic_vase_03",
     "licenseStatus": "verified",
-    "attribution": "ceramic_vase_03 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "ceramic_vase_03 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 3400
@@ -2282,7 +2282,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/ceramic_vase_04",
     "licenseStatus": "verified",
-    "attribution": "ceramic_vase_04 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "ceramic_vase_04 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 2900
@@ -2323,7 +2323,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/potted_plant_01",
     "licenseStatus": "verified",
-    "attribution": "potted_plant_01 by Rico Cilliers \u2014 Poly Haven (CC0)",
+    "attribution": "potted_plant_01 by Rico Cilliers — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 14900
@@ -2363,7 +2363,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/potted_plant_04",
     "licenseStatus": "verified",
-    "attribution": "potted_plant_04 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "potted_plant_04 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 1900
@@ -2441,7 +2441,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/modern_ceiling_lamp_01",
     "licenseStatus": "verified",
-    "attribution": "modern_ceiling_lamp_01 by James Ray Cock \u2014 Poly Haven (CC0)",
+    "attribution": "modern_ceiling_lamp_01 by James Ray Cock — Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 18900
@@ -4838,7 +4838,7 @@
     "source": "other",
     "sourceUrl": "https://polyhaven.com/a/Shelf_01",
     "licenseStatus": "verified",
-    "attribution": "Gabriel Radi\u0107 / Poly Haven (CC0)",
+    "attribution": "Gabriel Radić / Poly Haven (CC0)",
     "estimatedPrice": {
       "currency": "USD",
       "minor": 29900
@@ -4846,7 +4846,7 @@
     "triangleCount": 182,
     "textureBytes": 435150,
     "contentHash": "ff27c42aa944fda3de76298869005b5d170f96b66b9ad7e2f57da1550bc60a95",
-    "searchableDescription": "Shelf 01, bookshelf, wood, shelf, furniture, storage, home, organization, display, wooden, CC0 model by Gabriel Radi\u0107 from Poly Haven"
+    "searchableDescription": "Shelf 01, bookshelf, wood, shelf, furniture, storage, home, organization, display, wooden, CC0 model by Gabriel Radić from Poly Haven"
   },
   {
     "schemaVersion": 1,
@@ -5192,5 +5192,249 @@
     "textureBytes": 293234,
     "contentHash": "74a25081860146c73dab8604e5ebcefb43dbe2b170f5abf9eec0b3d6d7c12bea",
     "searchableDescription": "Wooden Table 02, table, vintage, wood, prop, table, furniture, old, worn, small, CC0 model by Fran Calvente from Poly Haven"
+  },
+  {
+    "schemaVersion": 1,
+    "id": "00000000-0000-4000-8000-000000003101",
+    "category": "refrigerator",
+    "title": "Top-freezer refrigerator",
+    "tags": [
+      "furnimesh",
+      "fixture",
+      "refrigerator"
+    ],
+    "styles": [
+      "modern"
+    ],
+    "colors": [
+      "white"
+    ],
+    "materials": [
+      "stainless steel"
+    ],
+    "dimensionsM": [
+      0.73602,
+      1.78,
+      0.70125
+    ],
+    "glbStorageKey": "/models/furnimesh-refrigerator-top-freezer.glb",
+    "thumbnailStorageKey": "/thumbnails/furnimesh-refrigerator-top-freezer.webp",
+    "source": "furnimesh",
+    "sourceUrl": "https://furnimesh.com/library/appliances/refrigerator/a-modern-twodoor-topfreezer-refrigerator-manufactured-by-41i0o7/",
+    "licenseStatus": "verified",
+    "attribution": "FurniMesh / UAB FURNISYSTEMS (free commercial use, no attribution required)",
+    "estimatedPrice": {
+      "currency": "USD",
+      "minor": 99900
+    },
+    "triangleCount": 26999,
+    "textureBytes": 242456,
+    "contentHash": "3180f87faa95058e3f9daafeb3653830521add15399ba1826af4941d8e7e5257",
+    "searchableDescription": "Top-freezer refrigerator, refrigerator, kitchen and bath fixture, FurniMesh model",
+    "mount": "floor"
+  },
+  {
+    "schemaVersion": 1,
+    "id": "00000000-0000-4000-8000-000000003102",
+    "category": "toilet",
+    "title": "One-piece toilet",
+    "tags": [
+      "furnimesh",
+      "fixture",
+      "toilet"
+    ],
+    "styles": [
+      "modern"
+    ],
+    "colors": [
+      "white"
+    ],
+    "materials": [
+      "ceramic"
+    ],
+    "dimensionsM": [
+      0.44088,
+      0.74,
+      0.71841
+    ],
+    "glbStorageKey": "/models/furnimesh-toilet-one-piece.glb",
+    "thumbnailStorageKey": "/thumbnails/furnimesh-toilet-one-piece.webp",
+    "source": "furnimesh",
+    "sourceUrl": "https://furnimesh.com/library/bathroom/toilet/a-modern-onepiece-toilet-with-a-sleek-zh5s08/",
+    "licenseStatus": "verified",
+    "attribution": "FurniMesh / UAB FURNISYSTEMS (free commercial use, no attribution required)",
+    "estimatedPrice": {
+      "currency": "USD",
+      "minor": 32900
+    },
+    "triangleCount": 26997,
+    "textureBytes": 110238,
+    "contentHash": "15a8a322b54ff957d05fcc9cef0c0620665b3843a19c512315bc26a7f20c8fe8",
+    "searchableDescription": "One-piece toilet, toilet, kitchen and bath fixture, FurniMesh model",
+    "mount": "floor"
+  },
+  {
+    "schemaVersion": 1,
+    "id": "00000000-0000-4000-8000-000000003103",
+    "category": "bathtub",
+    "title": "Rectangular bathtub",
+    "tags": [
+      "furnimesh",
+      "fixture",
+      "bathtub"
+    ],
+    "styles": [
+      "modern"
+    ],
+    "colors": [
+      "white"
+    ],
+    "materials": [
+      "acrylic"
+    ],
+    "dimensionsM": [
+      1.52,
+      0.58565,
+      0.77459
+    ],
+    "glbStorageKey": "/models/furnimesh-bathtub-rectangular.glb",
+    "thumbnailStorageKey": "/thumbnails/furnimesh-bathtub-rectangular.webp",
+    "source": "furnimesh",
+    "sourceUrl": "https://furnimesh.com/library/bathroom/bathtub/a-pristine-white-freestanding-bathtub-with-a-yiwykn/",
+    "licenseStatus": "verified",
+    "attribution": "FurniMesh / UAB FURNISYSTEMS (free commercial use, no attribution required)",
+    "estimatedPrice": {
+      "currency": "USD",
+      "minor": 89900
+    },
+    "triangleCount": 26998,
+    "textureBytes": 30246,
+    "contentHash": "4c8f5f73eb1d6bc83dbaaf5ad1a55651091d42c23f4d52b354af5a7bc99b8fa5",
+    "searchableDescription": "Rectangular bathtub, bathtub, kitchen and bath fixture, FurniMesh model",
+    "mount": "floor"
+  },
+  {
+    "schemaVersion": 1,
+    "id": "00000000-0000-4000-8000-000000003104",
+    "category": "vanity",
+    "title": "Bathroom vanity with sink",
+    "tags": [
+      "furnimesh",
+      "fixture",
+      "vanity"
+    ],
+    "styles": [
+      "contemporary"
+    ],
+    "colors": [
+      "white"
+    ],
+    "materials": [
+      "wood",
+      "stone"
+    ],
+    "dimensionsM": [
+      1.14829,
+      0.87999,
+      0.50131
+    ],
+    "glbStorageKey": "/models/furnimesh-vanity-oak-stone.glb",
+    "thumbnailStorageKey": "/thumbnails/furnimesh-vanity-oak-stone.webp",
+    "source": "furnimesh",
+    "sourceUrl": "https://furnimesh.com/library/bathroom/vanity/a-contemporary-bathroom-vanity-unit-featuring-a-uzbyx4/",
+    "licenseStatus": "verified",
+    "attribution": "FurniMesh / UAB FURNISYSTEMS (free commercial use, no attribution required)",
+    "estimatedPrice": {
+      "currency": "USD",
+      "minor": 74900
+    },
+    "triangleCount": 27000,
+    "textureBytes": 221872,
+    "contentHash": "521ae57a223a12265d64aff415d79e24900dfd94efa18ee3a305365181459235",
+    "searchableDescription": "Bathroom vanity with sink, vanity, kitchen and bath fixture, FurniMesh model",
+    "mount": "floor"
+  },
+  {
+    "schemaVersion": 1,
+    "id": "00000000-0000-4000-8000-000000003105",
+    "category": "shower",
+    "title": "Shower stall",
+    "tags": [
+      "kenney",
+      "CC0",
+      "fixture",
+      "shower"
+    ],
+    "styles": [
+      "simple"
+    ],
+    "colors": [
+      "white"
+    ],
+    "materials": [
+      "glass",
+      "ceramic"
+    ],
+    "dimensionsM": [
+      1.02701,
+      2,
+      1.06357
+    ],
+    "glbStorageKey": "/models/kenney-shower-stall.glb",
+    "thumbnailStorageKey": "/thumbnails/kenney-shower-stall.webp",
+    "source": "other",
+    "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+    "licenseStatus": "verified",
+    "attribution": "Kenney, Furniture Kit (CC0)",
+    "estimatedPrice": {
+      "currency": "USD",
+      "minor": 59900
+    },
+    "triangleCount": 810,
+    "textureBytes": 0,
+    "contentHash": "72b553043c08009b85f06ef14308dcdbbe50ae981216487272ff00caa1f4cfea",
+    "searchableDescription": "Shower stall, shower, kitchen and bath fixture, CC0 model by Kenney",
+    "mount": "floor"
+  },
+  {
+    "schemaVersion": 1,
+    "id": "00000000-0000-4000-8000-000000003106",
+    "category": "washer-dryer",
+    "title": "Stacked washer and dryer",
+    "tags": [
+      "kenney",
+      "CC0",
+      "fixture",
+      "washer-dryer"
+    ],
+    "styles": [
+      "simple"
+    ],
+    "colors": [
+      "white"
+    ],
+    "materials": [
+      "metal"
+    ],
+    "dimensionsM": [
+      0.76745,
+      1.85,
+      0.76756
+    ],
+    "glbStorageKey": "/models/kenney-washer-dryer-stacked.glb",
+    "thumbnailStorageKey": "/thumbnails/kenney-washer-dryer-stacked.webp",
+    "source": "other",
+    "sourceUrl": "https://kenney.nl/assets/furniture-kit",
+    "licenseStatus": "verified",
+    "attribution": "Kenney, Furniture Kit (CC0)",
+    "estimatedPrice": {
+      "currency": "USD",
+      "minor": 179900
+    },
+    "triangleCount": 992,
+    "textureBytes": 0,
+    "contentHash": "d1f6b79bb7f67dce4393f404e26aa23a7742799c9718f33a5c6495a02dbd7928",
+    "searchableDescription": "Stacked washer and dryer, washer-dryer, kitchen and bath fixture, CC0 model by Kenney",
+    "mount": "floor"
   }
 ]

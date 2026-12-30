@@ -934,5 +934,77 @@
     ],
     "bytes": 311540,
     "textureBytes": 293234
+  },
+  {
+    "file": "furnimesh-refrigerator-top-freezer.glb",
+    "beforeTriangles": 289245,
+    "triangles": 26999,
+    "dimensionsM": [
+      0.73602,
+      1.78,
+      0.70125
+    ],
+    "bytes": 508572,
+    "textureBytes": 242456
+  },
+  {
+    "file": "furnimesh-toilet-one-piece.glb",
+    "beforeTriangles": 293476,
+    "triangles": 26997,
+    "dimensionsM": [
+      0.44088,
+      0.74,
+      0.71841
+    ],
+    "bytes": 439536,
+    "textureBytes": 110238
+  },
+  {
+    "file": "furnimesh-bathtub-rectangular.glb",
+    "beforeTriangles": 299527,
+    "triangles": 26998,
+    "dimensionsM": [
+      1.52,
+      0.58565,
+      0.77459
+    ],
+    "bytes": 257308,
+    "textureBytes": 30246
+  },
+  {
+    "file": "furnimesh-vanity-oak-stone.glb",
+    "beforeTriangles": 288536,
+    "triangles": 27000,
+    "dimensionsM": [
+      1.14829,
+      0.87999,
+      0.50131
+    ],
+    "bytes": 460876,
+    "textureBytes": 221872
+  },
+  {
+    "file": "kenney-shower-stall.glb",
+    "beforeTriangles": 810,
+    "triangles": 810,
+    "dimensionsM": [
+      1.02701,
+      2,
+      1.06357
+    ],
+    "bytes": 15088,
+    "textureBytes": 0
+  },
+  {
+    "file": "kenney-washer-dryer-stacked.glb",
+    "beforeTriangles": 992,
+    "triangles": 992,
+    "dimensionsM": [
+      0.76745,
+      1.85,
+      0.76756
+    ],
+    "bytes": 19616,
+    "textureBytes": 0
   }
 ]

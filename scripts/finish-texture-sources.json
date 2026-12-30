@@ -1,0 +1,13 @@
+[
+  { "dir": "floor-maple", "provider": "ambientcg", "asset": "WoodFloor047", "label": "Light maple" },
+  { "dir": "floor-grey-oak", "provider": "ambientcg", "asset": "WoodFloor007", "label": "Grey oak" },
+  { "dir": "floor-dark-walnut", "provider": "ambientcg", "asset": "WoodFloor048", "label": "Dark walnut" },
+  { "dir": "floor-tile-light", "provider": "ambientcg", "asset": "Tiles107", "label": "Light tile, large" },
+  { "dir": "floor-tile-dark", "provider": "polyhaven", "asset": "granite_tile", "label": "Dark tile, large" },
+  { "dir": "floor-tile-hex", "provider": "ambientcg", "asset": "Tiles071", "label": "White hex mosaic" },
+  { "dir": "floor-carpet-light", "provider": "ambientcg", "asset": "Carpet016", "label": "Light carpet" },
+  { "dir": "floor-carpet-dark", "provider": "ambientcg", "asset": "Carpet001", "label": "Dark carpet" },
+  { "dir": "floor-stone", "provider": "ambientcg", "asset": "Travertine009", "label": "Stone" },
+  { "dir": "floor-concrete", "provider": "polyhaven", "asset": "concrete_floor_worn_001", "label": "Concrete" },
+  { "dir": "wall-subway", "provider": "ambientcg", "asset": "Tiles036", "label": "Subway tile (backsplash)" }
+]
