@@ -10,6 +10,9 @@
 //                                  cached per plan/model/prompt version, so a rerun resumes
 //   pnpm recon build [<unitId|planId> ...] [--all] [--model claude|codex] [--user <email>] [--dry-run] [--delete]
 //                                  houses + rooms for the editor from the cached readings (Task 4)
+//   pnpm recon design [<planId> ...] [--models claude,codex] [--user <email>] [--offline] [--dry-run] [--delete]
+//                                  realism pass: finishes + furniture, one "· Claude design" and one
+//                                  "· Codex design" clone of each whole-apartment room (Task 5)
 // Needs the Mac on AC power (Chrome runs are long). Read-only browsing only.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -69,7 +72,10 @@ Then close your tab and reply with one line per URL saying whether the page load
 } else if (cmd === "build") {
   const { runBuildCli } = await import("./build");
   process.exit(await runBuildCli(rest));
+} else if (cmd === "design") {
+  const { runDesignCli } = await import("./realism");
+  process.exit(await runDesignCli(rest));
 } else {
-  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep | pnpm recon compare | pnpm recon build");
+  console.error("usage: pnpm recon probe <url...> | pnpm recon sweep | pnpm recon compare | pnpm recon build | pnpm recon design");
   process.exit(2);
 }

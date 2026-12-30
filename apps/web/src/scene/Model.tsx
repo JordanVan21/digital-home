@@ -33,7 +33,7 @@ export function Proxy({
       >
         <boxGeometry args={[w, h, d]} />
         <meshStandardMaterial
-          color="#c5bfb3"
+          color={object.materialOverrides?.["*"]?.colorHex ?? "#c5bfb3"}
           roughness={0.9}
           transparent={object.renovationDecision === "remove"}
           opacity={object.renovationDecision === "remove" ? 0.23 : 1}

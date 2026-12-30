@@ -42,16 +42,18 @@ export type CallUsage = {
 };
 export type Attempt = { usage: CallUsage; error: string | null };
 export type StopReason = "usage_limit" | "not_logged_in" | "timeout" | "error" | "invalid";
-export type ModelRun =
-  | { ok: true; plan: PlanIR; attempts: Attempt[] }
+export type ModelRun<T = PlanIR> =
+  | { ok: true; plan: T; attempts: Attempt[] }
   | { ok: false; stop: StopReason; why: string; attempts: Attempt[]; lastReply?: string };
+/** Reads a model's reply into a validated result (default: PlanIR). */
+export type ReplyParser<T> = (text: string) => { ok: true; plan: T } | { ok: false; error: string };
 
 type CallOutcome =
   | { kind: "reply"; text: string; usage: CallUsage }
   | { kind: "stop"; stop: Exclude<StopReason, "invalid">; why: string; usage: CallUsage };
 
 /** The first balanced JSON object in a reply (tolerates code fences or a stray sentence). */
-function extractJson(text: string): string | null {
+export function extractJson(text: string): string | null {
   const start = text.indexOf("{");
   if (start < 0) return null;
   let depth = 0,
@@ -71,7 +73,7 @@ function extractJson(text: string): string | null {
 }
 
 /** Drop object keys whose value is null: models write `"label": null` for "none", PlanIR wants the key absent. A required key dropped this way still fails Zod. */
-function dropNulls(v: unknown): unknown {
+export function dropNulls(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(dropNulls);
   if (v && typeof v === "object")
     return Object.fromEntries(Object.entries(v).flatMap(([k, x]) => (x === null ? [] : [[k, dropNulls(x)]])));
@@ -97,7 +99,7 @@ const retryPrompt = (prompt: string, error: string) =>
   `${prompt}\n\nYour previous reply was not valid: ${error.slice(0, 1500)}\nReply again with ONLY the corrected JSON object.`;
 
 /** One call, then one retry only if the reply was invalid. A stop (limit, error) never retries. */
-async function withRetry(prompt: string, call: (prompt: string) => Promise<CallOutcome>): Promise<ModelRun> {
+async function withRetry<T>(prompt: string, call: (prompt: string) => Promise<CallOutcome>, parse: ReplyParser<T>): Promise<ModelRun<T>> {
   const attempts: Attempt[] = [];
   let lastReply = "";
   let error = "";
@@ -108,7 +110,7 @@ async function withRetry(prompt: string, call: (prompt: string) => Promise<CallO
       return { ok: false, stop: out.stop, why: out.why, attempts };
     }
     lastReply = out.text;
-    const parsed = parsePlanReply(out.text);
+    const parsed = parse(out.text);
     if (parsed.ok) {
       attempts.push({ usage: out.usage, error: null });
       return { ok: true, plan: parsed.plan, attempts };
@@ -191,11 +193,20 @@ const ClaudeResult = z.object({
  * (Bash, WebFetch, WebSearch, Edit, Write) denied; no MCP servers, skills or saved session.
  * Prompt on stdin, JSON reply. The temp dir is deleted afterwards.
  */
-export async function runClaude(
+export type RunOptions<T> = {
+  /** Reply parser (default: PlanIR). */
+  parse?: ReplyParser<T>;
+  /** What the images are, for the line that introduces them (default: "floor-plan image"). */
+  imagesAre?: string;
+};
+
+export async function runClaude<T = PlanIR>(
   images: string[],
   prompt: string,
-  deps: { exec?: Exec; bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
-): Promise<ModelRun> {
+  deps: { exec?: Exec; bin?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } & RunOptions<T> = {},
+): Promise<ModelRun<T>> {
+  const parse = (deps.parse ?? parsePlanReply) as ReplyParser<T>;
+  const what = deps.imagesAre ?? `floor-plan image${images.length > 1 ? "s" : ""}`;
   const exec = deps.exec ?? spawnExec;
   const { root, dir, staged } = stage("dh-recon-claude-", images);
   try {
@@ -219,7 +230,7 @@ export async function runClaude(
       "Edit",
       "Write",
     ];
-    const lead = `Use the Read tool to open the floor-plan image${staged.length > 1 ? "s" : ""}: ${staged.join(", ")}. Read nothing else.\n\n`;
+    const lead = `Use the Read tool to open the ${what}: ${staged.join(", ")}. Read nothing else.\n\n`;
     return await withRetry(lead + prompt, async (p) => {
       const t0 = Date.now();
       const r = await exec(deps.bin ?? "claude", args, { cwd: dir, env: codexEnv(deps.env ?? process.env), stdin: p, timeoutMs: deps.timeoutMs ?? CALL_TIMEOUT_MS });
@@ -249,7 +260,7 @@ export async function runClaude(
       if (!parsed || parsed.is_error || r.code !== 0)
         return { kind: "stop", stop: "error", why: `claude exited ${r.code}: ${text.trim().slice(-300)}`, usage };
       return { kind: "reply", text: parsed.result ?? "", usage };
-    });
+    }, parse);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -260,18 +271,21 @@ export async function runClaude(
  * read-only, web search off, minimal env), model pinned at medium effort. Tokens come from
  * the run's own session log, which is then deleted; the temp dir too.
  */
-export async function runCodex(
+export async function runCodex<T = PlanIR>(
   images: string[],
   prompt: string,
-  deps: { exec?: Exec; bin?: string; env?: NodeJS.ProcessEnv; sessionsDir?: string; timeoutMs?: number } = {},
-): Promise<ModelRun> {
+  deps: { exec?: Exec; bin?: string; env?: NodeJS.ProcessEnv; sessionsDir?: string; timeoutMs?: number } & RunOptions<T> = {},
+): Promise<ModelRun<T>> {
+  const parse = (deps.parse ?? parsePlanReply) as ReplyParser<T>;
   const exec = deps.exec ?? spawnExec;
   const env = deps.env ?? process.env;
   const sessionsDir = deps.sessionsDir ?? join(homedir(), ".codex", "sessions");
   const { root, dir, staged } = stage("dh-recon-codex-", images, "batch");
   const out = join(root, "last-message.txt");
   try {
-    const lead = `The floor-plan image${staged.length > 1 ? "s are" : " is"} attached.\n\n`;
+    const lead = deps.imagesAre
+      ? `The ${deps.imagesAre} are attached, in this order: ${staged.map((f) => basename(f)).join(", ")}.\n\n`
+      : `The floor-plan image${staged.length > 1 ? "s are" : " is"} attached.\n\n`;
     return await withRetry(lead + prompt, async (p) => {
       const t0 = Date.now();
       const since = t0 - 5_000;
@@ -298,7 +312,7 @@ export async function runCodex(
         /* no answer written */
       }
       return { kind: "reply", text, usage };
-    });
+    }, parse);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

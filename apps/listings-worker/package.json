@@ -16,6 +16,7 @@
     "@house/contracts": "workspace:*",
     "@house/listings": "workspace:*",
     "@house/reconstruct": "workspace:*",
+    "@house/scene-engine": "workspace:*",
     "@huggingface/transformers": "4.3.2",
     "@supabase/supabase-js": "^2.45.0",
     "node-html-parser": "^7.0.1",
