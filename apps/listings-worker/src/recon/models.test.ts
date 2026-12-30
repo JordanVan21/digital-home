@@ -50,6 +50,12 @@ describe("parsePlanReply", () => {
     expect(bad.ok).toBe(false);
     expect(parsePlanReply("not json").ok).toBe(false);
   });
+
+  it("reads null optional fields as absent, but still requires required ones", () => {
+    const withNulls = { ...PLAN, rooms: PLAN.rooms.map((r) => ({ ...r, label: null, dims: null })), edges: null };
+    expect(parsePlanReply(JSON.stringify(withNulls)).ok).toBe(true);
+    expect(parsePlanReply(JSON.stringify({ ...PLAN, confidence: null })).ok).toBe(false);
+  });
 });
 
 describe("runClaude", () => {

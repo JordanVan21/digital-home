@@ -304,7 +304,7 @@ function planSvg(plan: PlanIR, w: number, h: number): string {
   const ops = plan.openings
     .map((o) => {
       const c = o.kind === "door" ? "#d62728" : o.kind === "slider" ? "#2ca02c" : "#1f77b4";
-      return `<circle cx="${o.at[0]}" cy="${o.at[1]}" r="${Math.max(4, o.width_px / 2)}" fill="none" stroke="${c}" stroke-width="3"/>`;
+      return `<circle cx="${o.at[0]}" cy="${o.at[1]}" r="7" fill="${c}" fill-opacity="0.8"/>`;
     })
     .join("");
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${rooms}${ops}</svg>`;

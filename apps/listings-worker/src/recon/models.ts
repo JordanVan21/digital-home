@@ -70,6 +70,14 @@ function extractJson(text: string): string | null {
   return null;
 }
 
+/** Drop object keys whose value is null: models write `"label": null` for "none", PlanIR wants the key absent. A required key dropped this way still fails Zod. */
+function dropNulls(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(dropNulls);
+  if (v && typeof v === "object")
+    return Object.fromEntries(Object.entries(v).flatMap(([k, x]) => (x === null ? [] : [[k, dropNulls(x)]])));
+  return v;
+}
+
 export function parsePlanReply(text: string): { ok: true; plan: PlanIR } | { ok: false; error: string } {
   const json = extractJson(text);
   if (!json) return { ok: false, error: "The reply holds no JSON object." };
@@ -79,7 +87,7 @@ export function parsePlanReply(text: string): { ok: true; plan: PlanIR } | { ok:
   } catch (e) {
     return { ok: false, error: `The reply is not valid JSON: ${(e as Error).message}` };
   }
-  const parsed = PlanIRSchema.safeParse(value);
+  const parsed = PlanIRSchema.safeParse(dropNulls(value));
   if (!parsed.success)
     return { ok: false, error: `The JSON is not a valid PlanIR: ${parsed.error.issues.slice(0, 8).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}` };
   return { ok: true, plan: parsed.data };
