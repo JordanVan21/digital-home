@@ -4,3 +4,17 @@ export { deriveScale, FT_TO_M, SQFT_TO_M2 } from "./scale";
 export { WALL_M, CEILING_M, OPEN_PLAN_TYPES } from "./shells";
 export { wholeApartmentShell } from "./whole";
 export { hashString, stableUuid } from "./ids";
+export {
+  HOUSE_CEILING_M,
+  composeHouseScene,
+  composeHouseShell,
+  nearestRoom,
+  roomAtPoint,
+  roomFinishFor,
+  splitHouseScene,
+  toHouseXZ,
+  toRoomXZ,
+  type HouseDoor,
+  type HouseRoom,
+  type HouseShell,
+} from "./houseView";
