@@ -25,12 +25,13 @@ import { houseName, type RoomRow } from "./build";
 import { CACHE_DIR } from "./chromeRun";
 import { TruthSchema, type ModelName, type TruthPlan } from "./compare";
 import { CLAUDE_STRUCTURE_MODEL, CODEX_STRUCTURE_MODEL, dropNulls, extractJson, runClaude, runCodex, type CallUsage, type ModelRun } from "./models";
-import { cabinetColours, designRooms, finishAppearance, furnish, slidingDoors, type Dropped, type Placed } from "./place";
+import { fitFixtures } from "./fixtures";
+import { designRooms, finishAppearance, furnish, roomFinishes, slidingDoors, type Dropped, type Placed } from "./place";
 import { REALISM_PROMPT_VERSION, realismPrompt } from "./realismPrompt";
 
 export const REALISM_DIR = join(CACHE_DIR, "realism");
 /** Bump when the design rows this writes change shape (placement rules, finish mapping). */
-export const DESIGN_VERSION = "d2";
+export const DESIGN_VERSION = "d3";
 export const MAX_PHOTOS = 8;
 const EXECUTIVE_EMAIL = "jeffrey.guo00703@gmail.com";
 const WHOLE_SUFFIX = " · Whole apartment";
@@ -293,7 +294,7 @@ export function designRoom(
     lightingPreset: whole.scene.lightingPreset,
     updatedAt: now.toISOString(),
   };
-  const painted = cabinetColours(base, rooms, realism);
+  const painted = fitFixtures(base, shell, rooms, realism);
   const furnished = furnish(painted.scene, shell, rooms, realism, { seed: `${id}:${input.promptVersion}` });
   const finishes = finishAppearance(rooms, realism);
   const notes = [...finishes.notes, ...painted.notes, ...furnished.notes];
@@ -321,6 +322,8 @@ export function designRoom(
         inputsHash: hash,
         wholeRoomId: whole.id,
         finishes: realism.rooms.map((r) => ({ room: r.room, ...r.finishes })),
+        roomFinishes: roomFinishes(rooms, realism),
+        fixtures: painted.fixtures,
         photos: realism.photos,
         placed: furnished.placed,
         dropped: furnished.dropped,

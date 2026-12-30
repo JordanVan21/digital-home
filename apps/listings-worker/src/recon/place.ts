@@ -5,12 +5,13 @@
 // validateOp/applyOp on the whole-apartment shell: in bounds, off the walls, door swings
 // clear, no collisions (rugs may lie under furniture), plus inside its own room. If that
 // spot fails it is nudged in 10 cm steps up to 0.5 m each way, else dropped with a note.
-// Finishes map onto the editor's existing room settings (SceneSpec.appearance: wall paint,
-// trim, floor finish oak/honey/walnut) and cabinet colours onto the fixture placeholders
-// (materialOverrides "*"). No new schema.
+// Finishes map onto the editor's room settings (SceneSpec.appearance: wall paint, trim and
+// one of the @house/contracts floor finishes: wood by tone, carpet, tile, concrete). The
+// plan's fixtures become models and generated cabinets in fixtures.ts.
 import {
   catalog,
   type AssetSpec,
+  type FloorFinishId,
   type HouseLayout,
   type PlanRoomType,
   type RoomShell,
@@ -273,15 +274,44 @@ export const canAdd = (scene: SceneSpec, shell: RoomShell, object: SceneObject) 
 
 // ---------- finishes ----------
 
-/** The editor's floor finishes (apps/web RoomInspector FINISHES), by tone. */
-const FLOOR_BY_TONE: Record<Finishes["floorTone"], "oak" | "honey" | "walnut"> = { light: "oak", medium: "honey", dark: "walnut" };
-const WOODISH: readonly Finishes["floor"][] = ["wood", "laminate", "vinyl_plank"];
+const WOOD_BY_TONE: Record<Finishes["floorTone"], FloorFinishId> = { light: "oak", medium: "honey", dark: "walnut" };
 const MAIN_TYPES: readonly PlanRoomType[] = ["living", "dining", "bedroom", "other"];
+const WET: readonly PlanRoomType[] = ["bathroom", "laundry"];
+
+/**
+ * A room's floor as one of the editor's finishes (@house/contracts FLOOR_FINISHES): woods
+ * (and "other") by tone as before, carpet as carpet, tile as large-format tile (a hex
+ * mosaic in baths and laundries, dark tile when dark), concrete as concrete.
+ */
+export function floorFinishFor(f: Finishes, type: PlanRoomType): FloorFinishId {
+  switch (f.floor) {
+    case "carpet":
+      return f.floorTone === "dark" ? "carpet-dark" : "carpet-light";
+    case "tile":
+      return f.floorTone === "dark" ? "tile-dark" : WET.includes(type) ? "tile-hex" : "tile-light";
+    case "concrete":
+      return "concrete";
+    default:
+      return WOOD_BY_TONE[f.floorTone];
+  }
+}
+
+export type RoomFinish = { room: string; name: string; type: PlanRoomType; floorMaterial: FloorFinishId; wallColor: string; trimColor?: string };
+
+/** Every room's own finishes, mapped (kept in the design report for a future per-room view). */
+export function roomFinishes(rooms: DesignRoom[], plan: Realism): RoomFinish[] {
+  return plan.rooms.flatMap((r) => {
+    const room = rooms.find((x) => x.key === r.room);
+    if (!room) return [];
+    const f = r.finishes;
+    return [{ room: room.key, name: room.name, type: room.type, floorMaterial: floorFinishFor(f, room.type), wallColor: f.wallColor, ...(f.trimColor ? { trimColor: f.trimColor } : {}) }];
+  });
+}
 
 /**
  * The scene's one appearance (the editor has one wall paint and one floor finish per room,
- * and the whole-apartment view is one room): the main room's finishes, the floor as the
- * nearest of oak/honey/walnut by tone. Everything else is noted.
+ * and the whole-apartment view is one room): the main room's finishes, mapped by
+ * floorFinishFor. Rooms that differ are noted.
  */
 export function finishAppearance(rooms: DesignRoom[], plan: Realism): { appearance: SceneAppearance; notes: string[] } {
   const notes: string[] = [];
@@ -292,38 +322,21 @@ export function finishAppearance(rooms: DesignRoom[], plan: Realism): { appearan
   if (!withRoom.length) return { appearance: {}, notes: ["no finishes for any known room"] };
   const rank = (t: PlanRoomType) => (t === "living" ? 0 : MAIN_TYPES.includes(t) ? 1 : 2);
   const main = [...withRoom].sort((a, b) => rank(a.room.type) - rank(b.room.type) || b.room.areaM2 - a.room.areaM2)[0];
-  const floorMaterial = FLOOR_BY_TONE[main.f.floorTone];
+  const floorMaterial = floorFinishFor(main.f, main.room.type);
   const appearance: SceneAppearance = { wallColor: main.f.wallColor, ...(main.f.trimColor ? { trimColor: main.f.trimColor } : {}), floorMaterial };
-  if (!WOODISH.includes(main.f.floor)) notes.push(`${main.room.name}: ${main.f.floor} floor shown as ${floorMaterial} (the editor's floor finishes are wood only)`);
   for (const { room, f } of withRoom) {
     if (room === main.room) continue;
-    const same = f.floor === main.f.floor && f.floorTone === main.f.floorTone && f.wallColor === main.f.wallColor;
-    if (!same) notes.push(`${room.name}: ${f.floor} (${f.floorTone}), walls ${f.wallColor}, not shown per room (one finish per scene; ${main.room.name}'s is used)`);
+    const own = floorFinishFor(f, room.type);
+    if (own !== floorMaterial || f.wallColor !== main.f.wallColor)
+      notes.push(`${room.name}: ${f.floor} (${f.floorTone}) as ${own}, walls ${f.wallColor}, not shown per room (one finish per scene; ${main.room.name}'s is used)`);
   }
   return { appearance, notes };
 }
 
-/** Placeholder fixtures that stand for cabinetry: counters, islands, sinks, vanities. */
-const CABINETRY = new Set(["storage", "sink"]);
-
-function roomAt(rooms: DesignRoom[], [x, z]: Point): DesignRoom | null {
+export function roomAt(rooms: DesignRoom[], [x, z]: Point): DesignRoom | null {
   const inside = rooms.find((r) => insidePoint([x, z], r.polygonXZ));
   if (inside) return inside;
   const dist = (r: DesignRoom) => Math.hypot(Math.max(r.origin[0] - x, 0, x - r.origin[0] - r.widthM), Math.max(r.origin[1] - z, 0, z - r.origin[1] - r.depthM));
   const near = [...rooms].sort((a, b) => dist(a) - dist(b))[0];
   return near && dist(near) < 0.3 ? near : null;
-}
-
-/** Kitchen and bath cabinet colours onto their placeholder boxes (materialOverrides "*"). */
-export function cabinetColours(scene: SceneSpec, rooms: DesignRoom[], plan: Realism): { scene: SceneSpec; notes: string[] } {
-  const notes = new Set<string>();
-  const objects = scene.objects.map((o) => {
-    if (o.assetId !== null || !CABINETRY.has(o.category)) return o;
-    const room = roomAt(rooms, [o.transform.position[0], o.transform.position[2]]);
-    const f = room && plan.rooms.find((r) => r.room === room.key)?.finishes;
-    if (!f?.cabinet) return o;
-    if (f.counter) notes.add(`${room!.name}: ${f.counter.material} counters (${f.counter.colorHex}) not shown; the placeholder boxes take the cabinet colour`);
-    return { ...o, materialOverrides: { ...o.materialOverrides, "*": { colorHex: f.cabinet.colorHex } } };
-  });
-  return { scene: { ...scene, objects }, notes: [...notes] };
 }

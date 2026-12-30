@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { assetById, type PlanIR, type SceneObject, type SceneSpec } from "@house/contracts";
+import { assetById, type PlanIR, type SceneSpec } from "@house/contracts";
 import { buildHouse, wholeApartmentShell } from "@house/reconstruct";
 import { doorClearances, footprint, insidePolygon, overlaps, validateObject } from "@house/scene-engine";
 import { fixtureObjects } from "./build";
-import { cabinetColours, catalogFor, designRooms, finishAppearance, furnish, NUDGE_M, slidingDoors } from "./place";
+import { catalogFor, designRooms, finishAppearance, floorFinishFor, furnish, NUDGE_M, roomFinishes, slidingDoors } from "./place";
 import type { Realism } from "./realism";
 
 // Living (r1) | bedroom (r2) on top, kitchen (r3) open under the living room; 1 px = 1 cm.
@@ -167,25 +167,45 @@ describe("finishes", () => {
     const { rooms } = setup();
     const f = finishAppearance(rooms, PLAN_REPLY);
     expect(f.appearance).toEqual({ wallColor: "#d8d2c4", trimColor: "#ffffff", floorMaterial: "walnut" });
-    // the carpeted bedroom and the tiled kitchen can't be shown per room
+    // the carpeted bedroom and the tiled kitchen can't be shown per room (one finish per scene)
     expect(f.notes.join(" ")).toMatch(/carpet/);
   });
 
-  it("maps floor kinds and tones onto oak, honey and walnut", () => {
-    const { rooms } = setup();
-    const with_ = (floor: Realism["rooms"][number]["finishes"]["floor"], floorTone: "light" | "medium" | "dark") =>
-      finishAppearance(rooms, { ...PLAN_REPLY, rooms: [{ ...PLAN_REPLY.rooms[0], finishes: { floor, floorTone, wallColor: "#ffffff" } }] }).appearance.floorMaterial;
-    expect(with_("wood", "light")).toBe("oak");
-    expect(with_("vinyl_plank", "medium")).toBe("honey");
-    expect(with_("laminate", "dark")).toBe("walnut");
-    expect(with_("carpet", "medium")).toBe("honey");
+  it("maps floor kinds exactly: woods by tone, carpet to carpet, tile to tile (mosaic in baths), concrete to concrete", () => {
+    const f = (floor: Realism["rooms"][number]["finishes"]["floor"], floorTone: "light" | "medium" | "dark", type: Parameters<typeof floorFinishFor>[1] = "living") =>
+      floorFinishFor({ floor, floorTone, wallColor: "#ffffff" }, type);
+    expect(f("wood", "light")).toBe("oak");
+    expect(f("vinyl_plank", "medium")).toBe("honey");
+    expect(f("laminate", "dark")).toBe("walnut");
+    expect(f("other", "medium")).toBe("honey");
+    expect(f("carpet", "light")).toBe("carpet-light");
+    expect(f("carpet", "medium")).toBe("carpet-light");
+    expect(f("carpet", "dark")).toBe("carpet-dark");
+    expect(f("tile", "light", "kitchen")).toBe("tile-light");
+    expect(f("tile", "medium", "kitchen")).toBe("tile-light");
+    expect(f("tile", "dark", "kitchen")).toBe("tile-dark");
+    expect(f("tile", "light", "bathroom")).toBe("tile-hex");
+    expect(f("tile", "dark", "bathroom")).toBe("tile-dark");
+    expect(f("concrete", "medium")).toBe("concrete");
   });
 
-  it("paints kitchen cabinets on the counter placeholders", () => {
-    const { scene, rooms } = setup();
-    const r = cabinetColours(scene, rooms, PLAN_REPLY);
-    const counter = r.scene.objects.find((o: SceneObject) => o.displayName.startsWith("Counter"))!;
-    expect(counter.materialOverrides?.["*"]?.colorHex).toBe("#2b3a4a");
+  it("shows a carpeted or tiled main room as carpet or tile, not wood", () => {
+    const { rooms } = setup();
+    const main = (floor: Realism["rooms"][number]["finishes"]["floor"], floorTone: "light" | "medium" | "dark") =>
+      finishAppearance(rooms, { ...PLAN_REPLY, rooms: [{ ...PLAN_REPLY.rooms[0], finishes: { floor, floorTone, wallColor: "#ffffff" } }] }).appearance.floorMaterial;
+    expect(main("carpet", "medium")).toBe("carpet-light");
+    expect(main("tile", "light")).toBe("tile-light");
+  });
+
+  it("lists every room's own finishes, ready for a per-room view", () => {
+    const { rooms } = setup();
+    const per = roomFinishes(rooms, PLAN_REPLY);
+    expect(per.map((r) => [r.room, r.floorMaterial])).toEqual([
+      ["r1", "walnut"],
+      ["r2", "carpet-light"],
+      ["r3", "tile-light"],
+    ]);
+    expect(per[0]).toMatchObject({ name: "Living", type: "living", wallColor: "#d8d2c4", trimColor: "#ffffff" });
   });
 });
 
