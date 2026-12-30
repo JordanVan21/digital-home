@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { PlanIR } from "@house/contracts";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
-import { renderOverlay, resolveSqft, runComparison, scorePlan, summarise, type TruthPlan } from "./compare";
+import { formatCompare, renderOverlay, resolveSqft, runComparison, scorePlan, summarise, type TruthPlan } from "./compare";
 import type { ModelRun } from "./models";
 
 const truth: TruthPlan = {
@@ -108,6 +108,42 @@ describe("scorePlan", () => {
   it("scores a missing reading as a fail", () => {
     const s = scorePlan(truth, 400, null, "t1");
     expect(s).toMatchObject({ ok: false, rooms: 0, pass: false, typeRecall: 0 });
+  });
+
+  it("scores a kitchen traced inside the living room with and without the nested carve", () => {
+    const nested = plan({
+      rooms: [
+        { id: "l", type: "living", polygon: [[0, 0], [300, 0], [300, 100], [0, 100]] },
+        { id: "k", type: "kitchen", polygon: [[200, 0], [300, 0], [300, 100], [200, 100]] },
+        { id: "b", type: "bathroom", polygon: [[0, 100], [300, 100], [300, 200], [0, 200]] },
+      ],
+      openings: [
+        { kind: "door", roomIds: ["l"], at: [100, 0], width_px: 30 },
+        { kind: "door", roomIds: ["l", "b"], at: [100, 100], width_px: 25 },
+      ],
+      edges: undefined,
+    });
+    const before = scorePlan(truth, 400, nested, "t1", { carveNested: false });
+    expect(before).toMatchObject({ ok: false, pass: false });
+    expect(before.reason).toMatch(/inside/);
+    const after = scorePlan(truth, 400, nested, "t1");
+    expect(after).toMatchObject({ ok: true, pass: true, adjacencyFound: 2 });
+  });
+});
+
+describe("formatCompare", () => {
+  it("adds a 'repair: nested carve' column and before/after totals", () => {
+    const sqft = { sqft: 400, beds: 0, baths: 1, units: ["Studio"], how: "sqft+label", siteSqft: null, flags: [] };
+    const good = scorePlan(truth, 400, plan(), "t1");
+    const bad = { ...good, ok: false, reason: "Kitchen lies entirely inside Living.", pass: false };
+    const md = formatCompare(
+      [{ truth, sqft, model: "claude", run: null, failure: null, score: bad, repaired: good, overlay: "x.png" }],
+      { promptVersion: "s1", stopped: {} },
+    );
+    expect(md).toMatch(/\| model \| overall \| 2D \| isometric \| after nested carve \|/);
+    expect(md).toMatch(/\| claude \| 0\/1 \| 0\/1 \| 0\/0 \| 1\/1 \|/);
+    expect(md).toMatch(/\| pass \| repair: nested carve \|/);
+    expect(md).toMatch(/\| no \| ok, 3\/3 rooms, adjacency 2\/2, pass \|/);
   });
 });
 

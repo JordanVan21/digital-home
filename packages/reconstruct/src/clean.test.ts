@@ -53,8 +53,9 @@ describe("cleanRooms", () => {
     expect(six.warnings.some((w) => /px gap between/.test(w))).toBe(false);
   });
 
-  it("rejects a room swallowed by its neighbour", () => {
-    const out = cleanRooms([{ id: "big", polygon: rect(0, 0, 200, 200) }, { id: "inner", polygon: rect(50, 50, 100, 100) }]);
-    expect(out.ok).toBe(false);
+  it("carves a room swallowed by its neighbour out of it (see nested.test.ts), keeping both", () => {
+    const out = ok(cleanRooms([{ id: "big", polygon: rect(0, 0, 200, 200) }, { id: "inner", polygon: rect(50, 50, 100, 100) }]));
+    expect(out.carves).toEqual([{ outer: "big", inner: "inner", pieces: [] }]);
+    expect(polygonArea(out.polygons.get("big")!) + polygonArea(out.polygons.get("inner")!)).toBeCloseTo(200 * 200);
   });
 });

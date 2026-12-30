@@ -7,8 +7,8 @@ import {
   type PlanIR,
   type RoomShell,
 } from "@house/contracts";
-import { cleanRooms } from "./clean";
-import { add, bbox, dist, mul, polygonArea, round, sub, type P } from "./geom";
+import { cleanRooms, type Carve } from "./clean";
+import { add, bbox, dist, mul, pointInPolygon, polygonArea, projectOnSegment, round, sub, type P } from "./geom";
 import { hashString, stableUuid } from "./ids";
 import { deriveScale, SQFT_TO_M2 } from "./scale";
 import {
@@ -35,6 +35,8 @@ export type BuildHints = {
    * caller (Task 4) passes the listing unit id here.
    */
   idSeed?: string;
+  /** Carve nested rooms out of their containers (default true). False is the pre-repair behaviour, kept for scoring. */
+  carveNested?: boolean;
 };
 export type BuildResult =
   | { ok: true; layout: HouseLayout; shells: RoomShell[]; warnings: string[] }
@@ -56,31 +58,35 @@ export function buildHouse(plan: PlanIR, hints: BuildHints = {}): BuildResult {
   const parsed = PlanIRSchema.safeParse(plan);
   if (!parsed.success)
     return { ok: false, reason: `Invalid plan: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}` };
-  const ir = parsed.data;
+  const ir0 = parsed.data;
   const warnings: string[] = [];
-  const name = new Map(ir.rooms.map((r) => [r.id, r.label ?? titleCase(r.type)]));
+  const name = new Map(ir0.rooms.map((r) => [r.id, r.label ?? titleCase(r.type)]));
   const nameOf = (id: string) => name.get(id) ?? id;
 
   // 1. Clean-up, in pixels. A provisional scale (labels, else plan, else sqft;
   // raw boxes, no wall insets) sizes the wall band that collapses to one partition.
   const provisional = deriveScale({
-    rooms: ir.rooms.map((r) => {
+    rooms: ir0.rooms.map((r) => {
       const b = bbox(r.polygon);
       return { id: r.id, bboxPx: { w: b.x1 - b.x0, h: b.y1 - b.y0 }, insetM: { x: 0, y: 0 }, dims: r.dims };
     }),
-    indoorAreaPx: ir.rooms
+    indoorAreaPx: ir0.rooms
       .filter((r) => !OUTDOOR_ROOM_TYPES.includes(r.type))
       .reduce((s, r) => s + Math.abs(polygonArea(r.polygon)), 0),
     sqft: hints.sqft,
-    planScale: ir.scale,
+    planScale: ir0.scale,
   });
   const cleaned = cleanRooms(
-    ir.rooms.map((r) => ({ id: r.id, name: nameOf(r.id), polygon: r.polygon })),
-    provisional.ok ? { partitionPx: PARTITION_M / provisional.metersPerPx } : {},
+    ir0.rooms.map((r) => ({ id: r.id, name: nameOf(r.id), polygon: r.polygon })),
+    { ...(provisional.ok ? { partitionPx: PARTITION_M / provisional.metersPerPx } : {}), carveNested: hints.carveNested },
   );
   if (!cleaned.ok) return { ok: false, reason: cleaned.reason };
   warnings.push(...cleaned.warnings);
   const polyPx = cleaned.polygons;
+  for (const [id, n] of cleaned.names ?? []) name.set(id, n);
+  const ir = applyCarves(ir0, cleaned.carves, polyPx, nameOf, warnings);
+  /** Carved containers: printed dims measured the room as drawn, before the carve. */
+  const carvedOuter = new Set(cleaned.carves.map((c) => c.outer));
   const outdoor = new Map(ir.rooms.map((r) => [r.id, OUTDOOR_ROOM_TYPES.includes(r.type)]));
 
   // 2. Walls vs open edges: an explicit PlanIR edge wins; otherwise a door
@@ -98,7 +104,7 @@ export function buildHouse(plan: PlanIR, hints: BuildHints = {}): BuildResult {
   const indoorAreaPx = ir.rooms.filter((r) => !outdoor.get(r.id)).reduce((s, r) => s + polygonArea(polyPx.get(r.id)!), 0);
   const scale = deriveScale({
     rooms: ir.rooms.map((r) => {
-      const b = bbox(polyPx.get(r.id)!);
+      const b = bbox(carvedOuter.has(r.id) ? r.polygon : polyPx.get(r.id)!);
       return { id: r.id, name: nameOf(r.id), bboxPx: { w: b.x1 - b.x0, h: b.y1 - b.y0 }, insetM: axisInsets(sidesPx.get(r.id)!), dims: r.dims };
     }),
     indoorAreaPx,
@@ -335,4 +341,72 @@ export function buildHouse(plan: PlanIR, hints: BuildHints = {}): BuildResult {
   const check = HouseLayoutSchema.safeParse(layout);
   if (!check.success) return { ok: false, reason: `Layout failed validation: ${check.error.issues[0].message}` };
   return { ok: true, layout, shells, warnings };
+}
+
+/**
+ * Folds clean-up's carves back into the plan: container parts become rooms of
+ * the container's type, and openings, fixtures and furniture tagged with the
+ * container move to whichever part (or carved room) they now sit in or on.
+ * Explicit edges naming the container also apply to its parts.
+ */
+function applyCarves(ir: PlanIR, carves: Carve[], polys: Map<string, P[]>, nameOf: (id: string) => string, warnings: string[]): PlanIR {
+  if (!carves.length) return ir;
+  const family = new Map<string, Set<string>>();
+  for (const c of carves) {
+    const f = family.get(c.outer) ?? new Set([c.outer]);
+    [c.inner, ...c.pieces].forEach((id) => f.add(id));
+    family.set(c.outer, f);
+  }
+  const typeOf = new Map(ir.rooms.map((r) => [r.id, r.type]));
+  const rooms: PlanIR["rooms"] = [
+    ...ir.rooms,
+    ...carves.flatMap((c) => c.pieces.map((id) => ({ id, type: typeOf.get(c.outer)!, label: nameOf(id), polygon: polys.get(id)! }))),
+  ];
+  const boundaryDist = (id: string, q: P) => {
+    const p = polys.get(id)!;
+    return Math.min(...p.map((a, i) => projectOnSegment(q, a, p[(i + 1) % p.length]).distance));
+  };
+  const moved = new Map<string, number>();
+  const note = (from: string, to: string) => moved.set(`${from}>${to}`, (moved.get(`${from}>${to}`) ?? 0) + 1);
+  /** On a wall: the family member whose outline is nearest. */
+  const onWall = (id: string, at: P, exclude: string[]) => {
+    const f = family.get(id);
+    if (!f) return id;
+    const best = [...f].filter((m) => !exclude.includes(m)).sort((x, y) => boundaryDist(x, at) - boundaryDist(y, at))[0];
+    if (!best || best === id || boundaryDist(best, at) >= boundaryDist(id, at) - 1) return id;
+    note(id, best);
+    return best;
+  };
+  /** In a room: the family member it sits inside. */
+  const within = (id: string, at: P) => {
+    const f = family.get(id);
+    if (!f || pointInPolygon(at, polys.get(id)!)) return id;
+    const best = [...f].find((m) => pointInPolygon(at, polys.get(m)!));
+    if (!best) return id;
+    note(id, best);
+    return best;
+  };
+  const openings = ir.openings.map((o) => {
+    const at: P = [o.at[0], o.at[1]];
+    return { ...o, roomIds: o.roomIds.map((rid) => onWall(rid, at, o.roomIds.filter((x) => x !== rid))) };
+  });
+  const fixtures = ir.fixtures.map((f) => ({ ...f, roomId: within(f.roomId, [f.at[0], f.at[1]]) }));
+  const furniture = ir.furniture?.map((f) => ({ ...f, roomId: within(f.roomId, [f.at[0], f.at[1]]) }));
+  const edges = [...(ir.edges ?? [])];
+  const has = new Set(edges.map((e) => pairKey(e.roomIds[0], e.roomIds[1])));
+  for (const c of carves)
+    for (const e of ir.edges ?? [])
+      for (const [k, other] of [[0, 1], [1, 0]] as const)
+        if (e.roomIds[k] === c.outer)
+          for (const piece of c.pieces) {
+            const key = pairKey(piece, e.roomIds[other]);
+            if (piece === e.roomIds[other] || has.has(key)) continue;
+            has.add(key);
+            edges.push({ roomIds: [piece, e.roomIds[other]], kind: e.kind });
+          }
+  for (const [k, n] of moved) {
+    const [from, to] = k.split(">");
+    warnings.push(`Moved ${n} item(s) or opening(s) tagged ${nameOf(from)} onto ${nameOf(to)}, where they sit after the carve.`);
+  }
+  return { ...ir, rooms, openings, fixtures, ...(furniture ? { furniture } : {}), ...(ir.edges || edges.length ? { edges } : {}) };
 }

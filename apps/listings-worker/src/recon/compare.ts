@@ -1,5 +1,6 @@
 // Structure-pass comparison, Claude vs Codex (Apartment List -> 3D POC, Task 3; spec §4.6).
-//   pnpm recon compare [--dry-run] [--only <id,...>] [--models claude,codex]
+//   pnpm recon compare [--dry-run] [--rescore] [--only <id,...>] [--models claude,codex]
+// --rescore re-scores the cached readings without calling any model.
 // Ground truth: .cache/recon/truth.json (labelled by the orchestrator). sqft: the matched
 // Apartment List unit in .cache/recon/coverage.json. Each (plan, model, prompt version) is
 // cached under .cache/recon/compare/results, so a rerun skips finished pairs; a usage limit
@@ -169,7 +170,8 @@ function adjacencyFound(truth: TruthPlan, layout: HouseLayout): number {
   return n;
 }
 
-export function scorePlan(truth: TruthPlan, sqft: number, plan: PlanIR | null, idSeed: string): Score {
+/** `carveNested: false` scores the reading as Task 3 did, before the nested-room repair. */
+export function scorePlan(truth: TruthPlan, sqft: number, plan: PlanIR | null, idSeed: string, opts: { carveNested?: boolean } = {}): Score {
   const rooms = plan?.rooms.length ?? 0;
   const doors = plan?.openings.filter((o) => o.kind === "door" || o.kind === "slider").length ?? 0;
   const base = {
@@ -185,7 +187,7 @@ export function scorePlan(truth: TruthPlan, sqft: number, plan: PlanIR | null, i
   };
   if (!plan)
     return { ...base, ok: false, reason: "no valid reading", adjacencyFound: 0, areaSqft: null, areaOff: null, areaWithin15: false, areaBasis: null, warnings: 0, pass: false };
-  const built = buildHouse(plan, { sqft, idSeed });
+  const built = buildHouse(plan, { sqft, idSeed, carveNested: opts.carveNested });
   if (!built.ok)
     return { ...base, ok: false, reason: built.reason, adjacencyFound: 0, areaSqft: null, areaOff: null, areaWithin15: false, areaBasis: null, warnings: 0, pass: false };
   const areaSqft = built.layout.scale.areaM2 / SQFT_TO_M2;
@@ -346,7 +348,10 @@ export type Row = {
   model: ModelName;
   run: ModelRun | null;
   failure: ModelRun | null;
+  /** Without the nested-room carve (Task 3's numbers). */
   score: Score;
+  /** With the nested-room carve. */
+  repaired: Score;
   overlay: string;
 };
 
@@ -364,28 +369,41 @@ function usageCell(r: ModelRun | null): string {
   return parts.join(" + retry: ");
 }
 
+function repairCell(after: Score, before: Score): string {
+  if (!after.ok) return `fail: ${(after.reason ?? "").replace(/\|/g, "/")}`;
+  const adj = after.adjacencyFound !== before.adjacencyFound || !before.ok ? `, adjacency ${after.adjacencyFound}/${after.adjacencyTotal}` : "";
+  return `ok, ${after.rooms}/${after.truthRooms} rooms${adj}, ${after.pass ? "pass" : "no"}`;
+}
+
 export function formatCompare(rows: Row[], meta: { promptVersion: string; stopped: Record<string, string | null> }): string {
   const lines: string[] = [];
   lines.push(`# Structure pass: Claude vs Codex`, ``);
   lines.push(`Prompt ${meta.promptVersion}. Claude \`${CLAUDE_STRUCTURE_MODEL}\`; Codex \`${CODEX_STRUCTURE_MODEL}\` at ${CODEX_STRUCTURE_EFFORT} effort.`);
   lines.push(`The bar: buildHouse ok AND room count within ±1 AND area within 15% of the listing.`, ``);
   for (const [m, why] of Object.entries(meta.stopped)) if (why) lines.push(`**${m} stopped:** ${why}`, ``);
-  lines.push(`## Totals`, ``, `| model | overall | 2D | isometric |`, `|---|---|---|---|`);
+  lines.push(
+    `Columns up to **pass** score each reading as Task 3 did. **repair: nested carve** re-scores the same cached reading with the nested-room carve in \`packages/reconstruct\` (a room ≥ 90% inside another is subtracted from it, keeping both).`,
+    ``,
+  );
+  lines.push(`## Totals`, ``, `| model | overall | 2D | isometric | after nested carve |`, `|---|---|---|---|---|`);
   for (const m of ["claude", "codex"] as const) {
     const rs = rows.filter((r) => r.model === m);
     if (!rs.length) continue;
     const t = summarise(rs.map((r) => ({ style: r.truth.style, score: r.score })));
-    lines.push(`| ${m} | ${t.overall.passes}/${t.overall.of} | ${t["2d"].passes}/${t["2d"].of} | ${t.isometric.passes}/${t.isometric.of} |`);
+    const a = summarise(rs.map((r) => ({ style: r.truth.style, score: r.repaired })));
+    lines.push(
+      `| ${m} | ${t.overall.passes}/${t.overall.of} | ${t["2d"].passes}/${t["2d"].of} | ${t.isometric.passes}/${t.isometric.of} | ${a.overall.passes}/${a.overall.of} |`,
+    );
   }
   lines.push(``, `## Per plan`, ``);
-  lines.push(`| plan | style | listed sqft | model | build | rooms (Δ) | types | adjacency | area (basis) | doors | pass | usage |`);
-  lines.push(`|---|---|---|---|---|---|---|---|---|---|---|---|`);
+  lines.push(`| plan | style | listed sqft | model | build | rooms (Δ) | types | adjacency | area (basis) | doors | pass | repair: nested carve | usage |`);
+  lines.push(`|---|---|---|---|---|---|---|---|---|---|---|---|---|`);
   for (const r of rows) {
     const s = r.score;
     const build = r.run ? (s.ok ? "ok" : `fail: ${s.reason}`) : r.failure ? `no run: ${r.failure.ok ? "" : r.failure.stop}` : "not run";
     const invalid = r.run && !r.run.ok ? `invalid: ${r.run.why.slice(0, 80)}` : build;
     lines.push(
-      `| ${r.truth.id} | ${r.truth.style} | ${Math.round(r.sqft.sqft)} | ${r.model} | ${invalid.replace(/\|/g, "/")} | ${s.rooms}/${s.truthRooms} (${s.roomDelta >= 0 ? "+" : ""}${s.roomDelta}) | ${Math.round(s.typeRecall * 100)}% | ${s.adjacencyFound}/${s.adjacencyTotal} | ${s.areaSqft == null ? "–" : Math.round(s.areaSqft)} ${pct(s.areaOff)} (${s.areaBasis ?? "–"}) | ${s.doors}/${s.truthDoors} | ${yn(s.pass)} | ${usageCell(r.run ?? r.failure)} |`,
+      `| ${r.truth.id} | ${r.truth.style} | ${Math.round(r.sqft.sqft)} | ${r.model} | ${invalid.replace(/\|/g, "/")} | ${s.rooms}/${s.truthRooms} (${s.roomDelta >= 0 ? "+" : ""}${s.roomDelta}) | ${Math.round(s.typeRecall * 100)}% | ${s.adjacencyFound}/${s.adjacencyTotal} | ${s.areaSqft == null ? "–" : Math.round(s.areaSqft)} ${pct(s.areaOff)} (${s.areaBasis ?? "–"}) | ${s.doors}/${s.truthDoors} | ${yn(s.pass)} | ${repairCell(r.repaired, r.score)} | ${usageCell(r.run ?? r.failure)} |`,
     );
   }
   lines.push(``, `## sqft sources`, ``);
@@ -404,6 +422,8 @@ export async function runCompareCli(argv: string[]): Promise<number> {
     return i >= 0 ? argv[i + 1] : undefined;
   };
   const dryRun = argv.includes("--dry-run");
+  // Re-score the cached readings only: no model is called; an uncached pair stays "not run".
+  const rescore = argv.includes("--rescore");
   const only = flag("--only")?.split(",");
   const models = (flag("--models")?.split(",") ?? ["claude", "codex"]) as ModelName[];
   const truth = TruthSchema.parse(JSON.parse(readFileSync(join(CACHE_DIR, "truth.json"), "utf8"))).plans.filter((p) => !only || only.includes(p.id));
@@ -427,8 +447,9 @@ export async function runCompareCli(argv: string[]): Promise<number> {
   }
 
   const runners: Partial<Record<ModelName, Runner>> = {};
-  if (models.includes("claude")) runners.claude = (i, p) => runClaude(i, p);
-  if (models.includes("codex")) runners.codex = (i, p) => runCodex(i, p);
+  const cachedOnly: Runner = async () => ({ ok: false, stop: "error", why: "not cached (--rescore never calls a model)", attempts: [] });
+  if (models.includes("claude")) runners.claude = rescore ? cachedOnly : (i, p) => runClaude(i, p);
+  if (models.includes("codex")) runners.codex = rescore ? cachedOnly : (i, p) => runCodex(i, p);
   const res = await runComparison(
     prepared.map((p) => ({ id: p.truth.id, images: [p.png], prompt: p.prompt })),
     runners,
@@ -439,11 +460,13 @@ export async function runCompareCli(argv: string[]): Promise<number> {
   for (const p of prepared)
     for (const model of Object.keys(runners) as ModelName[]) {
       const run = res.results[model][p.truth.id] ?? null;
-      const score = scorePlan(p.truth, p.sqft.sqft, run?.ok ? run.plan : null, `${p.truth.id}:${model}`);
+      const reading = run?.ok ? run.plan : null;
+      const score = scorePlan(p.truth, p.sqft.sqft, reading, `${p.truth.id}:${model}`, { carveNested: false });
+      const repaired = scorePlan(p.truth, p.sqft.sqft, reading, `${p.truth.id}:${model}`);
       const overlay = join(COMPARE_DIR, `${p.truth.id}.${model}.png`);
-      const caption = `${p.truth.id} / ${model}: ${run ? (run.ok ? (score.ok ? `built, ${score.rooms}/${score.truthRooms} rooms, area ${pct(score.areaOff)}, ${score.pass ? "PASS" : "fail"}` : `build failed: ${score.reason}`) : "invalid reply") : "not run"}`;
+      const caption = `${p.truth.id} / ${model}: ${run ? (run.ok ? (score.ok ? `built, ${score.rooms}/${score.truthRooms} rooms, area ${pct(score.areaOff)}, ${score.pass ? "PASS" : "fail"}` : `build failed: ${score.reason}`) : "invalid reply") : "not run"}${repaired.pass !== score.pass ? `; nested carve: ${repaired.pass ? "PASS" : "fail"}` : ""}`;
       await renderOverlay(p.png, run?.ok ? run.plan : null, overlay, caption.slice(0, 160));
-      rows.push({ truth: p.truth, sqft: p.sqft, model, run, failure: res.failures[model][p.truth.id] ?? null, score, overlay });
+      rows.push({ truth: p.truth, sqft: p.sqft, model, run, failure: res.failures[model][p.truth.id] ?? null, score, repaired, overlay });
     }
   const md = formatCompare(rows, { promptVersion: STRUCTURE_PROMPT_VERSION, stopped: res.stopped });
   writeFileSync(join(CACHE_DIR, "compare.md"), md);

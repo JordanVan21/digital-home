@@ -1,4 +1,5 @@
 import {
+  bbox,
   convexHull,
   dedupe,
   dist,
@@ -29,10 +30,18 @@ export const MERGE_PX = 4;
 export const GAP_PX = 6;
 /** A self-intersecting outline is replaced by its hull only if that changes the area less than this. */
 export const HULL_MAX_AREA_CHANGE = 0.1;
+/** A room at least this share inside a bigger one is a zone or closet traced within it: carve it out. */
+export const NEST_FRACTION = 0.9;
 
 export type CleanRoom = { id: string; name?: string; polygon: P[] };
+/**
+ * A nested room carved out of its container. `pieces` are extra room ids,
+ * present only when the carve cut the container into several parts (the
+ * largest part keeps the container's id); `names` holds their names.
+ */
+export type Carve = { outer: string; inner: string; pieces: string[] };
 export type CleanResult =
-  | { ok: true; polygons: Map<string, P[]>; warnings: string[] }
+  | { ok: true; polygons: Map<string, P[]>; warnings: string[]; carves: Carve[]; names?: Map<string, string> }
   | { ok: false; reason: string };
 
 export type CleanOptions = {
@@ -42,6 +51,8 @@ export type CleanOptions = {
    * passes max(GAP_PX, 0.35 m in px at a provisional scale). Default GAP_PX.
    */
   partitionPx?: number;
+  /** Carve nested rooms out of their containers (default true); false rejects them as before. */
+  carveNested?: boolean;
 };
 
 export function cleanRooms(rooms: CleanRoom[], opts: CleanOptions = {}): CleanResult {
@@ -102,7 +113,11 @@ export function cleanRooms(rooms: CleanRoom[], opts: CleanOptions = {}): CleanRe
     );
   tidyAll(polys);
 
-  // 4. Overlaps: the larger room keeps the overlap.
+  // 4. Overlaps. A room (≥ NEST_FRACTION) inside a bigger one is carved out
+  // of it, keeping both; otherwise the larger room keeps the overlap.
+  const carves: Carve[] = [];
+  const pieceNames = new Map<string, string>();
+  const takenIds = new Set(rooms.map((r) => r.id));
   for (let i = 0; i < rooms.length; i++)
     for (let j = i + 1; j < rooms.length; j++) {
       const ra = rooms[i],
@@ -119,6 +134,33 @@ export function cleanRooms(rooms: CleanRoom[], opts: CleanOptions = {}): CleanRe
       }
       const { overlap, loops } = rectilinearDifference(smallPoly, bigPoly);
       if (overlap < 0.5) continue;
+      const share = overlap / Math.abs(polygonArea(smallPoly));
+      if (opts.carveNested !== false && share >= NEST_FRACTION) {
+        const cut = carveOut(bigPoly, smallPoly, partitionPx);
+        if (!cut.ok) return { ok: false, reason: `${name(small)} lies inside ${name(big)}, and ${cut.reason}` };
+        const [keep, ...rest] = cut.outer;
+        polys.set(big.id, keep);
+        polys.set(small.id, cut.inner);
+        const pieces = rest.map((poly, k) => {
+          let id = `${big.id}~${k + 2}`;
+          while (takenIds.has(id)) id += "'";
+          takenIds.add(id);
+          polys.set(id, poly);
+          pieceNames.set(id, `${name(big)} (part ${k + 2})`);
+          return id;
+        });
+        carves.push({ outer: big.id, inner: small.id, pieces });
+        const shape = keep.length === 4 ? "is now a rectangle" : `now has ${keep.length} corners`;
+        warnings.push(
+          `${name(small)} lay inside ${name(big)} (${Math.round(share * 100)}%); carved it out of ${name(big)}, which ${shape}.`,
+          ...cut.notes.map((n) => `${name(small)} in ${name(big)}: ${n}`),
+        );
+        if (pieces.length)
+          warnings.push(
+            `The carve split ${name(big)} into ${pieces.length + 1} parts; kept each as its own room (${pieces.map((p) => pieceNames.get(p)).join(", ")}).`,
+          );
+        continue;
+      }
       const outers = loops.filter((l) => polygonArea(l) > 0).sort((x, y) => polygonArea(y) - polygonArea(x));
       if (!outers.length) return { ok: false, reason: `${name(small)} lies entirely inside ${name(big)}.` };
       if (loops.some((l) => polygonArea(l) < 0))
@@ -132,13 +174,96 @@ export function cleanRooms(rooms: CleanRoom[], opts: CleanOptions = {}): CleanRe
     }
 
   // 5. Final check.
-  for (const room of rooms) {
+  for (const room of [...rooms, ...[...pieceNames].map(([id, n]) => ({ id, name: n }))]) {
     const p = removeCollinear(polys.get(room.id)!);
     if (p.length < 3 || selfIntersects(p) || polygonArea(p) < 1)
-      return { ok: false, reason: `${name(room)}'s outline is degenerate after clean-up (too thin, or collapsed by gap closing).` };
+      return { ok: false, reason: `${room.name ?? room.id}'s outline is degenerate after clean-up (too thin, or collapsed by gap closing).` };
     polys.set(room.id, p);
   }
-  return { ok: true, polygons: polys, warnings };
+  return { ok: true, polygons: polys, warnings, carves, ...(pieceNames.size ? { names: pieceNames } : {}) };
+}
+
+type CarveResult = { ok: true; outer: P[][]; inner: P[]; notes: string[] } | { ok: false; reason: string };
+
+/**
+ * outer \ inner for a rectilinear room nested in another. The inner room's
+ * edges within `tolPx` of a parallel container wall snap onto it first (no
+ * slivers); an inner room touching no container wall is stretched to the
+ * nearest one, since a polygon can't hold a hole. Returns the container's
+ * parts, largest first, and the (possibly adjusted) inner room.
+ */
+function carveOut(outer: P[], innerIn: P[], tolPx: number): CarveResult {
+  const notes: string[] = [];
+  let inner = snapOnto(innerIn, outer, tolPx);
+  if (inner !== innerIn) notes.push(`snapped its edges onto the walls within ${Math.round(tolPx)} px.`);
+  let diff = rectilinearDifference(outer, inner);
+  if (diff.loops.some((l) => polygonArea(l) < 0)) {
+    const grown = growToNearestWall(inner, outer);
+    if (!grown) return { ok: false, reason: "touches none of its walls." };
+    inner = rectilinearBoolean(inner, grown.rect, (a, b) => a || b).loops.find((l) => polygonArea(l) > 0)!;
+    notes.push(`it touched none of the walls, so it was stretched ${Math.round(grown.gap)} px to the nearest wall.`);
+    diff = rectilinearDifference(outer, inner);
+    if (diff.loops.some((l) => polygonArea(l) < 0)) return { ok: false, reason: "carving it out would leave a hole." };
+  }
+  const parts = diff.loops.filter((l) => polygonArea(l) > 0).sort((x, y) => polygonArea(y) - polygonArea(x));
+  const kept = parts.filter((l, k) => {
+    const b = bbox(l);
+    const sliver = k > 0 && Math.min(b.x1 - b.x0, b.y1 - b.y0) <= tolPx;
+    if (sliver) notes.push(`dropped a ${Math.round(Math.min(b.x1 - b.x0, b.y1 - b.y0))} px sliver of the container left by the carve.`);
+    return !sliver;
+  });
+  if (!kept.length) return { ok: false, reason: "nothing of the container would be left." };
+  return { ok: true, outer: kept, inner, notes };
+}
+
+/** Moves inner's axis lines onto a parallel container edge within tol that runs alongside them. */
+function snapOnto(inner: P[], outer: P[], tol: number): P[] {
+  let out = inner;
+  for (const axis of [0, 1] as const) {
+    const other = axis === 0 ? 1 : 0;
+    const b = bbox(out);
+    const [lo, hi] = axis === 0 ? [b.y0, b.y1] : [b.x0, b.x1];
+    const lines = outer
+      .map((a, i) => [a, outer[(i + 1) % outer.length]] as const)
+      .filter(([a, c]) => a[axis] === c[axis] && Math.min(hi, Math.max(a[other], c[other])) - Math.max(lo, Math.min(a[other], c[other])) > 1)
+      .map(([a]) => a[axis]);
+    const target = new Map<number, number>();
+    for (const v of new Set(out.map((p) => p[axis]))) {
+      const near = lines.filter((c) => c !== v && Math.abs(c - v) <= tol).sort((x, y) => Math.abs(x - v) - Math.abs(y - v))[0];
+      if (near !== undefined) target.set(v, near);
+    }
+    if (!target.size) continue;
+    const moved = removeCollinear(out.map((p) => {
+      const q: P = [p[0], p[1]];
+      q[axis] = target.get(p[axis]) ?? p[axis];
+      return q;
+    }));
+    if (moved.length >= 3 && !selfIntersects(moved) && polygonArea(moved) > 0) out = moved;
+  }
+  return out;
+}
+
+/** The strip from inner's bounding box to the closest container wall it faces. */
+function growToNearestWall(inner: P[], outer: P[]): { rect: P[]; gap: number } | null {
+  const b = bbox(inner);
+  let best: { rect: P[]; gap: number } | null = null;
+  const consider = (gap: number, rect: P[]) => {
+    if (gap > 0 && (!best || gap < best.gap)) best = { rect, gap };
+  };
+  outer.forEach((a, i) => {
+    const c = outer[(i + 1) % outer.length];
+    if (a[0] === c[0] && Math.min(b.y1, Math.max(a[1], c[1])) - Math.max(b.y0, Math.min(a[1], c[1])) > 0) {
+      const x = a[0];
+      if (x >= b.x1) consider(x - b.x1, [[b.x1, b.y0], [x, b.y0], [x, b.y1], [b.x1, b.y1]]);
+      if (x <= b.x0) consider(b.x0 - x, [[x, b.y0], [b.x0, b.y0], [b.x0, b.y1], [x, b.y1]]);
+    }
+    if (a[1] === c[1] && Math.min(b.x1, Math.max(a[0], c[0])) - Math.max(b.x0, Math.min(a[0], c[0])) > 0) {
+      const y = a[1];
+      if (y >= b.y1) consider(y - b.y1, [[b.x0, b.y1], [b.x1, b.y1], [b.x1, y], [b.x0, y]]);
+      if (y <= b.y0) consider(b.y0 - y, [[b.x0, y], [b.x1, y], [b.x1, b.y0], [b.x0, b.y0]]);
+    }
+  });
+  return best;
 }
 
 function tidyAll(polys: Map<string, P[]>) {
@@ -296,6 +421,11 @@ function polygonsOverlap(a: P[], b: P[]): boolean {
  * Returns the overlap area and the difference's boundary loops (holes negative).
  */
 export function rectilinearDifference(a: P[], b: P[]): { overlap: number; loops: P[][] } {
+  return rectilinearBoolean(a, b, (inA, inB) => inA && !inB);
+}
+
+/** Any boolean of two rectilinear polygons (`keep` picks grid cells by membership); loops as above. */
+export function rectilinearBoolean(a: P[], b: P[], keep: (inA: boolean, inB: boolean) => boolean): { overlap: number; loops: P[][] } {
   const uniq = (v: number[]) => [...new Set(v)].sort((x, y) => x - y);
   const xs = uniq([...a, ...b].map((p) => p[0])),
     ys = uniq([...a, ...b].map((p) => p[1]));
@@ -313,7 +443,7 @@ export function rectilinearDifference(a: P[], b: P[]): { overlap: number; loops:
       const inA = pointInPolygon(c, a),
         inB = pointInPolygon(c, b);
       if (inA && inB) overlap += (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j]);
-      if (!inA || inB) continue;
+      if (!keep(inA, inB)) continue;
       const p00: P = [xs[i], ys[j]],
         p10: P = [xs[i + 1], ys[j]],
         p11: P = [xs[i + 1], ys[j + 1]],

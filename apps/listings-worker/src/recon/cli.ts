@@ -5,7 +5,7 @@
 //   pnpm recon sweep [--skip-import] [--resume] [--no-chrome] [--no-db] [--only <alId,...>]
 //                                  shortlist import + floor-plan coverage; --resume reuses today's
 //                                  Chrome site results (after a Claude usage limit)
-//   pnpm recon compare [--dry-run] [--only <id,...>] [--models claude,codex]
+//   pnpm recon compare [--dry-run] [--rescore] [--only <id,...>] [--models claude,codex]
 //                                  structure pass, Claude vs Codex, scored against truth.json (Task 3);
 //                                  cached per plan/model/prompt version, so a rerun resumes
 // Needs the Mac on AC power (Chrome runs are long). Read-only browsing only.
