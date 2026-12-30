@@ -130,7 +130,7 @@ function makeMaterial(role: CabinetPartRole, run: CabinetRun, invalidate: () => 
     case "basin":
       return run.use === "vanity"
         ? std("cabinet-basin", { color: "#f7f7f5", roughness: 0.12 })
-        : std("cabinet-basin", { color: "#c9cacb", metalness: 0.8, roughness: 0.32 });
+        : std("cabinet-basin", { color: "#8e9193", metalness: 0.7, roughness: 0.38 });
     case "faucet":
       return std("cabinet-faucet", { color: "#d7d8d9", metalness: 1, roughness: 0.18 });
     case "appliance":

@@ -5,6 +5,7 @@ import { Box3, Mesh, MeshStandardMaterial, Vector3 } from "three";
 import { createFixtureScene, type SceneObject } from "@house/contracts";
 import { cabinetRunSize } from "@house/scene-engine";
 import { Model } from "./Model";
+import { createEditor } from "../state/editor";
 vi.mock("@react-three/drei", () => ({ useGLTF: () => ({ scene: null }), Html: () => null }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,4 +80,18 @@ it("still draws a labelled proxy for an object with neither a model nor procedur
   } finally {
     await r.unmount();
   }
+});
+
+it("is an ordinary object to the editor: it can be selected and deleted, and undo brings it back", () => {
+  const e = createEditor();
+  const base = e.working();
+  const obj = { ...cabinets("00000000-0000-4000-8000-00000000c004"), transform: { ...base.objects[0].transform, position: [0.5, 0, 1.2] as [number, number, number] } };
+  e.scene.setState({ scene: { ...base, objects: [...base.objects, obj] }, ready: true });
+  e.select(obj.id);
+  expect(e.selected()?.procedural?.kind).toBe("cabinetRun");
+  expect(e.suggest({ type: "delete", objectId: obj.id })).toBe(true);
+  expect(e.working().objects.some((o) => o.id === obj.id)).toBe(false);
+  e.travel("undo");
+  expect(e.working().objects.find((o) => o.id === obj.id)?.procedural).toEqual(run);
+  e.dispose();
 });
