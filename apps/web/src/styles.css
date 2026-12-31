@@ -354,17 +354,16 @@ kbd {
 .view-controls {
   position: absolute;
   right: 24px;
-  top: 50%;
-  transform: translateY(-50%);
+  bottom: 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   z-index: 3;
 }
 .view-controls .round {
-  width: 46px;
-  height: 46px;
+  width: 40px;
+  height: 40px;
 }
 .view-controls .round.active {
   background: var(--accent);
@@ -406,16 +405,21 @@ kbd {
 /* ---------- Inspector card ---------- */
 .inspector {
   position: absolute;
-  right: 90px;
-  top: 112px;
+  right: 24px;
+  top: 142px;
   width: 260px;
-  max-height: calc(100dvh - 220px);
+  max-height: calc(100dvh - 166px);
   overflow: auto;
   scrollbar-width: none;
-  padding: 16px;
-  border-radius: 24px;
-  z-index: 3;
+  padding: 12px 14px 14px 18px;
+  border-radius: 20px;
+  z-index: 4;
   animation: appear 0.18s ease-out;
+}
+/* Object details sit beside the view buttons, under the Design switch. */
+.inspector.details-panel {
+  right: 76px;
+  max-height: calc(100dvh - 220px);
 }
 .panel-heading {
   display: flex;
@@ -466,7 +470,7 @@ kbd {
 }
 .inspector h2 {
   font-family: Manrope, sans-serif;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.3px;
   margin-top: 12px;
@@ -1109,11 +1113,11 @@ kbd {
   }
   .view-controls {
     right: 12px;
+    bottom: 12px;
   }
   .inspector {
-    right: 70px;
-    top: 92px;
-    width: min(240px, calc(100vw - 150px));
+    right: 12px;
+    top: 136px;
   }
   .measurements {
     right: 12px;
@@ -1188,10 +1192,11 @@ kbd {
 .camera-menu-container {
   position: relative;
 }
+/* The view buttons sit in the bottom-right corner: the menu opens upward beside them. */
 .camera-menu {
   position: absolute;
-  right: 60px;
-  top: 0;
+  right: 52px;
+  bottom: 0;
   width: 170px;
   padding: 7px;
   border-radius: 16px;
@@ -1364,21 +1369,26 @@ kbd {
   filter: none;
 }
 
-.navigation-controls {
+/* Mouse controls and the wall toggle share one row in the bottom-left corner. */
+.bottom-controls {
   position: absolute;
   left: 24px;
   bottom: 24px;
   z-index: 4;
   display: flex;
-  gap: 3px;
-  padding: 5px;
+  align-items: center;
+  gap: 8px;
+}
+.navigation-controls {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
   border-radius: 999px;
 }
 .navigation-controls button {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 10px 13px;
+  padding: 8px 10px;
   border-radius: 999px;
   color: var(--ink-soft);
 }
@@ -1396,20 +1406,16 @@ kbd {
   box-shadow: inset 0 1px 0 var(--contrast-top-edge);
 }
 .wall-mode-toggle {
-  position: absolute;
-  left: 24px;
-  bottom: 84px;
-  z-index: 4;
   display: flex;
-  gap: 3px;
+  gap: 2px;
   padding: 4px;
   border-radius: 999px;
 }
 .wall-mode-toggle button {
-  padding: 7px 13px;
+  padding: 7px 12px;
   border-radius: 999px;
   color: var(--ink-soft);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .wall-mode-toggle button:hover:not(:disabled) {
   background: var(--glass-inset);
@@ -1422,12 +1428,7 @@ kbd {
 .wall-mode-toggle button:disabled {
   opacity: 0.6;
 }
-@media (max-width: 760px) {
-  .wall-mode-toggle {
-    left: 12px;
-    bottom: 72px;
-  }
-}
+
 .canvas-wrap:is(.camera-orbit, .camera-pan) canvas {
   cursor: grab;
 }
@@ -1435,12 +1436,9 @@ kbd {
   cursor: grabbing;
 }
 @media (max-width: 760px) {
-  .navigation-controls {
+  .bottom-controls {
     left: 12px;
     bottom: 12px;
-  }
-  .navigation-controls button {
-    padding: 9px 10px;
   }
 }
 
@@ -1538,55 +1536,26 @@ kbd {
 }
 
 /* ---------- Listing panel (rebuilt apartments) ---------- */
+/* Starts as a chip beside the Objects button; opens into a card below it. */
 .listing-panel {
   position: absolute;
-  right: 364px;
-  top: 112px;
+  left: 182px;
+  top: 123px;
   width: 300px;
-  max-height: calc(100dvh - 220px);
+  max-height: calc(100dvh - 211px);
   overflow: auto;
   scrollbar-width: none;
-  padding: 16px;
-  border-radius: 24px;
-  z-index: 3;
+  padding: 12px 14px 14px 18px;
+  border-radius: 20px;
+  z-index: 4;
   animation: appear 0.18s ease-out;
   background-color: var(--glass-panel-fill);
 }
-.listing-panel.is-collapsed {
-  width: auto;
-  padding: 8px 14px;
-  border-radius: 999px;
-}
-.listing-panel .panel-heading {
-  margin-bottom: 0;
-}
-.listing-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: none;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-  padding: 4px 0;
-}
-.listing-toggle:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
-  border-radius: 8px;
-}
-.listing-chevron {
-  transition: transform 0.15s;
-  transform: rotate(90deg);
-}
-.listing-toggle[aria-expanded="true"] .listing-chevron {
-  transform: rotate(-90deg);
-}
 .listing-body h2 {
-  margin: 8px 0 2px;
-  font-size: 18px;
+  margin: 4px 0 2px;
+  font-family: Manrope, sans-serif;
+  font-size: 15px;
+  font-weight: 600;
 }
 .listing-plan {
   display: block;
@@ -1685,18 +1654,14 @@ kbd {
   font-size: 13px;
 }
 @media (max-width: 760px) {
+  /* Phones: a chip above the controls row; open, a bottom sheet (FloatingPanel .is-sheet). */
   .listing-panel {
-    right: 70px;
     left: 12px;
     top: auto;
-    bottom: 76px;
-    width: auto;
-    max-height: 50dvh;
-    z-index: 4;
+    bottom: 64px;
   }
   .listing-panel.is-collapsed {
-    left: 12px;
-    right: auto;
+    max-width: calc(100vw - 86px);
   }
   .listing-photos img {
     width: 104px;
@@ -1752,42 +1717,35 @@ kbd {
   outline-offset: 2px;
 }
 
-/* ---------- House view (whole apartment): name and design switch ---------- */
+/* ---------- House view (whole apartment): design switch ---------- */
+/* A compact pill in the top-right corner, under the top bar. */
 .house-bar {
   position: absolute;
-  left: 50%;
-  top: 100px;
-  transform: translateX(-50%);
+  right: 24px;
+  top: 96px;
   display: flex;
   align-items: center;
-  gap: 10px;
-  max-width: calc(100% - 32px);
-  padding: 6px 6px 6px 16px;
+  gap: 8px;
+  padding: 4px 4px 4px 20px;
   border-radius: 999px;
   z-index: 4;
-  font-size: 13px;
-}
-.house-bar-name {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+  font-size: 12.5px;
 }
 .house-bar-label {
   color: var(--muted);
   white-space: nowrap;
+  cursor: default;
 }
 .segmented {
   display: flex;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border-radius: 999px;
   background: var(--glass-inset);
   flex-shrink: 0;
 }
 .segmented button {
-  padding: 6px 12px;
+  padding: 5px 11px;
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 500;
@@ -1812,17 +1770,137 @@ kbd {
   color: var(--muted);
 }
 @media (max-width: 760px) {
-  /* Phones: the side nav and inspector take the top, so the bar sits above the bottom controls. */
   .house-bar {
-    top: auto;
-    bottom: 84px;
-    left: 12px;
     right: 12px;
-    transform: none;
-    max-width: none;
-    padding-left: 12px;
+    top: 92px;
+    padding-left: 16px;
   }
   .house-bar-label {
     display: none;
+  }
+}
+
+/* ---------- Movable floating panels (FloatingPanel.tsx) ---------- */
+/* Each panel's default place is its own class above; a moved panel gets inline left/top. */
+.floating-panel.is-collapsed {
+  width: auto;
+  max-width: 300px;
+  height: 36px;
+  padding: 0 12px 0 18px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+/* A panel the viewer placed stays above the fixed controls it may now overlap. */
+.floating-panel.is-moved,
+.floating-panel.is-dragging {
+  z-index: 7;
+  /* Don't replay the entrance animation when a drag ends. */
+  animation: none;
+}
+.floating-panel.is-dragging {
+  user-select: none;
+  animation: none;
+  box-shadow:
+    0 14px 40px rgba(0, 0, 0, 0.16),
+    inset 0 1px 0 var(--glass-highlight);
+}
+/* The grab handle: a dotted grip at the panel's left edge that appears on hover or focus. */
+.panel-grip {
+  position: absolute;
+  left: 3px;
+  top: 9px;
+  width: 12px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background-color: transparent;
+  background-image: radial-gradient(circle, currentColor 1.1px, transparent 1.5px);
+  background-size: 6px 6px;
+  background-position: center;
+  cursor: grab;
+  touch-action: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.floating-panel:hover > .panel-grip,
+.floating-panel.is-dragging > .panel-grip,
+.panel-grip:focus-visible {
+  opacity: 1;
+}
+.panel-grip:hover {
+  background-color: var(--glass-inset);
+}
+.panel-grip:active {
+  cursor: grabbing;
+}
+.panel-grip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (hover: none) {
+  .panel-grip {
+    opacity: 0.55;
+  }
+}
+/* A panel's header doubles as its chip: icon, name, chevron. */
+.panel-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 0;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.floating-panel:not(.is-collapsed) > .panel-toggle {
+  color: var(--muted);
+  font-size: 11px;
+  padding: 2px 0 6px;
+}
+.panel-toggle-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.panel-chevron {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+.panel-toggle[aria-expanded="true"] .panel-chevron {
+  transform: rotate(180deg);
+}
+.panel-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+.finishes-panel .inspector-section {
+  border-top: 0;
+  padding-top: 2px;
+}
+@media (max-width: 760px) {
+  /* Phones: an open panel is a bottom sheet over the controls, at most 40% of the screen. */
+  .floating-panel.is-sheet {
+    left: 12px;
+    right: 12px;
+    top: auto;
+    bottom: 12px;
+    width: auto;
+    max-width: none;
+    max-height: 40dvh;
+    z-index: 8;
   }
 }

@@ -101,8 +101,8 @@ export function NavigationControls() {
           disabled={dragging}
           title={
             id === "edit"
-              ? "Select and edit furniture"
-              : `Left-drag to ${text.toLowerCase()} without selecting furniture`
+              ? `${text}: select and move furniture`
+              : `${text}: left-drag to ${text.toLowerCase()} without selecting furniture`
           }
           onClick={() =>
             editor.interaction.setState({
@@ -112,8 +112,7 @@ export function NavigationControls() {
             })
           }
         >
-          <Icon size={16} />
-          <span>{text}</span>
+          <Icon size={16} aria-hidden />
         </button>
       ))}
     </div>

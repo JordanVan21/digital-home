@@ -9,7 +9,10 @@ vi.mock("../listings/roomListing", () => ({
   loadRoomListing: h.load,
   signPlanImage: h.sign,
 }));
-import { ListingPanel } from "./ListingPanel";
+import { ListingPanel, listingChipName } from "./ListingPanel";
+
+/** The panel starts as a chip: open it. */
+const openListing = async () => fireEvent.click(await screen.findByRole("button", { name: /^Listing/ }));
 
 const listing = {
   unitId: "u1",
@@ -35,6 +38,7 @@ afterEach(cleanup);
 describe("ListingPanel", () => {
   it("shows facts, plan, photos and links for a linked room", async () => {
     render(<ListingPanel roomId="room-1" />);
+    await openListing();
     expect(await screen.findByText("The Maple")).toBeTruthy();
     expect(screen.getByText(/A2 · 2 bed · 1\.5 bath · 900 sq ft · from \$3,500\/mo/)).toBeTruthy();
     expect(screen.getByAltText("Floor plan, A2").getAttribute("src")).toBe("https://x/signed.png");
@@ -58,6 +62,7 @@ describe("ListingPanel", () => {
   it("says so when the plan image is missing", async () => {
     h.sign.mockResolvedValue(null);
     render(<ListingPanel roomId="room-1" />);
+    await openListing();
     expect(await screen.findByText("No floor plan image for this home.")).toBeTruthy();
     expect(screen.queryByLabelText("Enlarge floor plan")).toBeNull();
     expect(screen.getByAltText("The Maple, photo 2")).toBeTruthy();
@@ -66,21 +71,35 @@ describe("ListingPanel", () => {
   it("offers a retry when loading fails", async () => {
     h.load.mockRejectedValueOnce(new Error("x"));
     render(<ListingPanel roomId="room-1" />);
+    await openListing();
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("The Maple")).toBeTruthy();
   });
 
-  it("collapses and expands", async () => {
+  it("starts as a chip naming the home, opens on click and collapses again", async () => {
     render(<ListingPanel roomId="room-1" />);
-    await screen.findByText("The Maple");
-    fireEvent.click(screen.getByRole("button", { name: /Listing/ }));
+    const chip = await screen.findByRole("button", { name: "Listing · The Maple A2" });
+    expect(chip.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("The Maple")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Listing/ }));
+    // Movable by its own handle.
+    expect(screen.getByRole("button", { name: "Move Listing" })).toBeTruthy();
+    fireEvent.click(chip);
     expect(screen.getByText("The Maple")).toBeTruthy();
+    const toggle = screen.getByRole("button", { name: "Listing" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(toggle);
+    expect(screen.queryByText("The Maple")).toBeNull();
+  });
+
+  it("shortens the building name for the chip", () => {
+    expect(listingChipName({ building: "Terra House Apartments", unitLabel: "A1" })).toBe("Terra House A1");
+    expect(listingChipName({ building: "Mill Creek", unitLabel: "Kipling" })).toBe("Mill Creek Kipling");
+    expect(listingChipName({ building: "Apartments", unitLabel: "B" })).toBe("Apartments B");
   });
 
   it("enlarges the plan in a lightbox and closes it with Escape", async () => {
     render(<ListingPanel roomId="room-1" />);
+    await openListing();
     fireEvent.click(await screen.findByLabelText("Enlarge floor plan"));
     const dialog = screen.getByRole("dialog");
     expect(dialog.querySelector("img")?.getAttribute("src")).toBe("https://x/signed.png");
@@ -91,6 +110,7 @@ describe("ListingPanel", () => {
 
   it("steps through photos with buttons and arrow keys", async () => {
     render(<ListingPanel roomId="room-1" />);
+    await openListing();
     fireEvent.click(await screen.findByLabelText("Enlarge photo 2 of 3"));
     const shown = () => screen.getByRole("dialog").querySelector("img")?.getAttribute("src");
     expect(shown()).toBe(listing.photos[1]);

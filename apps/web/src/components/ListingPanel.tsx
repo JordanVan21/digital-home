@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -9,6 +10,7 @@ import {
 } from "lucide-react";
 import { editor } from "../state/editor";
 import { Button } from "./Button";
+import { FloatingPanel, usePhoneLayout } from "./FloatingPanel";
 import {
   loadRoomListing,
   signPlanImage,
@@ -26,6 +28,12 @@ function facts(l: RoomListing) {
     out.push(`${l.sqftMin.toLocaleString("en-US")} sq ft`);
   if (l.rentMinCents != null) out.push(`from ${money(l.rentMinCents)}/mo`);
   return out;
+}
+
+/** "Terra House Apartments" + "A1" -> "Terra House A1", for the collapsed chip. */
+export function listingChipName(l: Pick<RoomListing, "building" | "unitLabel">) {
+  const building = l.building.replace(/\s+(apartment homes|apartments|residences)$/i, "").trim() || l.building;
+  return `${building} ${l.unitLabel}`.trim();
 }
 
 type Shot = { src: string; alt: string };
@@ -124,9 +132,9 @@ export function ListingPanel({ roomId }: { roomId: string }) {
     | { kind: "error" }
     | { kind: "ready"; listing: RoomListing; plan: string | null }
   >({ kind: "loading" });
-  const [open, setOpen] = useState(
-    () => typeof window === "undefined" || window.innerWidth > 760,
-  );
+  // Starts as a small chip so the house stays in view; a click opens the details.
+  const [open, setOpen] = useState(false);
+  const phone = usePhoneLayout();
   const [view, setView] = useState<
     { set: "plan" | "photos"; index: number } | null
   >(null);
@@ -180,24 +188,29 @@ export function ListingPanel({ roomId }: { roomId: string }) {
       : [];
   return (
     <>
-      <aside
-        className={`listing-panel glass${open ? "" : " is-collapsed"}`}
+      <FloatingPanel
+        id="listing"
+        label="Listing"
+        as="aside"
         aria-label="Listing"
+        className={`listing-panel glass${open ? "" : " is-collapsed"}`}
+        sheet={phone && open}
       >
-        <div className="panel-heading">
-          <button
-            type="button"
-            className="listing-toggle"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            <Home size={14} />
-            <span>Listing</span>
-            <ChevronRight size={14} className="listing-chevron" />
-          </button>
-        </div>
+        <button
+          type="button"
+          className="panel-toggle"
+          aria-expanded={open}
+          title={open ? "Hide the listing" : "Show the listing: floor plan, photos and links"}
+          onClick={() => setOpen(!open)}
+        >
+          <Home size={14} aria-hidden />
+          <span className="panel-toggle-text">
+            {state.kind === "ready" && !open ? `Listing · ${listingChipName(state.listing)}` : "Listing"}
+          </span>
+          <ChevronDown size={14} className="panel-chevron" aria-hidden />
+        </button>
         {open && body}
-      </aside>
+      </FloatingPanel>
       {view && shots[view.index] && (
         <Lightbox
           shots={shots}

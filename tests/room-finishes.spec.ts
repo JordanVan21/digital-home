@@ -20,30 +20,26 @@ test("reviews room finishes, keeps furniture fixed, saves them, and switches wal
         .objects.map((o: { transform: unknown }) => o.transform);
     });
   const before = await transforms();
+  // Nothing selected: finishes start as a chip.
+  const finishes = page.getByRole("button", { name: "Room finishes", exact: true });
+  await finishes.click();
   await page.getByLabel("Floor finish").selectOption("walnut");
   await expect(
     page.getByRole("button", { name: /^Accept suggestions/ }),
   ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Walls: Cut away", exact: true })
-    .click();
-  await expect(
-    page.getByRole("button", { name: "Walls: Fade", exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Walls: Fade", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Walls: Show", exact: true }),
-  ).toBeVisible();
+  await page.getByRole("radio", { name: "Realistic" }).click();
+  await expect(page.getByRole("radio", { name: "Realistic" })).toBeChecked();
+  await page.getByRole("radio", { name: "Viewing" }).click();
+  await expect(page.getByRole("radio", { name: "Viewing" })).toBeChecked();
   expect(await transforms()).toEqual(before);
   await page.getByRole("button", { name: /^Accept suggestions/ }).click();
   await expect(
     page.getByRole("status").filter({ hasText: "Saved" }),
   ).toBeVisible();
   await page.reload();
+  await page.getByRole("button", { name: "Room finishes", exact: true }).click();
   await expect(page.getByLabel("Floor finish")).toHaveValue("walnut");
   expect(await transforms()).toEqual(before);
-  await expect(
-    page.getByRole("button", { name: "Walls: Cut away", exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Viewing" })).toBeChecked();
   expect(errors).toEqual([]);
 });

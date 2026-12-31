@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { lightSpecFor } from "../scene/lightBudget";
 import { RoomInspector } from "./RoomInspector";
+import { FloatingPanel, usePhoneLayout } from "./FloatingPanel";
 import { useStore } from "zustand";
 import {
   ArrowDownToLine,
@@ -32,8 +33,10 @@ export function InspectorPanel() {
   const acceptedScene = useStore(editor.scene, (s) => s.scene);
   const tool = useStore(editor.interaction, (s) => s.tool);
   const asset = object?.assetId ? assetById[object.assetId] : undefined;
-  if (!open) return null;
+  const phone = usePhoneLayout();
+  // Nothing selected: the room finishes chip (it opens on click). Details show for a selection.
   if (!object) return <RoomInspector />;
+  if (!open) return null;
   const angles = rotationDegrees(object.transform.rotation);
   const setAngles = (next: typeof angles) =>
     editor.suggest({
@@ -42,7 +45,7 @@ export function InspectorPanel() {
       transform: { ...object.transform, rotation: rotationFromDegrees(next) },
     });
   return (
-    <aside className="inspector glass" aria-label="Inspector">
+    <FloatingPanel id="details" label="Details" as="aside" className="inspector details-panel glass" aria-label="Inspector" sheet={phone}>
       <div className="panel-heading">
         <span>Details</span>
         <Button
@@ -474,6 +477,6 @@ export function InspectorPanel() {
                 : "Drag to move. Hold Space for height, Shift for grid snapping."}
         </p>
       </>
-    </aside>
+    </FloatingPanel>
   );
 }

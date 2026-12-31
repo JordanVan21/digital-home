@@ -110,6 +110,14 @@ test("rebuilt apartment shows its listing; a scanned room shows none", async ({ 
   await mock(page, { plan: true });
   await page.goto(`/?room=${LINKED}`);
   const panel = page.getByRole("complementary", { name: "Listing" });
+  // Starts as a small chip naming the home; a click opens it.
+  const chip = panel.getByRole("button", { name: "Listing · The Maple A2" });
+  await expect(chip).toHaveAttribute("aria-expanded", "false");
+  await expect(panel.getByText("The Maple", { exact: true })).toHaveCount(0);
+  const chipBox = (await panel.boundingBox())!;
+  expect(chipBox.height).toBeLessThanOrEqual(40);
+  expect(chipBox.width).toBeLessThanOrEqual(300);
+  await chip.click();
   await expect(panel.getByText("The Maple")).toBeVisible();
   await expect(panel.getByText(/A2 · 2 bed · 1\.5 bath · 900 sq ft/)).toBeVisible();
   await expect(panel.getByAltText("Floor plan, A2")).toBeVisible();
@@ -141,7 +149,25 @@ test("rebuilt apartment shows its listing; a scanned room shows none", async ({ 
   await expect(dialog).toHaveCount(0);
 
   await panel.getByRole("button", { name: /^Listing/ }).click();
-  await expect(panel.getByText("The Maple")).toHaveCount(0);
+  await expect(panel.getByText("The Maple", { exact: true })).toHaveCount(0);
+
+  // Drag the chip by its handle; it stays there after a reload; a double-click puts it back.
+  await panel.hover();
+  const grip = panel.getByRole("button", { name: "Move Listing" });
+  await expect(grip).toHaveCSS("opacity", "1");
+  const g = (await grip.boundingBox())!;
+  await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(400, 600, { steps: 8 });
+  await page.mouse.up();
+  const moved = (await panel.boundingBox())!;
+  expect(Math.abs(moved.y - (600 - (g.y + g.height / 2 - chipBox.y)))).toBeLessThan(3);
+  await page.reload();
+  const again = page.getByRole("complementary", { name: "Listing" });
+  await expect(again.getByRole("button", { name: /^Listing ·/ })).toBeVisible();
+  expect(Math.abs((await again.boundingBox())!.y - moved.y)).toBeLessThan(2);
+  await again.getByRole("button", { name: "Move Listing" }).dblclick();
+  await expect.poll(async () => (await again.boundingBox())!.y).toBeCloseTo(chipBox.y, 0);
 
   // Switch to the scanned room: no listing panel.
   await page.goto(`/?room=${SCANNED}`);
@@ -155,6 +181,7 @@ test("missing plan image is explained", async ({ page }) => {
   await mock(page, { plan: false });
   await page.goto(`/?room=${LINKED}`);
   const panel = page.getByRole("complementary", { name: "Listing" });
+  await panel.getByRole("button", { name: /^Listing/ }).click();
   await expect(panel.getByText("No floor plan image for this home.")).toBeVisible();
   await expect(panel.getByAltText("The Maple, photo 3")).toBeAttached();
 });

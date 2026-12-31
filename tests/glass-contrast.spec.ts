@@ -3,6 +3,7 @@ test("keeps secondary room text legible across lighting presets", async ({
   page,
 }) => {
   await page.goto("/");
+  await page.getByRole("button", { name: "Room finishes", exact: true }).click();
   const panel = page.getByRole("complementary", { name: "Room inspector" });
   await expect(panel).toBeVisible();
   for (const label of ["Golden hour", "Daylight", "Evening"]) {

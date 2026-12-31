@@ -7,8 +7,9 @@ import {
   variantsOf,
   viewIdFor,
 } from "../state/house";
+import { FloatingPanel } from "./FloatingPanel";
 
-/** A whole apartment (house view): its name and which design is shown in every room. */
+/** A whole apartment (house view): which design is shown in every room. A small movable pill. */
 export function HouseBar() {
   const roomId = useStore(editor.room, (s) => s.room.roomId),
     dragging = useStore(editor.interaction, (s) => s.dragging),
@@ -18,11 +19,14 @@ export function HouseBar() {
   if (!view) return null;
   const available = variantsOf(view.houseId);
   return (
-    <div className="house-bar glass" role="group" aria-label="Whole home">
-      <span className="house-bar-name" title={view.name}>
-        {view.name}
-      </span>
-      <span className="house-bar-label" id="house-design-label">
+    <FloatingPanel
+      id="design"
+      label="Design switch"
+      className="house-bar glass"
+      role="group"
+      aria-label="Design"
+    >
+      <span className="house-bar-label" id="house-design-label" title={`Design shown in every room of ${view.name}`}>
         Design
       </span>
       <div className="segmented" role="radiogroup" aria-labelledby="house-design-label">
@@ -50,6 +54,6 @@ export function HouseBar() {
           );
         })}
       </div>
-    </div>
+    </FloatingPanel>
   );
 }

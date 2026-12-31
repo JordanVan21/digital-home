@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { roomFinishFor } from "@house/reconstruct";
 import { houseViewOf, type HouseView } from "../state/house";
-import { X } from "lucide-react";
+import { ChevronDown, Paintbrush } from "lucide-react";
 import { editor } from "../state/editor";
 import { FLOOR_FINISHES, WALL_PAINTS, type FloorFamily } from "@house/contracts";
-import { Button } from "./Button";
+import { FloatingPanel, usePhoneLayout } from "./FloatingPanel";
 const FAMILIES: [FloorFamily, string][] = [
   ["wood", "Wood"],
   ["tile", "Tile"],
@@ -98,23 +98,12 @@ function HouseInspector({ view }: { view: HouseView }) {
   const shown = roomFinishFor(saved, room.type, room.outdoor);
   const area = indoor.reduce((n, r) => n + r.areaM2, 0);
   return (
-    <aside className="inspector glass" aria-label="Room inspector">
-      <div className="panel-heading">
-        <span>Whole home</span>
-        <Button
-          label="Hide room details"
-          className="tiny-button"
-          onClick={() => editor.interaction.setState({ inspector: false })}
-        >
-          <X size={14} />
-        </Button>
-      </div>
+    <>
       <h2>{view.name}</h2>
       <p className="subtle">
         {view.house.rooms.length} rooms · {scene.objects.length} pieces · {Math.round(area)} m²
       </p>
       <section className="inspector-section">
-        <h3>Room finishes</h3>
         <div className="rotation-readout">
           <label htmlFor="house-room">Room</label>
           <select id="house-room" aria-label="Room" value={room.roomId} onChange={(e) => setRoomId(e.currentTarget.value)}>
@@ -138,14 +127,50 @@ function HouseInspector({ view }: { view: HouseView }) {
         />
         <p className="subtle">Each room keeps its own finishes. Preview, then Accept to keep them.</p>
       </section>
-    </aside>
+    </>
+  );
+}
+
+/**
+ * Room finishes with nothing selected. Starts as a small "Room finishes" chip so the
+ * house stays in view; a click opens it. Movable, and a bottom sheet on phones.
+ */
+function FinishesPanel({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const phone = usePhoneLayout();
+  return (
+    <FloatingPanel
+      id="finishes"
+      label="Room finishes"
+      as="aside"
+      aria-label="Room inspector"
+      className={`inspector finishes-panel glass${open ? "" : " is-collapsed"}`}
+      sheet={phone && open}
+    >
+      <button
+        type="button"
+        className="panel-toggle"
+        aria-expanded={open}
+        title={open ? "Hide room finishes" : "Wall paint and floor finish, room by room"}
+        onClick={() => setOpen(!open)}
+      >
+        <Paintbrush size={14} aria-hidden />
+        <span className="panel-toggle-text">Room finishes</span>
+        <ChevronDown size={14} className="panel-chevron" aria-hidden />
+      </button>
+      {open && children}
+    </FloatingPanel>
   );
 }
 
 export function RoomInspector() {
   const roomId = useStore(editor.room, (s) => s.room.roomId);
   const view = houseViewOf(roomId);
-  return view ? <HouseInspector key={view.viewId} view={view} /> : <SingleRoomInspector />;
+  return (
+    <FinishesPanel>
+      {view ? <HouseInspector key={view.viewId} view={view} /> : <SingleRoomInspector />}
+    </FinishesPanel>
+  );
 }
 
 function SingleRoomInspector() {
@@ -163,17 +188,7 @@ function SingleRoomInspector() {
       appearance: { ...appearance, ...next },
     });
   return (
-    <aside className="inspector glass" aria-label="Room inspector">
-      <div className="panel-heading">
-        <span>Room</span>
-        <Button
-          label="Hide room details"
-          className="tiny-button"
-          onClick={() => editor.interaction.setState({ inspector: false })}
-        >
-          <X size={14} />
-        </Button>
-      </div>
+    <>
       <h2>{room.name}</h2>
       <p className="subtle">
         {scene.objects.length} pieces ·{" "}
@@ -181,7 +196,6 @@ function SingleRoomInspector() {
         {(Math.max(...zs) - Math.min(...zs)).toFixed(1)} m
       </p>
       <section className="inspector-section">
-        <h3>Room finishes</h3>
         <div className="rotation-readout">
           <label htmlFor="wall-paint">Wall paint</label>
           <input
@@ -237,6 +251,6 @@ function SingleRoomInspector() {
           Preview your finishes, then Accept to keep them.
         </p>
       </section>
-    </aside>
+    </>
   );
 }

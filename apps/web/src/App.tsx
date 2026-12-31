@@ -141,8 +141,10 @@ export default function App() {
       <TopBar />
       <SideNav />
       <ViewControls />
-      <NavigationControls />
-      <WallModeToggle />
+      <div className="bottom-controls">
+        <NavigationControls />
+        <WallModeToggle />
+      </div>
       <WalkHint />
       {new URLSearchParams(window.location.search).has("perf") && (
         <PerfOverlay />
