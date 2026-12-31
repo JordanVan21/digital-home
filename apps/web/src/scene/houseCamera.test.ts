@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { frameBox, houseCameraPose, type Box } from "./houseCamera";
+import { frameBox, framingWindow, houseCameraPose, type Box } from "./houseCamera";
 
 /** Projects a world point through a camera at `position` looking at `target` (up +Y; top-down up −Z). */
 function ndc(point: number[], position: number[], target: number[], fovDeg: number, aspect: number) {
@@ -80,5 +80,67 @@ describe("houseCameraPose", () => {
     expect(top.position[2] - top.target[2]).toBeGreaterThan(0);
     expect(top.position[2] - top.target[2]).toBeLessThan(0.01);
     expect(top.position[1]).toBeGreaterThan(5);
+  });
+});
+
+describe("framing window (room left by the panels)", () => {
+  const win = { left: -1 + (2 * 24) / 1440, right: 1 - (2 * 100) / 1440, top: 1 - (2 * 180) / 900, bottom: -1 + (2 * 84) / 900 };
+  for (const pitchDeg of [52, 90])
+    it(`fits every corner inside an off-centre window and centres the house in it (${pitchDeg}°)`, () => {
+      const margin = 1.06,
+        aspect = 1440 / 900;
+      const { position, target } = frameBox(apartment, { fovDeg: 39, aspect, pitchDeg, margin, window: win });
+      const pts = corners(apartment).map((c) => ndc(c, position, target, 39, aspect));
+      const cx = (win.left + win.right) / 2,
+        cy = (win.top + win.bottom) / 2,
+        hw = (win.right - win.left) / 2 / margin,
+        hh = (win.top - win.bottom) / 2 / margin;
+      for (const p of pts) {
+        expect(p.depth).toBeGreaterThan(0);
+        expect(p.x).toBeGreaterThanOrEqual(cx - hw - 1e-6);
+        expect(p.x).toBeLessThanOrEqual(cx + hw + 1e-6);
+        expect(p.y).toBeGreaterThanOrEqual(cy - hh - 1e-6);
+        expect(p.y).toBeLessThanOrEqual(cy + hh + 1e-6);
+      }
+      const xs = pts.map((p) => p.x),
+        ys = pts.map((p) => p.y);
+      expect((Math.max(...xs) + Math.min(...xs)) / 2).toBeCloseTo(cx, 2);
+      expect((Math.max(...ys) + Math.min(...ys)) / 2).toBeCloseTo(cy, 2);
+      // Tight: it touches the window on one axis.
+      const fill = Math.max((Math.max(...xs) - Math.min(...xs)) / (2 * hw), (Math.max(...ys) - Math.min(...ys)) / (2 * hh));
+      expect(fill).toBeGreaterThan(0.99);
+    });
+
+  it("leaves the top bar and panel bands free at 1440 × 900 and at phone width", () => {
+    const desk = framingWindow(1440, 900);
+    expect(desk.top).toBeLessThan(1 - (2 * 140) / 900); // under the top bar and the design switch
+    expect(desk.right).toBeLessThan(1 - (2 * 70) / 1440); // clear of the view buttons
+    expect(desk.bottom).toBeGreaterThan(-1 + (2 * 60) / 900); // above the bottom controls
+    const phone = framingWindow(390, 844);
+    expect(phone.top).toBeLessThan(1 - (2 * 130) / 844);
+    expect(phone.bottom).toBeGreaterThan(-1 + (2 * 100) / 844);
+    for (const w of [desk, phone]) {
+      expect(w.left).toBeLessThan(0);
+      expect(w.right).toBeGreaterThan(0);
+      expect(w.bottom).toBeLessThan(0);
+      expect(w.top).toBeGreaterThan(0);
+    }
+  });
+
+  it("houseCameraPose frames inside the window it is given", () => {
+    const shell = {
+      floor: { polygonXZ: [[apartment.minX, apartment.minZ], [apartment.maxX, apartment.minZ], [apartment.maxX, apartment.maxZ], [apartment.minX, apartment.maxZ]] as [number, number][], elevationY: 0 },
+      ceilingHeightM: 2.7,
+    };
+    const aspect = 1440 / 900;
+    const w = framingWindow(1440, 900);
+    const pose = houseCameraPose(shell, "iso", aspect, w);
+    const pts = corners(apartment).map((c) => ndc(c, pose.position, pose.target, 39, aspect));
+    for (const p of pts) {
+      expect(p.x).toBeGreaterThanOrEqual(w.left);
+      expect(p.x).toBeLessThanOrEqual(w.right);
+      expect(p.y).toBeGreaterThanOrEqual(w.bottom);
+      expect(p.y).toBeLessThanOrEqual(w.top);
+    }
   });
 });

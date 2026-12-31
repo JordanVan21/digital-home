@@ -6,7 +6,7 @@ import { useStore } from "zustand";
 import { insidePoint } from "@house/scene-engine";
 import { editor, type CameraView } from "../state/editor";
 import { cameraPose, roomBounds, selectionBounds } from "./cameraPose";
-import { houseCameraPose } from "./houseCamera";
+import { framingWindow, houseCameraPose } from "./houseCamera";
 import { houseViewOf } from "../state/house";
 export function Camera() {
   const controls = useRef<ComponentRef<typeof CameraControls>>(null),
@@ -17,6 +17,9 @@ export function Camera() {
   // House views frame the whole apartment for the canvas' current shape.
   const aspect = useRef(size.width / Math.max(1, size.height));
   aspect.current = size.width / Math.max(1, size.height);
+  // ...centred in the part of it the panels leave free.
+  const canvasSize = useRef({ width: size.width, height: size.height });
+  canvasSize.current = { width: size.width, height: size.height };
   const direction = useRef(new Vector3()),
     target = useRef(new Vector3()),
     projection = useRef(new Vector3());
@@ -158,6 +161,7 @@ export function Camera() {
                 house.house.shell,
                 view === "top" ? "top" : "iso",
                 aspect.current,
+                framingWindow(canvasSize.current.width, canvasSize.current.height),
               )
             : cameraPose(
                 room.shell,
